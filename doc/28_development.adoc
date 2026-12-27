@@ -73,13 +73,14 @@ physical input behavior.
 
 === Nested performance benchmark
 
-The benchmark mode runs for a bounded duration and prints machine-readable
-samples to stderr:
+The benchmark mode runs for a bounded measurement duration and prints
+machine-readable samples to stderr. Optional warmup time is excluded from all
+reported counters and latency samples:
 
 [source,sh]
 ----
 make release
-.cache/target/release/nagi --benchmark-ms 5000 --command eglgears_wayland
+.cache/target/release/nagi benchmark --warmup 1s --duration 5s -- eglgears_wayland
 ----
 
 For an active client-geometry benchmark, use the repository's Wayland client.
@@ -89,13 +90,20 @@ window geometry on each subsequent commit, and requests one
 
 [source,sh]
 ----
-.cache/target/release/nagi --benchmark-ms 5000 \
-  --command .cache/target/release/nagi-benchmark-client
+.cache/target/release/nagi benchmark resize
 ----
 
+`resize` starts `nagi benchmark client` as a separate process on the nested
+socket after any warmup. It finishes after eight presented resizes. The client
+writes to stdout; a failed client or timeout fails the run. `--duration` is a
+timeout for this workload, not a sampling interval. External commands run
+during warmup as well as measurement. Times accept integer `ms` or `s` values
+(defaults: `--warmup 0s --duration 5s`). To run the client separately, point
+`WAYLAND_DISPLAY` at an isolated test compositor supporting `wp_presentation`.
+
 The server report and the client report measure different boundaries. The
-server prints `client_resize_to_render_us`; the client prints
-`resize_commit_to_present_us` and the protocol presentation timestamp. In the
+server prints `client_resize_to_submit_us`; the client prints the aggregate
+`resize_presented` latency and protocol presentation timestamp range. In the
 nested backend, `presented` is emitted after a successful Winit submit and is
 therefore a submit-based compositor feedback point. It is not evidence of a
 DRM page flip, hardware VBlank, or final host-compositor scanout.
@@ -105,23 +113,29 @@ The report uses microseconds for latency values:
 [cols="1,3",options="header"]
 |===
 |Metric |Definition
-|`commit_to_render_us`
-|Each Wayland surface commit timestamp to the next successful Winit frame submission
-|`client_resize_to_render_us`
+|`mapped_surface_commit_to_next_submit_us`
+|Each mapped toplevel commit timestamp to the next successful Winit frame submission when that window is present in the rendered frame; multiple pending commits on one window are coalesced to the same frame
+|`client_resize_to_submit_us`
 |A mapped toplevel geometry change observed in a client commit to the next successful submission
-|`output_resize_to_render_us`
-|A Winit output-size change after the two-frame warm-up to the next successful submission
-|`resize_commit_to_present_us`
+|`output_resize_to_submit_us`
+|A Winit output-size change after the measurement baseline to the next successful submission
+|`resize_presented`
 |Client-side time from an active resize commit/request to the matching `wp_presentation_feedback.presented` event
-|`gpu_submissions`
+|`submit_success`
 |Successful `WinitGraphicsBackend::submit` calls for frames with non-empty output damage; on this backend each call performs the EGL swap/present operation
+|`dropped_samples`
+|Samples discarded after the bounded pending/sample storage limit was reached
 |===
 
-The GPU count is a nested Winit present count, not a DRM ioctl or hardware
+The GPU count is a nested Winit submit count, not a DRM ioctl or hardware
 command-stream count. A redraw event with no damage does not increment this
-count. Use the host compositor's window-resize action while a benchmark is
-running to generate output-resize samples. The benchmark must be run on the
-same backend and build profile as the result being compared.
+count. `wp_presentation_feedback.presented` in the nested backend is generated
+immediately after a successful Winit submit, with an estimated fixed refresh
+interval; it is not evidence of host-compositor presentation, DRM page flip,
+hardware VBlank, or final scanout. Use the host compositor's window-resize
+action while a benchmark is running to generate output-resize samples. The
+benchmark must be run on the same backend and build profile as the result being
+compared.
 
 === GPU and visual checks
 
