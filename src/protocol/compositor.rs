@@ -67,6 +67,9 @@ impl CompositorHandler for Nagi {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend {
+            direct.cursor_destroyed(surface);
+        }
         self.destroy_toplevel(surface);
     }
 }

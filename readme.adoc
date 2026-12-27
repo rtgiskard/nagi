@@ -24,7 +24,9 @@ link:doc/91_design_decisions.adoc[Design decisions].
 == Development
 
 Use a stable Rust toolchain with Rust 2024 support, rustfmt and Clippy.
-The lint target also requires Make. See link:doc/28_development.adoc[Building
+On Linux, install the development libraries for Wayland, XKB, EGL/GLES,
+libdrm, GBM, libudev, libseat and libinput. The lint target also requires
+Make. See link:doc/28_development.adoc[Building
 and development] for the verification layers and nested-session boundaries.
 
 [source,sh]
@@ -33,6 +35,11 @@ cargo build --locked
 cargo run --locked -- --help
 make lint
 ----
+
+Nagi runs nested inside Wayland or X11. Starting it from a Linux virtual
+terminal without a display starts a direct, single-output DRM session.
+Read the link:doc/28_development.adoc#direct-session[session and exit instructions]
+before testing on hardware.
 
 Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].
 

@@ -47,9 +47,16 @@ enters the layout when it maps a buffer and leaves when it unmaps, even if
 the client stays connected. Focus changes update the visible layout, window
 activation and keyboard focus together.
 
+The Linux direct session targets one output on the primary DRM card. It uses
+libseat for session ownership, libinput for devices and GBM/EGL for composition
+on the primary plane. Unlike the nested path, queueing a buffer is not a
+presentation: feedback belongs to that frame until its page flip completes.
+Session suspension discards outstanding feedback. Resuming requires a fresh
+output probe and a full repaint before incremental rendering can resume.
+
 This is still a foundation, not a daily-use compositor. Layer Shell, the
 configuration parser, IPC, custom texture/shader passes, GPU blur, animation,
-multiple outputs, direct-session backends, and Vector Cursor are planned and
+multiple outputs and Vector Cursor are planned and
 not described as implemented here.
 
 == Project direction

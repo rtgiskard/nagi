@@ -1,6 +1,6 @@
 mod client;
 mod compositor;
-mod presentation;
+pub(crate) mod presentation;
 mod xdg_shell;
 
 use std::os::unix::io::OwnedFd;
@@ -37,8 +37,11 @@ impl SeatHandler for Nagi {
     fn cursor_image(
         &mut self,
         _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
+        image: smithay::input::pointer::CursorImageStatus,
     ) {
+        if let Some(crate::backend::Backend::Drm(backend)) = &mut self.backend {
+            backend.set_cursor(image);
+        }
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
@@ -72,7 +75,7 @@ impl DmabufHandler for Nagi {
         notifier: ImportNotifier,
     ) {
         let imported = self
-            .winit_backend
+            .backend
             .as_mut()
             .is_some_and(|backend| backend.renderer().import_dmabuf(&dmabuf, None).is_ok());
         if imported {

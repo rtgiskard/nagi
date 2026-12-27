@@ -1,4 +1,4 @@
-use crate::{backend::WinitBackend, layout::LayoutState, window::WindowRegistry};
+use crate::{backend::Backend, layout::LayoutState, window::WindowRegistry};
 use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState},
@@ -25,7 +25,8 @@ pub struct Nagi {
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
     pub lifecycle_dirty: Arc<AtomicBool>,
-    pub winit_backend: Option<WinitBackend>,
+    pub backend: Option<Backend>,
+    pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub presentation_sequence: u64,
     pub space: Space<Window>,
@@ -43,26 +44,27 @@ pub struct Nagi {
 }
 
 impl Nagi {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> Self {
+    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> crate::Result<Self> {
         let display_handle = display.handle();
         let lifecycle_dirty = Arc::new(AtomicBool::new(false));
-        let socket_name = Self::init_wayland_listener(display, event_loop, lifecycle_dirty.clone());
+        let socket_name =
+            Self::init_wayland_listener(display, event_loop, lifecycle_dirty.clone())?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
-        seat.add_keyboard(Default::default(), 200, 25)
-            .expect("keyboard setup");
+        seat.add_keyboard(Default::default(), 200, 25)?;
         seat.add_pointer();
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
 
-        Self {
+        Ok(Self {
             display_handle: display_handle.clone(),
             benchmark: None,
             socket_name,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
             lifecycle_dirty,
-            winit_backend: None,
+            backend: None,
+            failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             presentation_sequence: 0,
             space: Space::default(),
@@ -77,6 +79,6 @@ impl Nagi {
             seat_state,
             seat,
             consumed_keys: Vec::new(),
-        }
+        })
     }
 }

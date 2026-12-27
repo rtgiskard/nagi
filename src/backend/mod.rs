@@ -1,6 +1,7 @@
+mod drm;
 mod frame;
 
-use std::time::Instant;
+use std::{env, io, time::Instant};
 
 use smithay::{
     backend::{
@@ -9,45 +10,114 @@ use smithay::{
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::EventLoop,
+    reexports::{
+        calloop::EventLoop,
+        rustix::fs::{fstat, major, minor},
+    },
     utils::Transform,
 };
 
-use crate::state::Nagi;
+use crate::{Result, state::Nagi};
 use frame::WinitFrame;
 
-pub type WinitBackend = WinitGraphicsBackend<GlesRenderer>;
+pub enum Backend {
+    Winit(Box<WinitGraphicsBackend<GlesRenderer>>),
+    Drm(Box<drm::Direct>),
+}
 
-pub fn init(
-    event_loop: &mut EventLoop<Nagi>,
-    state: &mut Nagi,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit) = winit::init::<GlesRenderer>()?;
-    {
-        let renderer = backend.renderer();
-        let _ = renderer.bind_wl_display(&state.display_handle);
-        let formats = renderer.dmabuf_formats();
-        let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
-            .ok()
-            .and_then(|device| device.try_get_render_node().ok().flatten());
-        let feedback = render_node.and_then(|node| {
-            smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(
-                node.dev_id(),
-                formats.iter().copied(),
-            )
-            .build()
-            .ok()
-        });
-        if let Some(feedback) = feedback {
-            state
-                .dmabuf_state
-                .create_global_with_default_feedback::<Nagi>(&state.display_handle, &feedback);
-        } else {
-            state
-                .dmabuf_state
-                .create_global::<Nagi>(&state.display_handle, formats.iter().copied());
+impl Backend {
+    pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Self::Winit(backend) => backend.renderer(),
+            Self::Drm(backend) => &mut backend.renderer,
         }
     }
+}
+
+impl Nagi {
+    pub fn request_redraw(&mut self) {
+        match &mut self.backend {
+            Some(Backend::Winit(backend)) => backend.window().request_redraw(),
+            Some(Backend::Drm(backend)) => backend.request_redraw(),
+            None => {}
+        }
+    }
+
+    pub(crate) fn direct_session(&self) -> bool {
+        matches!(self.backend, Some(Backend::Drm(_)))
+    }
+
+    pub(crate) fn fail(&mut self, error: Box<dyn std::error::Error>) {
+        self.failure.get_or_insert(error);
+        self.loop_signal.stop();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Platform {
+    Winit,
+    Drm,
+}
+
+fn select(display: bool, benchmark: bool, tty: impl FnOnce() -> bool) -> Result<Platform> {
+    if display {
+        Ok(Platform::Winit)
+    } else if benchmark {
+        Err("benchmark requires a Wayland or X11 display".into())
+    } else if tty() {
+        Ok(Platform::Drm)
+    } else {
+        Err("no Wayland or X11 display; start Nagi from a local Linux virtual terminal".into())
+    }
+}
+
+fn virtual_terminal() -> bool {
+    use std::io::IsTerminal;
+    let stdin = io::stdin();
+    stdin.is_terminal()
+        && fstat(&stdin)
+            .is_ok_and(|stat| major(stat.st_rdev) == 4 && (1..=63).contains(&minor(stat.st_rdev)))
+}
+
+pub fn init(
+    event_loop: &mut EventLoop<'static, Nagi>,
+    state: &mut Nagi,
+    benchmark: bool,
+) -> Result<()> {
+    let display = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+    match select(display, benchmark, virtual_terminal)? {
+        Platform::Winit => init_nested(event_loop, state),
+        Platform::Drm => drm::init(event_loop, state),
+    }
+}
+
+fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) {
+    let _ = renderer.bind_wl_display(&state.display_handle);
+    let formats = renderer.dmabuf_formats();
+    let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
+        .ok()
+        .and_then(|device| device.try_get_render_node().ok().flatten());
+    let feedback = render_node.and_then(|node| {
+        smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(node.dev_id(), formats.iter().copied())
+            .build()
+            .ok()
+    });
+    if let Some(feedback) = feedback {
+        state
+            .dmabuf_state
+            .create_global_with_default_feedback::<Nagi>(&state.display_handle, &feedback);
+    } else {
+        state
+            .dmabuf_state
+            .create_global::<Nagi>(&state.display_handle, formats.iter().copied());
+    }
+}
+
+fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()> {
+    let (mut backend, winit) = winit::init::<GlesRenderer>()?;
+    init_renderer(state, backend.renderer());
     let mode = Mode {
         size: backend.window_size(),
         refresh: 60_000,
@@ -74,7 +144,7 @@ pub fn init(
         state.set_viewport(geometry.size.to_f64());
     }
     let mut frame = WinitFrame::new(&output);
-    state.winit_backend = Some(backend);
+    state.backend = Some(Backend::Winit(Box::new(backend)));
     state.request_redraw();
 
     event_loop
@@ -105,4 +175,26 @@ pub fn init(
             _ => {}
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_takes_precedence_over_console_and_no_fallback_is_needed() {
+        for benchmark in [false, true] {
+            assert_eq!(
+                select(true, benchmark, || panic!("unexpected tty probe")).unwrap(),
+                Platform::Winit
+            );
+        }
+    }
+
+    #[test]
+    fn only_local_console_without_display_can_start_drm() {
+        assert_eq!(select(false, false, || true).unwrap(), Platform::Drm);
+        assert!(select(false, false, || false).is_err());
+        assert!(select(false, true, || true).is_err());
+    }
 }

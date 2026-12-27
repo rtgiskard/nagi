@@ -8,15 +8,6 @@ use smithay::{
 
 use crate::state::Nagi;
 
-impl Nagi {
-    pub fn request_redraw(&self) {
-        // Winit coalesces requests and may also deliver unsolicited redraws.
-        if let Some(backend) = &self.winit_backend {
-            backend.window().request_redraw();
-        }
-    }
-}
-
 pub(super) struct WinitFrame {
     damage: OutputDamageTracker,
     invalidated: bool,
@@ -46,7 +37,9 @@ impl WinitFrame {
         if let Some(metrics) = &mut state.benchmark {
             metrics.record_redraw();
         }
-        let backend = state.winit_backend.as_mut().expect("Winit initialized");
+        let Some(super::Backend::Winit(backend)) = &mut state.backend else {
+            unreachable!("Winit redraw without a window");
+        };
         // Smithay 0.7's GLES bind borrows the surface but only render makes it
         // current. Query the previous binding before borrowing it again. Never
         // latch a back buffer before bind has applied a pending resize.
@@ -66,7 +59,9 @@ impl WinitFrame {
                 &mut framebuffer,
                 age,
                 &mut self.damage,
+                &[],
             )
+            .expect("render nested output")
         };
         let submitted_at = result
             .damage

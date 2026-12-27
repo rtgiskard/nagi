@@ -69,8 +69,8 @@ fn invalid(message: &str) -> ExitCode {
 
 fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
     let mut event_loop = EventLoop::try_new()?;
-    let mut state = Nagi::new(&mut event_loop, Display::new()?);
-    backend::init(&mut event_loop, &mut state)?;
+    let mut state = Nagi::new(&mut event_loop, Display::new()?)?;
+    backend::init(&mut event_loop, &mut state, settings.is_some())?;
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);
     }
@@ -79,13 +79,16 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
     if let Some(child) = child.as_mut() {
         stop(child)?;
     }
-    Ok(result?)
+    result?;
+    state.failure.take().map_or(Ok(()), Err)
 }
 
 fn finish_dispatch(state: &mut Nagi) {
+    if let Err(error) = state.draw_direct() {
+        state.fail(error);
+    }
     if let Err(error) = state.display_handle.flush_clients() {
-        eprintln!("nagi: flushing Wayland clients: {error}");
-        state.loop_signal.stop();
+        state.fail(error.into());
     }
 }
 

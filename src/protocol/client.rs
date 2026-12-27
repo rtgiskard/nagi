@@ -22,37 +22,33 @@ impl Nagi {
         display: Display<Self>,
         event_loop: &mut EventLoop<Self>,
         lifecycle_dirty: Arc<AtomicBool>,
-    ) -> OsString {
-        let listening_socket = ListeningSocketSource::new_auto().expect("Wayland socket");
+    ) -> crate::Result<OsString> {
+        let listening_socket = ListeningSocketSource::new_auto()?;
         let socket_name = listening_socket.socket_name().to_os_string();
         let handle = event_loop.handle();
 
-        handle
-            .insert_source(listening_socket, move |stream, _, state| {
-                state
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::new(lifecycle_dirty.clone())))
-                    .expect("Wayland client insertion");
-            })
-            .expect("Wayland socket source");
+        handle.insert_source(listening_socket, move |stream, _, state| {
+            state
+                .display_handle
+                .insert_client(stream, Arc::new(ClientState::new(lifecycle_dirty.clone())))
+                .expect("Wayland client insertion");
+        })?;
 
-        handle
-            .insert_source(
-                Generic::new(display, Interest::READ, Mode::Level),
-                |_, display, state| {
-                    // Dispatch does not replace or close the registered display fd.
-                    unsafe { display.get_mut().dispatch_clients(state)? };
-                    if state.lifecycle_dirty.swap(false, Ordering::AcqRel)
-                        && state.sync_window_lifecycle()
-                    {
-                        state.request_redraw();
-                    }
-                    Ok(PostAction::Continue)
-                },
-            )
-            .expect("Wayland display source");
+        handle.insert_source(
+            Generic::new(display, Interest::READ, Mode::Level),
+            |_, display, state| {
+                // Dispatch does not replace or close the registered display fd.
+                unsafe { display.get_mut().dispatch_clients(state)? };
+                if state.lifecycle_dirty.swap(false, Ordering::AcqRel)
+                    && state.sync_window_lifecycle()
+                {
+                    state.request_redraw();
+                }
+                Ok(PostAction::Continue)
+            },
+        )?;
 
-        socket_name
+        Ok(socket_name)
     }
 }
 

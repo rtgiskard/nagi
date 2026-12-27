@@ -17,7 +17,7 @@ repository root.
 |`cargo run --locked -- --help`
 |Exercise the command-line entry point without starting a compositor session
 |`cargo run --locked -- --command foot`
-|Start a nested compositor and launch `foot` as an isolated Wayland client
+|Start Nagi and launch `foot` on its Wayland socket; the environment selects the backend
 |`make release`
 |Build the locked release binary with the repository's release profile
 |`make lint`
@@ -27,6 +27,31 @@ repository root.
 The repository uses the stable Rust toolchain with Rust 2024 support. Keep build
 outputs under `.cache/`; the repository's Makefile already uses the local cache
 for generated artifacts where applicable.
+
+[[direct-session]]
+== Choosing a session
+
+With `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or `DISPLAY` set, Nagi opens a Winit
+window. A failed connection does not fall back to DRM. The benchmark server
+requires a nested display. Without a display, normal startup requires a Linux
+virtual terminal on standard input; a PTY or redirected input is not enough.
+
+Direct startup requires an active local login, `XDG_RUNTIME_DIR`, libseat
+access through logind or seatd, a KMS-capable primary card and a connected
+output. Use a separate VT and keep a way back to your existing session. Do
+not launch with `sudo` or unset display variables inside a desktop terminal.
+The session uses one connector and can disable other outputs on the same card.
+
+[source,sh]
+----
+.cache/target/debug/nagi --command foot
+----
+
+Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to request a VT switch and
+`Ctrl+Alt+Backspace` to exit Nagi. Closing the client does not end the
+compositor. On return, check input and redraw with the same client still
+open. Disconnecting the output stops submissions until a usable connector
+returns; removal of the card ends the session.
 
 == Verification layers
 
