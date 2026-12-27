@@ -109,10 +109,17 @@ impl Nagi {
             let previous = self.scene.layout.focused_window();
             if mapped {
                 self.scene.layout.insert_window(id);
+                // The output may have changed since the initial configure.
+                state.resize_to(
+                    self.scene
+                        .layout
+                        .new_window_size()
+                        .map(|s| s.to_i32_round()),
+                );
             } else {
                 self.unmap_window(id);
             }
-            self.relayout(previous, SERIAL_COUNTER.next_serial());
+            self.mapping_changed(previous);
         } else if mapped {
             self.invalidate_scene();
         }
@@ -131,10 +138,20 @@ impl Nagi {
 
     pub(crate) fn set_output(&mut self, output: &Output) {
         self.scene.set_output(output);
-        self.relayout(
-            self.scene.layout.focused_window(),
-            SERIAL_COUNTER.next_serial(),
-        );
+        let size = self
+            .scene
+            .layout
+            .new_window_size()
+            .map(|s| s.to_i32_round());
+        for id in self.scene.layout.ids() {
+            self.scene
+                .windows
+                .windows
+                .get_mut(&id)
+                .expect("mapped window")
+                .resize_to(size);
+        }
+        self.invalidate_scene();
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
@@ -148,10 +165,14 @@ impl Nagi {
         self.invalidate_pointer();
     }
 
-    pub(crate) fn focus_window_with_serial(&mut self, id: WindowId, serial: Serial) -> bool {
+    pub(crate) fn change_focus(
+        &mut self,
+        serial: Serial,
+        select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
+    ) -> bool {
         let previous = self.scene.layout.focused_window();
         let view = self.scene.view_x();
-        if previous == Some(id) || !self.scene.layout.focus_window(id) {
+        if !select(&mut self.scene.layout) {
             return false;
         }
         self.scene.scroll_from(view);
@@ -160,23 +181,14 @@ impl Nagi {
         true
     }
 
-    fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
+    fn mapping_changed(&mut self, previous: Option<WindowId>) {
         if previous != self.scene.layout.focused_window() {
             self.scene.snap_to_target();
         }
-        for (id, geometry) in self.scene.layout.placements() {
-            let size = geometry.size.to_i32_round();
-            self.scene
-                .windows
-                .windows
-                .get_mut(&id)
-                .expect("mapped window")
-                .resize_to((size.w > 0 && size.h > 0).then_some(size));
-        }
-        self.apply_focus(previous, serial);
+        self.apply_focus(previous, SERIAL_COUNTER.next_serial());
     }
 
-    pub(crate) fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
+    fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
         self.invalidate_scene();
         let focused = self.scene.layout.focused_window();
         if previous == focused {
@@ -228,7 +240,7 @@ impl Nagi {
         if let Some(id) = self.scene.windows.id_for_surface(surface)
             && self.remove_toplevel(id)
         {
-            self.relayout(previous, SERIAL_COUNTER.next_serial());
+            self.mapping_changed(previous);
             self.request_redraw();
         }
     }
@@ -247,7 +259,7 @@ impl Nagi {
             changed |= self.remove_toplevel(id);
         }
         if changed {
-            self.relayout(previous, SERIAL_COUNTER.next_serial());
+            self.mapping_changed(previous);
         }
         changed
     }

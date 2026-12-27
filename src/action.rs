@@ -21,17 +21,9 @@ impl Nagi {
                 toplevel.send_close();
                 true
             }
-            Action::Focus(direction) => {
-                let previous = self.scene.layout.focused_window();
-                let view = self.scene.view_x();
-                if self.scene.layout.focus_direction(direction).is_none() {
-                    return false;
-                }
-                self.scene.scroll_from(view);
-                self.apply_focus(previous, SERIAL_COUNTER.next_serial());
-                self.request_redraw();
-                true
-            }
+            Action::Focus(direction) => self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
+                layout.focus_direction(direction).is_some()
+            }),
         }
     }
 }

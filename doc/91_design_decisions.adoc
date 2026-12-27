@@ -58,7 +58,7 @@ Session suspension discards outstanding feedback. Resuming requires a fresh
 output probe and a full repaint before incremental rendering can resume.
 
 This is still a foundation, not a daily-use compositor. Layer Shell, the
-configuration parser, IPC, custom texture/shader passes, GPU blur, animation,
+configuration parser, IPC, custom texture/shader passes, GPU blur, configurable transitions,
 multiple outputs and Vector Cursor are planned and
 not described as implemented here.
 

@@ -128,6 +128,16 @@ impl Nagi {
         pointer.frame(self);
     }
 
+    pub(crate) fn focus_input_window(
+        &mut self,
+        id: crate::window::WindowId,
+        serial: smithay::utils::Serial,
+    ) {
+        self.change_focus(serial, |layout| {
+            layout.focused_window() != Some(id) && layout.focus_window(id)
+        });
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),
@@ -171,7 +181,7 @@ impl Nagi {
                     };
                     pointer.set_grab(self, press, serial, Focus::Keep);
                     if let Some(hit) = &self.pointer_state.hit {
-                        self.focus_window_with_serial(hit.window, serial);
+                        self.focus_input_window(hit.window, serial);
                     }
                 }
                 pointer.button(
