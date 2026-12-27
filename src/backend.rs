@@ -6,25 +6,61 @@ use std::{
 
 use smithay::{
     backend::{
+        egl::EGLDevice,
         renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
-            gles::GlesRenderer,
+            ImportDma, ImportEgl, damage::OutputDamageTracker,
+            element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer,
         },
-        winit::{self, WinitEvent},
+        winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
-    utils::{Rectangle, Transform},
+    utils::Transform,
 };
 
 use crate::state::Nagi;
+
+pub type WinitBackend = WinitGraphicsBackend<GlesRenderer>;
 
 pub fn init(
     event_loop: &mut EventLoop<Nagi>,
     state: &mut Nagi,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, winit) = winit::init()?;
+    let (backend, winit) = winit::init::<GlesRenderer>()?;
     let backend = Rc::new(RefCell::new(backend));
+    {
+        let mut backend_ref = backend.borrow_mut();
+        let _ = backend_ref
+            .renderer()
+            .bind_wl_display(&state.display_handle);
+        let formats = backend_ref
+            .renderer()
+            .dmabuf_formats()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let render_node =
+            EGLDevice::device_for_display(backend_ref.renderer().egl_context().display())
+                .ok()
+                .and_then(|device| device.try_get_render_node().ok().flatten());
+        let global = render_node
+            .and_then(|node| {
+                smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
+                    .build()
+                    .ok()
+            })
+            .map(|feedback| {
+                state
+                    .dmabuf_state
+                    .create_global_with_default_feedback::<Nagi>(&state.display_handle, &feedback)
+            })
+            .unwrap_or_else(|| {
+                state
+                    .dmabuf_state
+                    .create_global::<Nagi>(&state.display_handle, formats)
+            });
+        state.dmabuf_global = Some(global);
+    }
+    state.winit_backend = Some(backend.clone());
     let mode = Mode {
         size: backend.borrow().window_size(),
         refresh: 60_000,
@@ -93,10 +129,9 @@ pub fn init(
                     metrics.record_redraw();
                 }
                 let size = backend.borrow().window_size();
-                let damage = Rectangle::from_size(size);
-                {
+                let damage = {
                     let mut backend = backend.borrow_mut();
-                    {
+                    let render_result = {
                         let (renderer, mut framebuffer) =
                             backend.bind().expect("bind Winit framebuffer");
                         smithay::desktop::space::render_output::<
@@ -115,13 +150,20 @@ pub fn init(
                             &mut damage_tracker,
                             [0.06, 0.07, 0.12, 1.0],
                         )
-                        .expect("render nested output");
+                        .expect("render nested output")
+                    };
+                    let damage = render_result
+                        .damage
+                        .filter(|damage| !damage.is_empty())
+                        .cloned();
+                    if let Some(damage) = &damage {
+                        backend.submit(Some(damage)).expect("submit nested output");
                     }
-                    backend
-                        .submit(Some(&[damage]))
-                        .expect("submit nested output");
-                }
-                if let Some(metrics) = &mut state.benchmark {
+                    damage
+                };
+                if damage.is_some()
+                    && let Some(metrics) = &mut state.benchmark
+                {
                     metrics.record_submission(Instant::now());
                     metrics.observe_output_size((size.w, size.h));
                 }

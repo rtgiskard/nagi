@@ -94,13 +94,14 @@ The report uses microseconds for latency values:
 |`output_resize_to_render_us`
 |A Winit output-size change after the two-frame warm-up to the next successful submission
 |`gpu_submissions`
-|Successful `WinitGraphicsBackend::submit` calls; on this backend each call performs the EGL swap/present operation
+|Successful `WinitGraphicsBackend::submit` calls for frames with non-empty output damage; on this backend each call performs the EGL swap/present operation
 |===
 
 The GPU count is a nested Winit present count, not a DRM ioctl or hardware
-command-stream count. Use the host compositor's window-resize action while a
-benchmark is running to generate output-resize samples. The benchmark must be
-run on the same backend and build profile as the result being compared.
+command-stream count. A redraw event with no damage does not increment this
+count. Use the host compositor's window-resize action while a benchmark is
+running to generate output-resize samples. The benchmark must be run on the
+same backend and build profile as the result being compared.
 
 === GPU and visual checks
 

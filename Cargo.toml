@@ -20,8 +20,10 @@ strip = "symbols"
 
 [dependencies]
 smithay = { version = "0.7.1", default-features = false, features = [
+    "backend_drm",
     "backend_winit",
     "desktop",
     "renderer_gl",
+    "use_system_lib",
     "wayland_frontend",
 ] }

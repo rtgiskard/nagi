@@ -1,4 +1,10 @@
-use std::{cell::Cell, ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::OsString,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -23,7 +29,7 @@ use smithay::{
     },
 };
 
-use crate::{layout::LayoutState, window::WindowRegistry};
+use crate::{backend::WinitBackend, layout::LayoutState, window::WindowRegistry};
 
 pub struct Nagi {
     pub display_handle: DisplayHandle,
@@ -33,6 +39,9 @@ pub struct Nagi {
     pub loop_signal: LoopSignal,
     pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
     pub redraw_pending: Rc<Cell<bool>>,
+    pub winit_backend: Option<Rc<RefCell<WinitBackend>>>,
+    pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
+    pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
     pub space: Space<Window>,
     pub windows: WindowRegistry,
     pub layout: LayoutState,
@@ -67,6 +76,9 @@ impl Nagi {
             loop_signal: event_loop.get_signal(),
             redraw_sender: None,
             redraw_pending: Rc::new(Cell::new(false)),
+            winit_backend: None,
+            dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
+            dmabuf_global: None,
             space: Space::default(),
             windows: WindowRegistry::default(),
             layout: LayoutState::default(),

@@ -4,11 +4,13 @@ mod xdg_shell;
 use std::os::unix::io::OwnedFd;
 
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
+    delegate_shm, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -56,8 +58,39 @@ impl DataDeviceHandler for Nagi {
     }
 }
 
+impl DmabufHandler for Nagi {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let imported = self
+            .winit_backend
+            .as_ref()
+            .map(|backend| {
+                backend
+                    .borrow_mut()
+                    .renderer()
+                    .import_dmabuf(&dmabuf, None)
+                    .is_ok()
+            })
+            .unwrap_or(false);
+        if imported {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
 delegate_compositor!(Nagi);
 delegate_data_device!(Nagi);
+delegate_dmabuf!(Nagi);
 delegate_output!(Nagi);
 delegate_seat!(Nagi);
 delegate_shm!(Nagi);
