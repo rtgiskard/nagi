@@ -1,3 +1,7 @@
+mod backend;
+mod handlers;
+mod state;
+
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -10,8 +14,13 @@ fn main() -> ExitCode {
             env!("CARGO_PKG_DESCRIPTION")
         ),
         _ if arg.is_none() => {
-            eprintln!("nagi: this build cannot start a Wayland session yet");
-            return ExitCode::FAILURE;
+            return match run_compositor() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("nagi: {error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         _ => {
             eprintln!("nagi: invalid arguments; try 'nagi --help'");
@@ -19,4 +28,19 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
+    use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+
+    let mut event_loop: EventLoop<state::Nagi> = EventLoop::try_new()?;
+    let display = Display::new()?;
+    let mut state = state::Nagi::new(&mut event_loop, display);
+    backend::init(&mut event_loop, &mut state)?;
+
+    unsafe {
+        env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+    }
+    event_loop.run(None, &mut state, |_| {})?;
+    Ok(())
 }
