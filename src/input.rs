@@ -3,21 +3,18 @@ use smithay::{
         AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, KeyState,
         KeyboardKeyEvent, PointerButtonEvent,
     },
+    desktop::WindowSurfaceType,
     input::{
         keyboard::{FilterResult, keysyms},
         pointer::{ButtonEvent, MotionEvent},
     },
-    utils::SERIAL_COUNTER,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, SERIAL_COUNTER},
     wayland::seat::WaylandFocus,
 };
 
 use crate::{action::Action, layout::FocusDirection, state::Nagi};
 
-use smithay::{
-    desktop::WindowSurfaceType,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point},
-};
 impl Nagi {
     pub fn surface_under(
         &self,
@@ -52,7 +49,7 @@ impl Nagi {
                     &MotionEvent {
                         location: position,
                         serial,
-                        time: Event::time(&event).try_into().unwrap_or(u32::MAX),
+                        time: Event::time_msec(&event),
                     },
                 );
                 pointer.frame(self);
@@ -60,15 +57,11 @@ impl Nagi {
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().expect("pointer device");
                 let serial = SERIAL_COUNTER.next_serial();
-                let target = self
-                    .space
-                    .element_under(pointer.current_location())
-                    .and_then(|(window, _)| window.wl_surface())
-                    .as_ref()
-                    .and_then(|surface| self.windows.id_for_surface(surface));
                 if event.state() == ButtonState::Pressed
                     && !pointer.is_grabbed()
-                    && let Some(id) = target
+                    && let Some((window, _)) = self.space.element_under(pointer.current_location())
+                    && let Some(surface) = window.wl_surface()
+                    && let Some(id) = self.windows.id_for_surface(&surface)
                 {
                     self.focus_window_with_serial(id, serial);
                 }
@@ -78,7 +71,7 @@ impl Nagi {
                         button: event.button_code(),
                         state: event.state(),
                         serial,
-                        time: Event::time(&event).try_into().unwrap_or(u32::MAX),
+                        time: Event::time_msec(&event),
                     },
                 );
                 pointer.frame(self);
@@ -92,22 +85,23 @@ impl Nagi {
         I: InputBackend,
     {
         let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time(&event).try_into().unwrap_or(u32::MAX);
+        let time = Event::time_msec(&event);
         let pressed = event.state() == KeyState::Pressed;
-        if self.windows.focused().is_none()
-            && let Some(id) = self.layout.focused_window()
-        {
-            self.focus_window_with_serial(id, serial);
-        }
-
+        let code = event.key_code();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
-        keyboard.input::<(), _>(
+        let action = keyboard.input(
             self,
-            event.key_code(),
+            code,
             event.state(),
             serial,
             time,
             move |state, _mods, key| {
+                if let Some(index) = state.consumed_keys.iter().position(|key| *key == code) {
+                    if !pressed {
+                        state.consumed_keys.swap_remove(index);
+                    }
+                    return FilterResult::Intercept(None);
+                }
                 if !pressed {
                     return FilterResult::Forward;
                 }
@@ -127,11 +121,16 @@ impl Nagi {
                     }
                     _ => None,
                 };
-                if let Some(action) = action {
-                    state.execute_action(action);
+                if action.is_some() {
+                    state.consumed_keys.push(code);
+                    FilterResult::Intercept(action)
+                } else {
+                    FilterResult::Forward
                 }
-                FilterResult::Forward
             },
         );
+        if let Some(action) = action.flatten() {
+            self.execute_action(action);
+        }
     }
 }

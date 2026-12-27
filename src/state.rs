@@ -1,8 +1,4 @@
-use crate::{
-    backend::{WinitBackend, frame::FrameState},
-    layout::LayoutState,
-    window::WindowRegistry,
-};
+use crate::{backend::WinitBackend, layout::LayoutState, window::WindowRegistry};
 use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState},
@@ -17,26 +13,20 @@ use smithay::{
     },
 };
 use std::{
-    cell::{Cell, RefCell},
     ffi::OsString,
-    rc::Rc,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
+
 pub struct Nagi {
     pub display_handle: DisplayHandle,
     pub benchmark: Option<crate::benchmark::metrics::BenchmarkMetrics>,
     pub socket_name: OsString,
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
-    pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
-    pub frame_state: Rc<Cell<FrameState>>,
     pub lifecycle_dirty: Arc<AtomicBool>,
-    pub winit_backend: Option<Rc<RefCell<WinitBackend>>>,
+    pub winit_backend: Option<WinitBackend>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
-    pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
-    #[allow(dead_code)]
-    pub presentation_state: PresentationState,
     pub presentation_sequence: u64,
     pub space: Space<Window>,
     pub windows: WindowRegistry,
@@ -46,12 +36,10 @@ pub struct Nagi {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
-    #[allow(dead_code)]
-    pub output_manager_state: OutputManagerState,
     pub data_device_state: DataDeviceState,
     pub seat_state: SeatState<Self>,
-    #[allow(dead_code)]
     pub seat: Seat<Self>,
+    pub consumed_keys: Vec<smithay::backend::input::Keycode>,
 }
 
 impl Nagi {
@@ -64,6 +52,8 @@ impl Nagi {
         seat.add_keyboard(Default::default(), 200, 25)
             .expect("keyboard setup");
         seat.add_pointer();
+        PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
+        OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
 
         Self {
             display_handle: display_handle.clone(),
@@ -71,16 +61,9 @@ impl Nagi {
             socket_name,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
-            redraw_sender: None,
-            frame_state: Rc::new(Cell::new(FrameState::Idle)),
             lifecycle_dirty,
             winit_backend: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
-            dmabuf_global: None,
-            presentation_state: PresentationState::new::<Self>(
-                &display_handle,
-                Monotonic::ID as u32,
-            ),
             presentation_sequence: 0,
             space: Space::default(),
             windows: WindowRegistry::default(),
@@ -90,10 +73,10 @@ impl Nagi {
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
-            output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat_state,
             seat,
+            consumed_keys: Vec::new(),
         }
     }
 }

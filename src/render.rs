@@ -7,11 +7,13 @@ use smithay::{
     desktop::{Space, Window},
     output::Output,
 };
+
 pub fn compose<'a>(
     output: &Output,
     space: &Space<Window>,
     renderer: &mut GlesRenderer,
     framebuffer: &mut GlesTarget<'_>,
+    buffer_age: usize,
     damage_tracker: &'a mut OutputDamageTracker,
 ) -> RenderOutputResult<'a> {
     smithay::desktop::space::render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
@@ -19,7 +21,7 @@ pub fn compose<'a>(
         renderer,
         framebuffer,
         1.0,
-        0,
+        buffer_age,
         [space],
         &[],
         damage_tracker,

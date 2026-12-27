@@ -67,6 +67,12 @@ Nested checks should establish the real path for:
 . frame callbacks, presentation feedback, damage, and idle behavior;
 . cursor placement and hotspot behavior.
 
+In the nested session, the arrow keys move focus and Escape requests that the
+focused window close. These bindings consume both the press and release. Check
+that changing columns brings the focused column to the center, ordinary typing
+reaches the client even when the desktop is idle, and unmapping the focused
+window restores focus without waiting for the client to disconnect.
+
 A screenshot or a successfully opened nested window is only evidence of that
 specific path. It does not establish DRM, multi-output, fractional-scale, or
 physical input behavior.
@@ -124,7 +130,7 @@ The report uses microseconds for latency values:
 |`submit_success`
 |Successful `WinitGraphicsBackend::submit` calls for frames with non-empty output damage; on this backend each call performs the EGL swap/present operation
 |`dropped_samples`
-|Samples discarded after the bounded pending/sample storage limit was reached
+|Samples discarded when storage limits are reached or a window disappears before submission
 |===
 
 The GPU count is a nested Winit submit count, not a DRM ioctl or hardware

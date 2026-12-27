@@ -1,17 +1,12 @@
 use smithay::{
     desktop::{
-        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Space, Window,
-        find_popup_root_surface,
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, find_popup_root_surface,
     },
     input::pointer::Focus,
-    reexports::wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
+    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
     utils::Serial,
-    wayland::{
-        compositor::with_states,
-        shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
-        },
+    wayland::shell::xdg::{
+        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
 };
 
@@ -23,7 +18,24 @@ impl XdgShellHandler for Nagi {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.map_toplevel(surface);
+        self.windows.insert(surface);
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.destroy_toplevel(surface.wl_surface());
+    }
+
+    // Decline these requests without sending a configure before the initial commit.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -66,26 +78,7 @@ impl XdgShellHandler for Nagi {
     }
 }
 
-pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
-    if let Some(window) = space.elements().find(|window| {
-        window
-            .toplevel()
-            .is_some_and(|toplevel| toplevel.wl_surface() == surface)
-    }) {
-        let initial_configure_sent = with_states(surface, |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .expect("xdg toplevel data")
-                .lock()
-                .expect("xdg toplevel state")
-                .initial_configure_sent
-        });
-        if !initial_configure_sent {
-            window.toplevel().expect("xdg toplevel").send_configure();
-        }
-    }
-
+pub(super) fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
     popups.commit(surface);
     if let Some(PopupKind::Xdg(popup)) = popups.find_popup(surface)
         && !popup.is_initial_configure_sent()

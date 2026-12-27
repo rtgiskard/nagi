@@ -73,15 +73,8 @@ impl DmabufHandler for Nagi {
     ) {
         let imported = self
             .winit_backend
-            .as_ref()
-            .map(|backend| {
-                backend
-                    .borrow_mut()
-                    .renderer()
-                    .import_dmabuf(&dmabuf, None)
-                    .is_ok()
-            })
-            .unwrap_or(false);
+            .as_mut()
+            .is_some_and(|backend| backend.renderer().import_dmabuf(&dmabuf, None).is_ok());
         if imported {
             let _ = notifier.successful::<Self>();
         } else {

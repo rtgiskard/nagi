@@ -1,7 +1,13 @@
 mod lifecycle;
+
 use std::collections::HashMap;
 
-use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
+use smithay::{
+    desktop::Window,
+    reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
+    utils::{Logical, Serial, Size},
+    wayland::shell::xdg::ToplevelSurface,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowId(u64);
@@ -13,75 +19,105 @@ impl WindowId {
     }
 }
 
-#[derive(Clone)]
-pub struct WindowState {
-    pub id: WindowId,
-    pub surface: WlSurface,
+#[derive(Clone, Copy)]
+enum Mapping {
+    AwaitingCommit,
+    AwaitingBuffer(Serial),
+    Mapped,
+}
+
+impl Mapping {
+    fn accepts_buffer(self, ack: Option<Serial>) -> bool {
+        match self {
+            Self::AwaitingCommit => false,
+            Self::AwaitingBuffer(initial) => ack.is_some_and(|serial| serial >= initial),
+            Self::Mapped => true,
+        }
+    }
+}
+
+struct WindowState {
+    window: Window,
+    mapping: Mapping,
+    measured_size: Option<Size<i32, Logical>>,
+}
+
+impl WindowState {
+    fn toplevel(&self) -> &ToplevelSurface {
+        self.window.toplevel().expect("registered xdg toplevel")
+    }
 }
 
 #[derive(Default)]
 pub struct WindowRegistry {
     next_id: u64,
-    focused: Option<WindowId>,
+    surfaces: HashMap<ObjectId, WindowId>,
     windows: HashMap<WindowId, WindowState>,
 }
 
 impl WindowRegistry {
-    pub fn insert(&mut self, surface: WlSurface) -> WindowId {
-        self.next_id = self.next_id.saturating_add(1);
+    pub(crate) fn insert(&mut self, surface: ToplevelSurface) {
+        self.next_id += 1;
         let id = WindowId(self.next_id);
-        self.windows.insert(id, WindowState { id, surface });
-        id
+        self.surfaces.insert(surface.wl_surface().id(), id);
+        self.windows.insert(
+            id,
+            WindowState {
+                window: Window::new_wayland_window(surface),
+                mapping: Mapping::AwaitingCommit,
+                measured_size: None,
+            },
+        );
     }
 
-    pub fn remove(&mut self, id: WindowId) -> Option<WindowState> {
-        if self.focused == Some(id) {
-            self.focused = None;
+    pub(crate) fn get(&self, id: WindowId) -> &Window {
+        &self.windows[&id].window
+    }
+
+    pub(crate) fn begin_measurement(&mut self) {
+        for state in self.windows.values_mut() {
+            if matches!(state.mapping, Mapping::Mapped) {
+                state.measured_size = Some(state.window.geometry().size);
+            }
         }
-        self.windows.remove(&id)
     }
 
-    pub fn contains(&self, id: WindowId) -> bool {
-        self.windows.contains_key(&id)
-    }
-
-    pub fn get(&self, id: WindowId) -> Option<&WindowState> {
-        self.windows.get(&id)
+    pub(crate) fn measure_resize(&mut self, id: WindowId) -> bool {
+        let state = self.windows.get_mut(&id).expect("registered window");
+        let size = state.window.geometry().size;
+        record_size(&mut state.measured_size, size)
     }
 
     pub fn id_for_surface(&self, surface: &WlSurface) -> Option<WindowId> {
-        self.windows
-            .values()
-            .find(|window| window.surface.id() == surface.id())
-            .map(|window| window.id)
+        self.surfaces.get(&surface.id()).copied()
     }
+}
 
-    pub fn surface(&self, id: WindowId) -> Option<WlSurface> {
-        self.get(id).map(|window| window.surface.clone())
-    }
-
-    pub fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.windows.keys().copied()
-    }
-
-    pub fn focused(&self) -> Option<WindowId> {
-        self.focused
-    }
-
-    pub fn set_focused(&mut self, id: Option<WindowId>) {
-        self.focused = id.filter(|id| self.contains(*id));
-    }
+fn record_size(previous: &mut Option<Size<i32, Logical>>, size: Size<i32, Logical>) -> bool {
+    previous.replace(size).is_some_and(|old| old != size)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WindowId;
+    use super::{Mapping, record_size};
 
     #[test]
-    fn ids_are_orderable_and_copyable() {
-        let first = WindowId::from_raw(1);
-        let second = WindowId::from_raw(2);
-        assert!(first < second);
-        assert_eq!(first, first);
+    fn resize_uses_the_previous_committed_geometry_in_both_directions() {
+        let mut last = None;
+        assert!(!record_size(&mut last, (800, 600).into()));
+        assert!(record_size(&mut last, (400, 300).into()));
+        assert!(!record_size(&mut last, (400, 300).into()));
+        assert!(record_size(&mut last, (800, 600).into()));
+    }
+
+    #[test]
+    fn remap_requires_an_ack_from_the_new_configure_sequence() {
+        let old = u32::MAX.into();
+        assert!(!Mapping::AwaitingCommit.accepts_buffer(Some(old)));
+        let remap = Mapping::AwaitingBuffer(1.into());
+        assert!(!remap.accepts_buffer(None));
+        assert!(!remap.accepts_buffer(Some(old)));
+        assert!(remap.accepts_buffer(Some(1.into())));
+        assert!(remap.accepts_buffer(Some(2.into())));
     }
 }

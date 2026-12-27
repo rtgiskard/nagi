@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
 impl Nagi {
     pub(crate) fn init_wayland_listener(
         display: Display<Self>,
@@ -39,13 +40,13 @@ impl Nagi {
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
-                    unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+                    // Dispatch does not replace or close the registered display fd.
+                    unsafe { display.get_mut().dispatch_clients(state)? };
                     if state.lifecycle_dirty.swap(false, Ordering::AcqRel)
                         && state.sync_window_lifecycle()
                     {
                         state.request_redraw();
                     }
-                    state.display_handle.flush_clients().unwrap();
                     Ok(PostAction::Continue)
                 },
             )
@@ -54,6 +55,7 @@ impl Nagi {
         socket_name
     }
 }
+
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
     lifecycle_dirty: Arc<AtomicBool>,

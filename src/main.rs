@@ -75,11 +75,18 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
         return benchmark::measure(&mut event_loop, &mut state, settings);
     }
     let mut child = command.map(|mut cmd| spawn(&mut cmd, &state)).transpose()?;
-    let result = event_loop.run(None, &mut state, |_| {});
+    let result = event_loop.run(None, &mut state, finish_dispatch);
     if let Some(child) = child.as_mut() {
         stop(child)?;
     }
     Ok(result?)
+}
+
+fn finish_dispatch(state: &mut Nagi) {
+    if let Err(error) = state.display_handle.flush_clients() {
+        eprintln!("nagi: flushing Wayland clients: {error}");
+        state.loop_signal.stop();
+    }
 }
 
 fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::Child> {

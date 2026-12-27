@@ -8,7 +8,10 @@ use smithay::{
     },
     wayland::{
         buffer::BufferHandler,
-        compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface,
+        },
         shm::{ShmHandler, ShmState},
     },
 };
@@ -28,35 +31,43 @@ impl CompositorHandler for Nagi {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        on_commit_buffer_handler::<Self>(surface);
-        super::xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
-        let window_id = self.windows.id_for_surface(surface);
-        let mut client_resize = false;
-        if let Some(window) = self.space.elements().find(|window| {
-            window
-                .toplevel()
-                .is_some_and(|toplevel| toplevel.wl_surface() == surface)
-        }) {
-            let old_size = window.geometry().size;
-            window.on_commit();
-            client_resize = old_size != (0, 0).into() && old_size != window.geometry().size;
+        let committed_at = self.benchmark.as_ref().map(|_| Instant::now());
+        if is_sync_subsurface(surface) {
+            if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
+                metrics.record_commit(None, surface, at);
+            }
+            return;
         }
-        if let Some(metrics) = &mut self.benchmark {
-            let committed_at = Instant::now();
-            metrics.record_commit(window_id, surface, committed_at);
-            if client_resize && let Some(window_id) = window_id {
-                metrics.record_client_resize(window_id, surface, committed_at);
+        on_commit_buffer_handler::<Self>(surface);
+        let window_id = if let Some(id) = self.windows.id_for_surface(surface) {
+            self.commit_window(id).then_some(id)
+        } else {
+            if let Some(mut root) = get_parent(surface) {
+                while let Some(parent) = get_parent(&root) {
+                    root = parent;
+                }
+                if let Some(id) = self.windows.id_for_surface(&root) {
+                    self.update_subsurface(id);
+                }
+            } else {
+                super::xdg_shell::handle_popup_commit(&mut self.popups, surface);
+            }
+            self.space.refresh();
+            None
+        };
+        if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
+            metrics.record_commit(window_id, surface, at);
+            if let Some(id) = window_id
+                && self.windows.measure_resize(id)
+            {
+                metrics.record_client_resize(id, surface, at);
             }
         }
-        self.space.refresh();
         self.request_redraw();
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
-        if self.windows.id_for_surface(surface).is_some() {
-            self.lifecycle_dirty
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
+        self.destroy_toplevel(surface);
     }
 }
 

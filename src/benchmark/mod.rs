@@ -125,7 +125,7 @@ fn timed_run(
             state.loop_signal.stop();
             TimeoutAction::Drop
         })?;
-    events.run(None, state, |_| {})?;
+    events.run(None, state, crate::finish_dispatch)?;
     Ok(reason.get())
 }
 
@@ -162,9 +162,8 @@ fn run_workload(
     if !warmup.is_zero() && !matches!(timed_run(events, state, warmup, None)?, End::Timeout) {
         return Err("benchmark interrupted during warmup".into());
     }
-    let mut metrics = metrics::BenchmarkMetrics::new();
-    metrics.begin_measurement(Instant::now());
-    state.benchmark = Some(metrics);
+    state.windows.begin_measurement();
+    state.benchmark = Some(metrics::BenchmarkMetrics::new(Instant::now()));
     let output = if resize {
         let process = crate::spawn(
             Command::new(env::current_exe()?)
@@ -182,7 +181,7 @@ fn run_workload(
         None
     };
     let end = timed_run(events, state, duration, output)?;
-    if let Some(metrics) = state.benchmark.as_mut() {
+    if let Some(mut metrics) = state.benchmark.take() {
         eprintln!("{}", metrics.report(Instant::now()));
     }
     match end {

@@ -10,15 +10,25 @@ use crate::window::WindowId;
 const MAX_PENDING_SAMPLES: usize = 100_000;
 const MAX_LATENCY_SAMPLES: usize = 100_000;
 
-type PendingSurface = (WlSurface, Vec<Instant>);
+struct PendingWindow {
+    surface: WlSurface,
+    commits: Vec<Instant>,
+    resizes: Vec<Instant>,
+}
+
+impl PendingWindow {
+    fn len(&self) -> usize {
+        self.commits.len() + self.resizes.len()
+    }
+}
 
 pub struct BenchmarkMetrics {
-    started_at: Option<Instant>,
+    started_at: Instant,
     commits: u64,
     redraw_events: u64,
     submit_success: u64,
-    pending_commits: HashMap<WindowId, PendingSurface>,
-    pending_client_resizes: HashMap<WindowId, PendingSurface>,
+    pending_windows: HashMap<WindowId, PendingWindow>,
+    pending_count: usize,
     pending_output_resizes: Vec<Instant>,
     last_output_size: Option<(i32, i32)>,
     commit_to_submit_us: Vec<u64>,
@@ -28,14 +38,14 @@ pub struct BenchmarkMetrics {
 }
 
 impl BenchmarkMetrics {
-    pub fn new() -> Self {
+    pub fn new(started_at: Instant) -> Self {
         Self {
-            started_at: None,
+            started_at,
             commits: 0,
             redraw_events: 0,
             submit_success: 0,
-            pending_commits: HashMap::new(),
-            pending_client_resizes: HashMap::new(),
+            pending_windows: HashMap::new(),
+            pending_count: 0,
             pending_output_resizes: Vec::new(),
             last_output_size: None,
             commit_to_submit_us: Vec::new(),
@@ -45,99 +55,92 @@ impl BenchmarkMetrics {
         }
     }
 
-    pub fn begin_measurement(&mut self, at: Instant) {
-        self.started_at = Some(at);
-        self.commits = 0;
-        self.redraw_events = 0;
-        self.submit_success = 0;
-        self.pending_commits.clear();
-        self.pending_client_resizes.clear();
-        self.pending_output_resizes.clear();
-        self.last_output_size = None;
-        self.commit_to_submit_us.clear();
-        self.client_resize_to_submit_us.clear();
-        self.output_resize_to_submit_us.clear();
-        self.dropped_samples = 0;
+    fn reserve_sample(&mut self) -> bool {
+        if self.pending_count >= MAX_PENDING_SAMPLES {
+            self.dropped_samples += 1;
+            return false;
+        }
+        self.pending_count += 1;
+        true
     }
 
-    fn measuring(&self) -> bool {
-        self.started_at.is_some()
+    fn pending_window(&mut self, id: WindowId, surface: &WlSurface) -> Option<&mut PendingWindow> {
+        if !self.reserve_sample() {
+            return None;
+        }
+        Some(
+            self.pending_windows
+                .entry(id)
+                .or_insert_with(|| PendingWindow {
+                    surface: surface.clone(),
+                    commits: Vec::new(),
+                    resizes: Vec::new(),
+                }),
+        )
+    }
+
+    pub fn remove_window(&mut self, id: WindowId) {
+        if let Some(window) = self.pending_windows.remove(&id) {
+            self.pending_count -= window.len();
+            self.dropped_samples += window.len() as u64;
+        }
     }
 
     pub fn record_commit(&mut self, window_id: Option<WindowId>, surface: &WlSurface, at: Instant) {
-        if !self.measuring() {
-            return;
-        }
         self.commits += 1;
-        if let Some(window_id) = window_id {
-            push_pending(
-                &mut self.pending_commits,
-                window_id,
-                surface,
-                at,
-                &mut self.dropped_samples,
-            );
+        if let Some(id) = window_id
+            && let Some(window) = self.pending_window(id, surface)
+        {
+            window.commits.push(at);
         }
     }
 
     pub fn record_client_resize(&mut self, window_id: WindowId, surface: &WlSurface, at: Instant) {
-        if self.measuring() {
-            push_pending(
-                &mut self.pending_client_resizes,
-                window_id,
-                surface,
-                at,
-                &mut self.dropped_samples,
-            );
+        if let Some(window) = self.pending_window(window_id, surface) {
+            window.resizes.push(at);
         }
     }
 
     pub fn record_output_resize(&mut self, size: (i32, i32), at: Instant) {
-        if !self.measuring() {
-            return;
+        if let Some(previous) = self.last_output_size.replace(size)
+            && previous != size
+            && self.reserve_sample()
+        {
+            self.pending_output_resizes.push(at);
         }
-        if self.last_output_size.is_some() && self.last_output_size != Some(size) {
-            push_pending_timestamp(
-                &mut self.pending_output_resizes,
-                at,
-                &mut self.dropped_samples,
-            );
-        }
-        self.last_output_size = Some(size);
     }
 
     pub fn record_redraw(&mut self) {
-        if self.measuring() {
-            self.redraw_events += 1;
-        }
+        self.redraw_events += 1;
     }
 
     pub fn observe_output_size(&mut self, size: (i32, i32)) {
-        if self.measuring() {
-            self.last_output_size = Some(size);
-        }
+        self.last_output_size = Some(size);
     }
 
     pub fn record_submission(&mut self, at: Instant, render_states: &RenderElementStates) {
-        if !self.measuring() {
-            return;
-        }
         self.submit_success += 1;
-        record_surface_latency(
-            &mut self.pending_commits,
-            &mut self.commit_to_submit_us,
-            at,
-            render_states,
-            &mut self.dropped_samples,
-        );
-        record_surface_latency(
-            &mut self.pending_client_resizes,
-            &mut self.client_resize_to_submit_us,
-            at,
-            render_states,
-            &mut self.dropped_samples,
-        );
-        record_timestamp_latency(
+        self.pending_windows.retain(|_, window| {
+            if !render_states.element_was_presented(&window.surface) {
+                return true;
+            }
+            self.pending_count -= window.len();
+            record_timestamps(
+                &mut window.commits,
+                &mut self.commit_to_submit_us,
+                at,
+                &mut self.dropped_samples,
+            );
+            record_timestamps(
+                &mut window.resizes,
+                &mut self.client_resize_to_submit_us,
+                at,
+                &mut self.dropped_samples,
+            );
+            false
+        });
+        self.pending_count -= self.pending_output_resizes.len();
+        record_timestamps(
             &mut self.pending_output_resizes,
             &mut self.output_resize_to_submit_us,
             at,
@@ -146,21 +149,18 @@ impl BenchmarkMetrics {
     }
 
     pub fn report(&mut self, finished_at: Instant) -> String {
-        let elapsed_ms = self
-            .started_at
-            .map(|started_at| {
-                finished_at
-                    .saturating_duration_since(started_at)
-                    .as_millis()
-            })
-            .unwrap_or_default();
+        let elapsed_ms = finished_at
+            .saturating_duration_since(self.started_at)
+            .as_millis();
+        let commits: usize = self.pending_windows.values().map(|w| w.commits.len()).sum();
+        let resizes = self.pending_count - commits - self.pending_output_resizes.len();
         format!(
             "NAGI_BENCHMARK duration_ms={elapsed_ms} commits={} redraw_events={} submit_success={} pending_commits={} pending_client_resizes={} pending_output_resizes={} dropped_samples={}\n{}\n{}\n{}",
             self.commits,
             self.redraw_events,
             self.submit_success,
-            pending_count(&self.pending_commits),
-            pending_count(&self.pending_client_resizes),
+            commits,
+            resizes,
             self.pending_output_resizes.len(),
             self.dropped_samples,
             latency_report(
@@ -179,51 +179,6 @@ impl BenchmarkMetrics {
     }
 }
 
-fn push_pending(
-    pending: &mut HashMap<WindowId, PendingSurface>,
-    window_id: WindowId,
-    surface: &WlSurface,
-    at: Instant,
-    dropped_samples: &mut u64,
-) {
-    let entry = pending
-        .entry(window_id)
-        .or_insert_with(|| (surface.clone(), Vec::new()));
-    push_pending_timestamp(&mut entry.1, at, dropped_samples);
-}
-
-fn push_pending_timestamp(pending: &mut Vec<Instant>, at: Instant, dropped_samples: &mut u64) {
-    if pending.len() >= MAX_PENDING_SAMPLES {
-        *dropped_samples += 1;
-    } else {
-        pending.push(at);
-    }
-}
-
-fn record_surface_latency(
-    pending: &mut HashMap<WindowId, PendingSurface>,
-    samples: &mut Vec<u64>,
-    at: Instant,
-    render_states: &RenderElementStates,
-    dropped_samples: &mut u64,
-) {
-    pending.retain(|_, (surface, timestamps)| {
-        if render_states.element_was_presented(&*surface) {
-            record_timestamps(timestamps, samples, at, dropped_samples);
-        }
-        !timestamps.is_empty()
-    });
-}
-
-fn record_timestamp_latency(
-    pending: &mut Vec<Instant>,
-    samples: &mut Vec<u64>,
-    at: Instant,
-    dropped_samples: &mut u64,
-) {
-    record_timestamps(pending, samples, at, dropped_samples);
-}
-
 fn record_timestamps(
     pending: &mut Vec<Instant>,
     samples: &mut Vec<u64>,
@@ -238,13 +193,6 @@ fn record_timestamps(
             samples.push(micros.min(u128::from(u64::MAX)) as u64);
         }
     }
-}
-
-fn pending_count(pending: &HashMap<WindowId, PendingSurface>) -> usize {
-    pending
-        .values()
-        .map(|(_, timestamps)| timestamps.len())
-        .sum()
 }
 
 fn latency_report(name: &str, samples: &mut [u64]) -> String {
@@ -270,7 +218,8 @@ fn percentile(samples: &[u64], percent: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{BenchmarkMetrics, percentile};
+    use super::*;
+    use smithay::reexports::wayland_server::{Display, Resource, backend::ObjectId};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -282,12 +231,48 @@ mod tests {
     }
 
     #[test]
-    fn warmup_events_are_not_recorded() {
-        let mut metrics = BenchmarkMetrics::new();
-        metrics.record_redraw();
-        metrics.begin_measurement(Instant::now());
-        metrics.record_redraw();
-        let report = metrics.report(Instant::now() + Duration::from_millis(1));
-        assert!(report.contains("redraw_events=1"));
+    fn output_resize_ignores_baseline_and_duplicates_and_drains_once() {
+        let at = Instant::now();
+        let mut metrics = BenchmarkMetrics::new(at);
+        metrics.record_output_resize((800, 600), at);
+        metrics.record_output_resize((800, 600), at);
+        metrics.record_output_resize((640, 480), at);
+        metrics.record_submission(at + Duration::from_micros(30), &Default::default());
+        metrics.record_submission(at + Duration::from_micros(50), &Default::default());
+        assert_eq!(metrics.output_resize_to_submit_us, [30]);
+        assert_eq!(metrics.pending_count, 0);
+    }
+
+    #[test]
+    fn pending_limit_is_shared_and_window_removal_releases_only_its_samples() {
+        let display = Display::<()>::new().unwrap();
+        let surface = WlSurface::from_id(&display.handle(), ObjectId::null()).unwrap();
+        let first = WindowId::from_raw(1);
+        let second = WindowId::from_raw(2);
+        let at = Instant::now();
+        let mut metrics = BenchmarkMetrics::new(at);
+        metrics.record_commit(Some(first), &surface, at);
+        metrics.record_client_resize(first, &surface, at);
+        metrics.record_commit(Some(second), &surface, at);
+        metrics.observe_output_size((1, 1));
+        for i in 0..MAX_PENDING_SAMPLES - 3 {
+            metrics.record_output_resize((i as i32 + 2, 1), at);
+        }
+        metrics.record_client_resize(second, &surface, at);
+        metrics.record_output_resize((1, 1), at);
+        assert_eq!(metrics.dropped_samples, 2);
+        metrics.remove_window(first);
+        metrics.remove_window(first);
+        metrics.record_client_resize(second, &surface, at);
+        metrics.record_output_resize((2, 1), at);
+        assert_eq!(metrics.pending_count, MAX_PENDING_SAMPLES);
+        metrics.record_submission(at, &Default::default());
+        let report = metrics.report(at);
+        assert!(report.contains(
+            "pending_commits=1 pending_client_resizes=1 pending_output_resizes=0 dropped_samples=4"
+        ));
+        assert_eq!(metrics.pending_count, 2);
+        metrics.remove_window(second);
+        assert_eq!(metrics.pending_count, 0);
     }
 }

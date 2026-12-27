@@ -1,103 +1,188 @@
-use crate::state::Nagi;
 use smithay::{
-    desktop::Window,
-    reexports::wayland_server::Resource,
-    utils::{Logical, Size},
-    wayland::{seat::WaylandFocus, shell::xdg::ToplevelSurface},
+    backend::renderer::utils::with_renderer_surface_state,
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::{Logical, SERIAL_COUNTER, Serial, Size},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
-impl Nagi {
-    pub(crate) fn map_toplevel(&mut self, surface: ToplevelSurface) {
-        let wl_surface = surface.wl_surface().clone();
-        let id = self.windows.insert(wl_surface);
-        self.layout.insert_window(id);
-        let window = Window::new_wayland_window(surface);
-        self.space.map_element(window, (0, 0), false);
-        self.relayout();
-        self.focus_window(id);
-        self.request_redraw();
+
+use super::{Mapping, WindowId, WindowState};
+use crate::state::Nagi;
+
+impl WindowState {
+    fn commit(&mut self, layout: &crate::layout::LayoutState) {
+        let toplevel = self.toplevel();
+        let surface = toplevel.wl_surface();
+        let buffered =
+            with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false);
+        match (self.mapping, buffered) {
+            (Mapping::AwaitingCommit, false) => {
+                toplevel.with_pending_state(|state| {
+                    state.size = layout.new_window_size().map(|size| size.to_i32_round());
+                });
+                self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
+            }
+            (Mapping::AwaitingBuffer(_), false) | (Mapping::Mapped, true) => {}
+            (Mapping::Mapped, false) => {
+                self.window.set_activated(false);
+                toplevel.reset_initial_configure_sent();
+                self.mapping = Mapping::AwaitingCommit;
+                self.measured_size = None;
+            }
+            (_, true) => {
+                // Smithay retains the last ack across null-buffer commits. A previous
+                // mapping's ack cannot authorize a buffer in this sequence.
+                let ack = with_states(surface, |states| {
+                    let mut role = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .expect("xdg toplevel data")
+                        .lock()
+                        .expect("xdg toplevel state");
+                    if !self.mapping.accepts_buffer(role.current_serial) {
+                        role.configured = false;
+                    }
+                    role.configured
+                });
+                if ack {
+                    self.mapping = Mapping::Mapped;
+                } else {
+                    toplevel.ensure_configured();
+                }
+            }
+        }
     }
+}
+
+impl Nagi {
+    pub(crate) fn commit_window(&mut self, id: WindowId) -> bool {
+        let state = self
+            .windows
+            .windows
+            .get_mut(&id)
+            .expect("registered surface");
+        let was_mapped = matches!(state.mapping, Mapping::Mapped);
+        state.commit(&self.layout);
+        let mapped = matches!(state.mapping, Mapping::Mapped);
+        if mapped {
+            state.window.on_commit();
+        }
+        if mapped != was_mapped {
+            let previous = self.layout.focused_window();
+            if mapped {
+                self.layout.insert_window(id);
+            } else {
+                self.unmap_window(id);
+            }
+            self.relayout(previous, SERIAL_COUNTER.next_serial());
+        } else if mapped {
+            self.space.refresh();
+        }
+        mapped
+    }
+
+    pub(crate) fn update_subsurface(&mut self, id: WindowId) {
+        let state = &self.windows.windows[&id];
+        if matches!(state.mapping, Mapping::Mapped) {
+            state.window.on_commit();
+            if self.benchmark.is_some() {
+                self.windows.measure_resize(id);
+            }
+        }
+    }
+
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
         self.layout.set_viewport(viewport);
-        self.relayout();
+        self.relayout(self.layout.focused_window(), SERIAL_COUNTER.next_serial());
     }
 
-    pub fn relayout(&mut self) {
-        let placements = self
-            .space
-            .elements()
-            .filter_map(|window| {
-                let surface = window.wl_surface()?;
-                let id = self.windows.id_for_surface(&surface)?;
-                let geometry = self.layout.geometry(id)?;
-                Some((
-                    window.clone(),
-                    geometry.loc.to_i32_round(),
-                    geometry.size.to_i32_round(),
-                ))
-            })
-            .collect::<Vec<_>>();
+    pub(crate) fn focus_window_with_serial(&mut self, id: WindowId, serial: Serial) -> bool {
+        let previous = self.layout.focused_window();
+        if previous == Some(id) || !self.layout.focus_window(id) {
+            return false;
+        }
+        self.relayout(previous, serial);
+        self.request_redraw();
+        true
+    }
 
-        for (window, location, size) in placements {
-            if let Some(toplevel) = window.toplevel()
-                && window.geometry().size != size
-            {
-                toplevel.with_pending_state(|state| state.size = Some(size));
+    fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
+        let focused = self.layout.focused_window();
+        for (id, geometry) in self.layout.placements() {
+            let state = &self.windows.windows[&id];
+            let focus_changed = previous != focused;
+            if !focus_changed || Some(id) == previous || Some(id) == focused {
+                if focus_changed {
+                    state.window.set_activated(Some(id) == focused);
+                }
+                let toplevel = state.toplevel();
+                toplevel.with_pending_state(|pending| {
+                    let size = geometry.size.to_i32_round();
+                    pending.size = (size.w > 0 && size.h > 0).then_some(size);
+                });
                 toplevel.send_pending_configure();
             }
-            self.space.map_element(window, location, false);
+            self.space
+                .map_element(state.window.clone(), geometry.loc.to_i32_round(), false);
+        }
+        if let Some(id) = focused {
+            self.space.raise_element(self.windows.get(id), false);
         }
         self.space.refresh();
+        if previous != focused
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
+            let surface =
+                focused.map(|id| self.windows.windows[&id].toplevel().wl_surface().clone());
+            keyboard.set_focus(self, surface, serial);
+        }
+    }
+
+    fn unmap_window(&mut self, id: WindowId) {
+        self.space.unmap_elem(self.windows.get(id));
+        self.layout.remove_window(id);
+        if let Some(metrics) = &mut self.benchmark {
+            metrics.remove_window(id);
+        }
+    }
+
+    fn remove_toplevel(&mut self, id: WindowId) -> bool {
+        let state = &self.windows.windows[&id];
+        self.windows
+            .surfaces
+            .remove(&state.toplevel().wl_surface().id());
+        let mapped = matches!(state.mapping, Mapping::Mapped);
+        if mapped {
+            self.unmap_window(id);
+        }
+        self.windows.windows.remove(&id);
+        mapped
+    }
+
+    pub(crate) fn destroy_toplevel(&mut self, surface: &WlSurface) {
+        let previous = self.layout.focused_window();
+        if let Some(id) = self.windows.id_for_surface(surface)
+            && self.remove_toplevel(id)
+        {
+            self.relayout(previous, SERIAL_COUNTER.next_serial());
+            self.request_redraw();
+        }
     }
 
     pub fn sync_window_lifecycle(&mut self) -> bool {
-        let dead_elements = self
-            .space
-            .elements()
-            .filter(|window| {
-                window.wl_surface().is_some_and(|surface| {
-                    !surface.is_alive() || self.windows.id_for_surface(surface.as_ref()).is_none()
-                })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let removed_elements = !dead_elements.is_empty();
-        for window in dead_elements {
-            self.space.unmap_elem(&window);
-        }
-
-        let mapped = self
-            .space
-            .elements()
-            .filter_map(|window| {
-                window
-                    .wl_surface()
-                    .as_ref()
-                    .filter(|surface| surface.as_ref().is_alive())
-                    .and_then(|surface| self.windows.id_for_surface(surface.as_ref()))
-            })
-            .collect::<Vec<_>>();
-        let stale = self
+        let previous = self.layout.focused_window();
+        let dead = self
             .windows
-            .ids()
-            .filter(|id| !mapped.contains(id))
+            .windows
+            .iter()
+            .filter_map(|(&id, state)| (!state.toplevel().alive()).then_some(id))
             .collect::<Vec<_>>();
-        if stale.is_empty() {
-            if removed_elements {
-                self.space.refresh();
-            }
-            return removed_elements;
+        let mut changed = false;
+        for id in dead {
+            changed |= self.remove_toplevel(id);
         }
-
-        for id in stale {
-            self.layout.remove_window(id);
-            self.windows.remove(id);
+        if changed {
+            self.relayout(previous, SERIAL_COUNTER.next_serial());
         }
-        self.relayout();
-        if let Some(id) = self.layout.focused_window() {
-            self.focus_window(id);
-        } else if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
-        }
-        true
+        changed
     }
 }
