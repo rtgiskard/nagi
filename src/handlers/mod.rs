@@ -5,8 +5,8 @@ use std::os::unix::io::OwnedFd;
 
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
-    delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
+    delegate_presentation, delegate_seat, delegate_shm, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
@@ -92,6 +92,7 @@ delegate_compositor!(Nagi);
 delegate_data_device!(Nagi);
 delegate_dmabuf!(Nagi);
 delegate_output!(Nagi);
+delegate_presentation!(Nagi);
 delegate_seat!(Nagi);
 delegate_shm!(Nagi);
 delegate_xdg_shell!(Nagi);

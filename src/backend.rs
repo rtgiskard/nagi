@@ -18,7 +18,7 @@ use smithay::{
     utils::Transform,
 };
 
-use crate::state::Nagi;
+use crate::state::{FrameState, Nagi};
 
 pub type WinitBackend = WinitGraphicsBackend<GlesRenderer>;
 
@@ -91,16 +91,17 @@ pub fn init(
     state.set_redraw_sender(redraw_sender);
 
     let redraw_backend = backend.clone();
-    let redraw_pending = state.redraw_pending.clone();
+    let frame_state = state.frame_state.clone();
     event_loop
         .handle()
         .insert_source(redraw_receiver, move |event, _, _| {
-            if matches!(event, smithay::reexports::calloop::channel::Event::Msg(())) {
-                redraw_pending.set(false);
+            if matches!(event, smithay::reexports::calloop::channel::Event::Msg(()))
+                && frame_state.replace(FrameState::Requested) == FrameState::Queued
+            {
                 redraw_backend.borrow().window().request_redraw();
             }
         })?;
-    backend.borrow().window().request_redraw();
+    state.request_redraw();
 
     event_loop
         .handle()
@@ -125,11 +126,12 @@ pub fn init(
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
+                state.frame_state.set(FrameState::Rendering);
                 if let Some(metrics) = &mut state.benchmark {
                     metrics.record_redraw();
                 }
                 let size = backend.borrow().window_size();
-                let damage = {
+                let (damage, render_states) = {
                     let mut backend = backend.borrow_mut();
                     let render_result = {
                         let (renderer, mut framebuffer) =
@@ -156,29 +158,37 @@ pub fn init(
                         .damage
                         .filter(|damage| !damage.is_empty())
                         .cloned();
+                    let render_states = render_result.states;
                     if let Some(damage) = &damage {
                         backend.submit(Some(damage)).expect("submit nested output");
                     }
-                    damage
+                    (damage, render_states)
                 };
-                if damage.is_some()
-                    && let Some(metrics) = &mut state.benchmark
-                {
-                    metrics.record_submission(Instant::now());
-                    metrics.observe_output_size((size.w, size.h));
+                if damage.is_some() {
+                    state.present_frame(&output, &render_states);
+                    if let Some(metrics) = &mut state.benchmark {
+                        metrics.record_submission(Instant::now());
+                        metrics.observe_output_size((size.w, size.h));
+                    }
+                    state.space.elements().for_each(|window| {
+                        window.send_frame(
+                            &output,
+                            state.start_time.elapsed(),
+                            Some(Duration::ZERO),
+                            |_, _| Some(output.clone()),
+                        );
+                    });
                 }
-                state.space.elements().for_each(|window| {
-                    window.send_frame(
-                        &output,
-                        state.start_time.elapsed(),
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
-                });
                 state.space.refresh();
                 state.sync_window_lifecycle();
                 state.popups.cleanup();
                 let _ = state.display_handle.flush_clients();
+                if state.frame_state.get() == FrameState::NeedsRedraw {
+                    state.frame_state.set(FrameState::Idle);
+                    state.request_redraw();
+                } else {
+                    state.frame_state.set(FrameState::Idle);
+                }
             }
             WinitEvent::CloseRequested => state.loop_signal.stop(),
             _ => {}

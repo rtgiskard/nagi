@@ -3,12 +3,17 @@ use std::{
     ffi::OsString,
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use smithay::{
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    backend::renderer::element::RenderElementStates,
+    desktop::{
+        PopupManager, Space, Window, WindowSurfaceType,
+        utils::{OutputPresentationFeedback, surface_presentation_feedback_flags_from_states},
+    },
     input::{Seat, SeatState},
+    output::Output,
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
@@ -17,10 +22,11 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, Size},
+    utils::{Clock, ClockSource, Logical, Monotonic, Point, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
+        presentation::{PresentationState, Refresh},
         seat::WaylandFocus,
         selection::data_device::DataDeviceState,
         shell::xdg::XdgShellState,
@@ -31,6 +37,15 @@ use smithay::{
 
 use crate::{backend::WinitBackend, layout::LayoutState, window::WindowRegistry};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameState {
+    Idle,
+    Queued,
+    Requested,
+    Rendering,
+    NeedsRedraw,
+}
+
 pub struct Nagi {
     pub display_handle: DisplayHandle,
     pub benchmark: Option<crate::benchmark::BenchmarkMetrics>,
@@ -38,10 +53,13 @@ pub struct Nagi {
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
     pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
-    pub redraw_pending: Rc<Cell<bool>>,
+    pub frame_state: Rc<Cell<FrameState>>,
     pub winit_backend: Option<Rc<RefCell<WinitBackend>>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
+    #[allow(dead_code)]
+    pub presentation_state: PresentationState,
+    pub presentation_sequence: u64,
     pub space: Space<Window>,
     pub windows: WindowRegistry,
     pub layout: LayoutState,
@@ -75,10 +93,15 @@ impl Nagi {
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
             redraw_sender: None,
-            redraw_pending: Rc::new(Cell::new(false)),
+            frame_state: Rc::new(Cell::new(FrameState::Idle)),
             winit_backend: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             dmabuf_global: None,
+            presentation_state: PresentationState::new::<Self>(
+                &display_handle,
+                Monotonic::ID as u32,
+            ),
+            presentation_sequence: 0,
             space: Space::default(),
             windows: WindowRegistry::default(),
             layout: LayoutState::default(),
@@ -206,11 +229,37 @@ impl Nagi {
     }
 
     pub fn request_redraw(&self) {
-        if !self.redraw_pending.replace(true)
-            && let Some(sender) = &self.redraw_sender
-        {
-            let _ = sender.send(());
+        match self.frame_state.get() {
+            FrameState::Idle => {
+                self.frame_state.set(FrameState::Queued);
+                if let Some(sender) = &self.redraw_sender {
+                    let _ = sender.send(());
+                }
+            }
+            FrameState::Rendering => self.frame_state.set(FrameState::NeedsRedraw),
+            FrameState::Queued | FrameState::Requested | FrameState::NeedsRedraw => {}
         }
+    }
+
+    pub fn present_frame(&mut self, output: &Output, render_states: &RenderElementStates) {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        self.space.elements().for_each(|window| {
+            window.take_presentation_feedback(
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |surface, _| {
+                    surface_presentation_feedback_flags_from_states(surface, render_states)
+                },
+            );
+        });
+        feedback.presented::<_, Monotonic>(
+            Clock::<Monotonic>::new().now(),
+            Refresh::fixed(Duration::from_micros(16_667)),
+            self.presentation_sequence,
+            smithay::reexports::wayland_protocols::wp::presentation_time::server::
+                wp_presentation_feedback::Kind::empty(),
+        );
+        self.presentation_sequence = self.presentation_sequence.wrapping_add(1);
     }
 }
 

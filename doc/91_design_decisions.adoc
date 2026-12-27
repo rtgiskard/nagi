@@ -32,8 +32,9 @@ A retained decision does not imply that its implementation already exists. Use
 
 The current bootstrap has a real nested Winit compositor path: it accepts
 Wayland clients, maps xdg-shell toplevels, imports SHM and Linux dma-buf
-surfaces into the Smithay GLES renderer, tracks output damage, routes basic
-keyboard and pointer input, and coalesces redraw requests.
+surfaces into the Smithay GLES renderer, tracks output damage, advertises
+presentation feedback, routes basic keyboard and pointer input, and coalesces
+redraw requests with an explicit nested frame state.
 
 Window policy is now kept separately from Smithay's `Space`: stable `WindowId`
 values and a window registry own the compositor's window identity, while a

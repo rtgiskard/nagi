@@ -64,7 +64,7 @@ Nested checks should establish the real path for:
 . an xdg-shell client mapping and committing a buffer;
 . focus, keyboard input, pointer movement, and close requests;
 . scrolling layout and workspace changes;
-. frame callbacks, damage, and idle behavior;
+. frame callbacks, presentation feedback, damage, and idle behavior;
 . cursor placement and hotspot behavior.
 
 A screenshot or a successfully opened nested window is only evidence of that
