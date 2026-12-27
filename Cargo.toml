@@ -6,3 +6,11 @@ description = "a wayland compositor, maybe a simpler niri"
 repository = "https://github.com/rtgiskard/nagi"
 readme = "readme.adoc"
 publish = false
+
+[dependencies]
+smithay = { version = "0.7.1", default-features = false, features = [
+    "backend_winit",
+    "desktop",
+    "renderer_gl",
+    "wayland_frontend",
+] }
