@@ -156,7 +156,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                 }
                 frame.invalidate();
                 if let Some(metrics) = &mut state.benchmark {
-                    metrics.record_output_resize((size.w, size.h), Instant::now());
+                    metrics.record_output_resize(Instant::now());
                 }
                 // Host sizes are transient, not selectable monitor modes.
                 let mode = Mode { size, ..previous };

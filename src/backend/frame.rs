@@ -78,8 +78,6 @@ impl WinitFrame {
                 let submitted_at = Clock::<Monotonic>::new().now();
                 if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
                     metrics.record_submission(at, &result.states);
-                    let size = backend.window_size();
-                    metrics.observe_output_size((size.w, size.h));
                 }
                 submitted_at
             });

@@ -30,7 +30,6 @@ pub struct BenchmarkMetrics {
     pending_windows: HashMap<WindowId, PendingWindow>,
     pending_count: usize,
     pending_output_resizes: Vec<Instant>,
-    last_output_size: Option<(i32, i32)>,
     commit_to_submit_us: Vec<u64>,
     client_resize_to_submit_us: Vec<u64>,
     output_resize_to_submit_us: Vec<u64>,
@@ -47,7 +46,6 @@ impl BenchmarkMetrics {
             pending_windows: HashMap::new(),
             pending_count: 0,
             pending_output_resizes: Vec::new(),
-            last_output_size: None,
             commit_to_submit_us: Vec::new(),
             client_resize_to_submit_us: Vec::new(),
             output_resize_to_submit_us: Vec::new(),
@@ -101,21 +99,14 @@ impl BenchmarkMetrics {
         }
     }
 
-    pub fn record_output_resize(&mut self, size: (i32, i32), at: Instant) {
-        if let Some(previous) = self.last_output_size.replace(size)
-            && previous != size
-            && self.reserve_sample()
-        {
+    pub fn record_output_resize(&mut self, at: Instant) {
+        if self.reserve_sample() {
             self.pending_output_resizes.push(at);
         }
     }
 
     pub fn record_redraw(&mut self) {
         self.redraw_events += 1;
-    }
-
-    pub fn observe_output_size(&mut self, size: (i32, i32)) {
-        self.last_output_size = Some(size);
     }
 
     pub fn record_submission(&mut self, at: Instant, render_states: &RenderElementStates) {
@@ -231,15 +222,14 @@ mod tests {
     }
 
     #[test]
-    fn output_resize_ignores_baseline_and_duplicates_and_drains_once() {
+    fn first_output_resize_before_any_measured_submission_is_counted_once() {
         let at = Instant::now();
         let mut metrics = BenchmarkMetrics::new(at);
-        metrics.record_output_resize((800, 600), at);
-        metrics.record_output_resize((800, 600), at);
-        metrics.record_output_resize((640, 480), at);
+        metrics.record_output_resize(at);
+        metrics.record_output_resize(at + Duration::from_micros(10));
         metrics.record_submission(at + Duration::from_micros(30), &Default::default());
         metrics.record_submission(at + Duration::from_micros(50), &Default::default());
-        assert_eq!(metrics.output_resize_to_submit_us, [30]);
+        assert_eq!(metrics.output_resize_to_submit_us, [30, 20]);
         assert_eq!(metrics.pending_count, 0);
     }
 
@@ -254,17 +244,16 @@ mod tests {
         metrics.record_commit(Some(first), &surface, at);
         metrics.record_client_resize(first, &surface, at);
         metrics.record_commit(Some(second), &surface, at);
-        metrics.observe_output_size((1, 1));
-        for i in 0..MAX_PENDING_SAMPLES - 3 {
-            metrics.record_output_resize((i as i32 + 2, 1), at);
+        for _ in 0..MAX_PENDING_SAMPLES - 3 {
+            metrics.record_output_resize(at);
         }
         metrics.record_client_resize(second, &surface, at);
-        metrics.record_output_resize((1, 1), at);
+        metrics.record_output_resize(at);
         assert_eq!(metrics.dropped_samples, 2);
         metrics.remove_window(first);
         metrics.remove_window(first);
         metrics.record_client_resize(second, &surface, at);
-        metrics.record_output_resize((2, 1), at);
+        metrics.record_output_resize(at);
         assert_eq!(metrics.pending_count, MAX_PENDING_SAMPLES);
         metrics.record_submission(at, &Default::default());
         let report = metrics.report(at);

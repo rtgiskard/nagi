@@ -149,7 +149,7 @@ The report uses microseconds for latency values:
 |`client_resize_to_submit_us`
 |A mapped toplevel geometry change observed in a client commit to the next successful submission
 |`output_resize_to_submit_us`
-|A Winit output-size change after the measurement baseline to the next successful submission
+|Time from each Winit size change, including the first after warmup, to the next submission
 |`resize_presented`
 |Client-side time from an active resize commit/request to the matching `wp_presentation_feedback.presented` event
 |`submit_success`
