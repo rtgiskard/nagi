@@ -39,13 +39,15 @@ the renderer repaints the full output. A visible client can receive a frame
 callback without a new submission; only submitted frames are reported as
 presented.
 
-Window policy is now kept separately from Smithay's `Space`: stable `WindowId`
-values and a window registry own the compositor's window identity, while a
+Stable `WindowId` values and a window registry own window identity, while a
 pure layout state owns column placement, logical geometry and the focused
 window. Creating a toplevel does not give it a column or keyboard focus. It
 enters the layout when it maps a buffer and leaves when it unmaps, even if
 the client stays connected. Focus changes update the visible layout, window
 activation and keyboard focus together.
+The single-output scene projects workspace positions into a centered view for
+rendering and pointer queries. A change under a stationary pointer triggers a
+new hit test.
 
 The Linux direct session targets one output on the primary DRM card. It uses
 libseat for session ownership, libinput for devices and GBM/EGL for composition
@@ -123,6 +125,141 @@ The long-term module boundaries are:
 Layout should refer to stable window identities rather than carrying Smithay
 objects through every calculation. Pure layout and state tests should remain
 possible without a Wayland server, GPU, or physical output.
+
+<<DEC-017>> proposes how these responsibilities fit together when the view
+moves independently of the windows and input arrives between frames.
+
+[[DEC-017]]
+=== DEC-017: Project the workspace once for rendering and input
+
+Status: proposed. The single-output projection is part
+of the bootstrap. Animated views, resize throttling and fractional output
+scales remain design targets.
+Changing the focused column illustrates the split. Layout selects the new
+window and the target view. Keyboard focus can change immediately, while the
+view scrolls towards that target. A stationary pointer can cross several
+surfaces during the scroll. Neither scrolling nor waiting for a page flip
+should require moving every window in the workspace or delaying input.
+
+==== Geometry and ownership
+
+[cols="1,2,3",options="header"]
+|===
+|Owner |Authoritative state |When it changes
+|Layout |Window order, focus, target rectangles in workspace coordinates and target view origin
+|Placement policy, workspace structure or available area changes
+|Window |Mapping lifetime and committed client geometry, including the offset of the visual rectangle from the root surface
+|A client commit takes effect, or the window unmaps
+|Scene |Current view, presentation transforms and stacking order derived from layout and window state
+|An immediate change takes effect or an animation advances
+|Output |Desktop origin, mode, scale, transform and frame schedule
+|Output configuration, frame demand or backend completion changes
+|===
+
+Keep column positions independent of focus. For horizontal scrolling,
+`output_x = workspace_x - view_x`. Changing the view moves the strip as a
+unit, not the output in desktop coordinates. When removing a preceding
+column, preserve the focused window's screen position by setting
+`new_view_x = new_anchor_x - old_screen_x`. Apply the same correction to an
+ongoing transition so the next sample does not undo it.
+
+Sample each output's animations at one estimated presentation time per frame.
+A new scroll starts from the current position, retaining velocity where the
+animation model supports it. The final sample must reach the target before
+animation demand stops. Input uses the latest scene sample, including any
+immediate changes, not an animation's destination or a fresh extrapolation on
+every mouse event. This is an interaction policy, not proof that the hardware
+has already displayed that sample.
+
+A resize request changes the target, not the committed content. Position the
+existing content at its anchor without stretching it while the client catches
+up. For size-only changes, keep the latest target rather than issuing every
+intermediate configure. Track progress by the configure acknowledged in a
+commit for this mapping, not exact equality with the requested pixel size.
+Do not hold required protocol replies behind resize throttling. Unmapping
+ends the wait; a late response must not authorize a new mapping.
+
+==== One scene, two consumers
+
+The scene is a view over the layout and window registry, not another window
+collection. Share the projection and stacking rules without requiring a full
+snapshot per frame. Traverse candidates front to back. Reject off-screen
+content before preparing render elements, accounting for popups, decorations
+and effects that extend beyond the window. A closing snapshot or shadow can
+be drawn without intercepting input; a transparent surface can still accept
+input.
+
+Project into output-local logical coordinates before applying output scale.
+Round shared physical edges once and derive widths from their difference.
+Use the resulting placement for both rendering and hit testing. Account for
+the root surface offset, popup geometry and subsurface positions when
+converting a global pointer position to surface-local coordinates. Apply the
+same pixel alignment to cursor hotspots.
+
+A hit identifies the owning window, the actual surface and its mapping.
+Map the rounded pixel rectangle back to the surface's logical extent for
+both input regions and event delivery. Extend that mapping beyond the edges
+for grabs so dragging outside the surface preserves out-of-bounds coordinates.
+Use the surface tree's input regions, not just the window rectangle. Reuse
+that hit for pointer delivery and click-to-focus. Clicking a partially visible
+window must deliver the press to the original target even if focusing it
+recenters the strip.
+
+Recheck a stationary pointer when the scene, stacking, surface input regions
+or output geometry may have changed. Resolve a stale hit before the next
+button or axis event, otherwise by the end of dispatch. A changed origin can
+change local coordinates even on the same surface. Respect active grabs and
+recheck on release; do not redirect a drag to whatever passes underneath it.
+
+==== Output scheduling and feedback
+
+Process events in order. Coalesce derived work only until the next operation
+that needs it. For example, several content commits can share an output
+redraw, but a click after an immediate layout change cannot wait for the next
+page flip to resolve its target. Synchronize outstanding surface/output
+associations and required protocol state before flushing clients, even when
+no frame can be submitted.
+
+Each output tracks redraw demand separately from permission to submit.
+Winit supplies redraw opportunities through the host window. DRM allows one
+outstanding flip; changes during the wait request another draw without
+queueing intermediate frames. Damage tracking determines whether a draw
+actually needs a submission.
+
+* A frame callback grants the client another drawing opportunity. Limit it
+  to once per eligible surface per output refresh cycle, including client
+  cursor surfaces. If no frame is submitted and callbacks or animations
+  still need progress, arm a single one-shot timer for the next estimated
+  refresh. A callback alone need not trigger composition. A real submission
+  that supersedes the timer must not grant a second opportunity.
+* Presentation feedback belongs to a particular frame. Winit reports a
+  successful swap, not host scanout. DRM retains feedback until the matching
+  flip completes. Discard feedback for abandoned frames; a timer is never
+  evidence of presentation.
+* With no outstanding demand, stop scheduling frames. On suspension or
+  output removal, cancel pending ticks and retire in-flight feedback. Resume
+  with fresh output state and a full repaint, not the old buffer history.
+
+==== Replacing the window space
+
+Repeatedly mapping each window to scroll the view makes Smithay search,
+remove and reinsert entries in its stacking list. Moving the output instead
+would conflate workspace scrolling with monitor placement and would also
+move output-fixed layers. Prefer generating Smithay render elements directly
+from the scene and using the same physical edges for damage tracking,
+input and output membership.
+
+The cost is taking explicit responsibility for output overlap and cleanup.
+Update membership for root surfaces, subsurfaces and popups, including those
+leaving the view. Geometric overlap determines output enter/leave; render
+results determine primary scanout and callback eligibility. Send leave before
+withdrawing an output global. Do not keep a second set of window positions in
+`Space` once the scene supplies both rendering and hit testing.
+
+Check that scrolling does not remap windows,
+that a popup beyond its parent remains reachable, and that a callback-only
+client makes progress without a busy loop. Revisit geometry caching only if
+measurements show repeated projection or surface queries dominate the work.
 
 == Core user behavior
 

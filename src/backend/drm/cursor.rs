@@ -1,4 +1,4 @@
-use crate::{Result, render::CursorElement};
+use crate::{Result, render::FrameElement};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -11,21 +11,16 @@ use smithay::{
             gles::GlesRenderer,
         },
     },
-    desktop::utils::{
-        OutputPresentationFeedback, send_frames_surface_tree,
-        take_presentation_feedback_surface_tree,
-    },
+    desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
     utils::{Logical, Point, Transform},
     wayland::compositor::with_states,
 };
-use std::time::Duration;
 
 pub(super) struct Cursor {
     pub image: CursorImageStatus,
-    pub elements: Vec<CursorElement>,
     arrow: MemoryRenderBuffer,
 }
 
@@ -49,7 +44,6 @@ impl Cursor {
         }
         Self {
             image: CursorImageStatus::default_named(),
-            elements: Vec::new(),
             arrow: MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Argb8888,
@@ -62,13 +56,14 @@ impl Cursor {
     }
 
     pub fn prepare(
-        &mut self,
+        &self,
         renderer: &mut GlesRenderer,
         location: Point<f64, Logical>,
+        elements: &mut Vec<FrameElement>,
     ) -> Result<()> {
         match &self.image {
             CursorImageStatus::Hidden => (),
-            CursorImageStatus::Named(_) => self.elements.push(
+            CursorImageStatus::Named(_) => elements.push(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
                     location.to_physical(1.0),
@@ -91,28 +86,25 @@ impl Cursor {
                         .hotspot
                 });
                 let origin = (location - hotspot.to_f64()).to_physical_precise_round(1.0);
-                self.elements = render_elements_from_surface_tree(
+                elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
                     renderer,
                     surface,
                     origin,
                     1.0,
                     1.0,
                     Kind::Cursor,
-                );
+                ));
             }
         }
         Ok(())
     }
 
     pub fn finish_frame(
-        &mut self,
+        &self,
         output: &Output,
-        elapsed: Duration,
         states: &RenderElementStates,
         feedback: &mut OutputPresentationFeedback,
     ) {
-        // Do not retain a client's render elements while idle or suspended.
-        self.elements.clear();
         if let CursorImageStatus::Surface(surface) = &self.image {
             take_presentation_feedback_surface_tree(
                 surface,
@@ -120,7 +112,6 @@ impl Cursor {
                 |s, _| states.element_was_presented(s).then(|| output.clone()),
                 |_, _| wp_presentation_feedback::Kind::empty(),
             );
-            send_frames_surface_tree(surface, output, elapsed, None, |_, _| Some(output.clone()));
         }
     }
 }

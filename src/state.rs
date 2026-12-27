@@ -1,6 +1,6 @@
 use crate::{backend::Backend, input::PointerState, scene::Scene};
 use smithay::{
-    desktop::{PopupManager, Space, Window},
+    desktop::PopupManager,
     input::{Seat, SeatState},
     reexports::{
         calloop::{EventLoop, LoopSignal},
@@ -29,7 +29,6 @@ pub struct Nagi {
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub presentation_sequence: u64,
-    pub space: Space<Window>,
     pub scene: Scene,
     pub pointer_state: PointerState,
     pub popups: PopupManager,
@@ -66,7 +65,6 @@ impl Nagi {
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             presentation_sequence: 0,
-            space: Space::default(),
             scene: Scene::default(),
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),

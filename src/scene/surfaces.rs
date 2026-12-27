@@ -3,6 +3,7 @@
 use smithay::{
     backend::renderer::utils::RendererSurfaceStateUserData,
     desktop::{PopupManager, Window},
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::compositor::{
@@ -52,6 +53,31 @@ fn pixels(rect: Rectangle<f64, Physical>) -> Area {
     let start = rect.loc.to_i32_round();
     let end = (rect.loc + rect.size.to_point()).to_i32_round();
     Rectangle::new(start, (end - start).to_size())
+}
+
+pub(super) fn sync(window: &Window, origin: Pixel, scale: f64, bounds: Area, output: &Output) {
+    trees(window, origin, scale, |root, origin| {
+        with_surface_tree_downward(
+            root,
+            Some(origin.to_f64()),
+            |surface, states, parent| {
+                let area = parent.and_then(|loc| rect(states, loc, scale));
+                if area
+                    .map(pixels)
+                    .is_some_and(|r| !r.is_empty() && bounds.overlaps(r))
+                {
+                    output.enter(surface);
+                } else {
+                    output.leave(surface);
+                }
+                // Even hidden descendants must leave when a parent unmaps.
+                TraversalAction::DoChildren(area.map(|r| r.loc))
+            },
+            |_, _, _| (),
+            |_, _, _| true,
+        );
+        None::<()>
+    });
 }
 
 // Smithay takes a translation for each event. Derive it from the same

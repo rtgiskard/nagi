@@ -139,7 +139,6 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
-    state.space.map_output(&output, (0, 0));
     state.set_output(&output);
     let mut frame = WinitFrame::new(&output);
     state.backend = Some(Backend::Winit(Box::new(backend)));

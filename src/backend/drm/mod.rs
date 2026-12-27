@@ -223,6 +223,13 @@ impl Direct {
         }
     }
 
+    pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {
+        match &self.cursor.image {
+            CursorImageStatus::Surface(surface) => Some(surface),
+            _ => None,
+        }
+    }
+
     pub(super) fn request_redraw(&mut self) {
         if let Some(scanout) = &mut self.scanout {
             scanout.dirty = true;
@@ -302,6 +309,7 @@ impl Nagi {
         if !same {
             if let Some(monitor) = direct.monitor.take() {
                 self.remove_output(&monitor.output);
+                // Send wl_surface.leave before clients forget this wl_output.
                 self.display_handle
                     .disable_global::<Self>(monitor.global.clone());
                 // Let binds already in transit finish before freeing the global.
@@ -349,16 +357,18 @@ impl Nagi {
             .get_pointer()
             .expect("seat pointer")
             .current_location();
-        let elapsed = self.start_time.elapsed();
         let output = &direct.monitor.as_ref().expect("active output").output;
-        direct.cursor.prepare(&mut direct.renderer, position)?;
-        scanout.draw(
+        let pending = scanout.draw(
             &mut direct.renderer,
-            &self.space,
+            &self.scene,
             output,
-            elapsed,
-            &mut direct.cursor,
+            &direct.cursor,
+            position,
         )?;
+        let output = output.clone();
+        if pending {
+            self.send_callbacks(&output);
+        }
         self.popups.cleanup();
         Ok(())
     }

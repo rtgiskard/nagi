@@ -10,7 +10,7 @@ use smithay::{
         drm::{DrmDevice, DrmDeviceFd, DrmEventMetadata, DrmEventTime, GbmBufferedSurface},
         renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
     },
-    desktop::{Space, Window, utils::OutputPresentationFeedback},
+    desktop::utils::OutputPresentationFeedback,
     output::{Mode, Output, PhysicalProperties},
     reexports::{
         drm::control::{self, Device, ModeTypeFlags, connector, crtc},
@@ -104,7 +104,6 @@ impl Monitor {
         );
         output.set_preferred(mode);
         let global = output.create_global::<Nagi>(&state.display_handle);
-        state.space.map_output(&output, (0, 0));
         state.set_output(&output);
         eprintln!(
             "nagi: DRM {} {}x{} @ {:.3} Hz",
@@ -124,6 +123,7 @@ impl Monitor {
 pub(super) struct Scanout {
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, OutputPresentationFeedback>,
     damage: OutputDamageTracker,
+    elements: Vec<render::FrameElement>,
     damage_clips: bool,
     refresh: Refresh,
     flip_pending: bool,
@@ -167,6 +167,7 @@ impl Scanout {
         Ok(Self {
             surface,
             damage: OutputDamageTracker::from_output(&monitor.output),
+            elements: Vec::new(),
             damage_clips,
             refresh,
             flip_pending: false,
@@ -185,25 +186,26 @@ impl Scanout {
     pub fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
-        space: &Space<Window>,
+        scene: &crate::scene::Scene,
         output: &Output,
-        elapsed: Duration,
-        cursor: &mut Cursor,
-    ) -> Result<()> {
+        cursor: &Cursor,
+        position: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Result<bool> {
         self.dirty = false;
+        cursor.prepare(renderer, position, &mut self.elements)?;
         let (mut buffer, age) = self.surface.next_buffer()?;
         let mut framebuffer = renderer.bind(&mut buffer)?;
         let frame = render::compose(
             output,
-            space,
+            scene,
             renderer,
             &mut framebuffer,
             age.into(),
             &mut self.damage,
-            &cursor.elements,
+            &mut self.elements,
         )?;
-        let mut feedback = collect_feedback(space, output, &frame.states, elapsed);
-        cursor.finish_frame(output, elapsed, &frame.states, &mut feedback);
+        let (mut feedback, pending) = collect_feedback(scene, output, &frame.states, &cursor.image);
+        cursor.finish_frame(output, &frame.states, &mut feedback);
         // Smithay discards unpresented callbacks on drop, including on pause.
         if let Some(damage) = frame.damage.filter(|d| !d.is_empty()) {
             let clips = self.damage_clips.then(|| damage.clone());
@@ -211,7 +213,7 @@ impl Scanout {
                 .queue_buffer(Some(frame.sync), clips, feedback)?;
             self.flip_pending = true;
         }
-        Ok(())
+        Ok(pending)
     }
 
     pub fn complete(&mut self, metadata: Option<DrmEventMetadata>) -> Result<()> {

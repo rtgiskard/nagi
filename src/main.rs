@@ -85,6 +85,7 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
 }
 
 fn finish_dispatch(state: &mut Nagi) {
+    state.scene.sync_outputs();
     state.refresh_pointer();
     if let Err(error) = state.draw_direct() {
         state.fail(error);

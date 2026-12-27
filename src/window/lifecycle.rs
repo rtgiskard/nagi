@@ -101,14 +101,11 @@ impl Nagi {
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
-        self.space.unmap_output(output);
-        self.space.refresh();
-        self.scene.remove_output();
+        self.scene.remove_output(output);
         self.invalidate_pointer();
     }
 
     pub(crate) fn invalidate_scene(&mut self) {
-        self.space.refresh();
         self.scene.invalidate_layout();
         self.invalidate_pointer();
     }
@@ -140,17 +137,8 @@ impl Nagi {
     }
 
     pub(crate) fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
-        let focused = self.scene.layout.focused_window();
-        let view = smithay::utils::Point::from((self.scene.layout.view_x(), 0.));
-        // Space stacks the last mapped window on top.
-        for (id, geometry) in self.scene.layout.placements().rev() {
-            self.space.map_element(
-                self.scene.windows.get(id).clone(),
-                (geometry.loc - view).to_i32_round(),
-                false,
-            );
-        }
         self.invalidate_scene();
+        let focused = self.scene.layout.focused_window();
         if previous == focused {
             return;
         }
@@ -174,7 +162,7 @@ impl Nagi {
     }
 
     fn unmap_window(&mut self, id: WindowId) {
-        self.space.unmap_elem(self.scene.windows.get(id));
+        self.scene.leave(id);
         self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {
             metrics.remove_window(id);

@@ -24,8 +24,10 @@ pub(crate) struct Hit {
 pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
+    output: Option<Output>,
     bounds: Option<Rectangle<i32, Physical>>,
     scale: f64,
+    overlap_dirty: bool,
     geometry_epoch: u64,
 }
 
@@ -81,6 +83,7 @@ impl Scene {
 
     pub fn invalidate_layout(&mut self) {
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
+        self.overlap_dirty = true;
     }
 
     pub fn set_output(&mut self, output: &Output) {
@@ -88,6 +91,7 @@ impl Scene {
         let mode = output.current_mode().expect("configured output");
         let size = output.current_transform().transform_size(mode.size);
         self.bounds = Some(Rectangle::from_size(size));
+        self.output = Some(output.clone());
         self.layout
             .set_viewport(size.to_f64().to_logical(self.scale));
     }
@@ -110,6 +114,10 @@ impl Scene {
         Some(self.bounds?.size)
     }
 
+    pub fn windows(&self) -> impl Iterator<Item = &Window> {
+        self.layout.ids().map(|id| self.windows.get(id))
+    }
+
     fn project(&self, id: WindowId, anchor: Point<f64, Logical>) -> Placement<'_> {
         let window = self.windows.get(id);
         let root =
@@ -128,6 +136,13 @@ impl Scene {
             .map(|(id, rect)| self.project(id, rect.loc))
     }
 
+    pub fn visible(&self) -> impl Iterator<Item = Placement<'_>> {
+        self.projected().filter(|item| {
+            self.bounds
+                .is_some_and(|bounds| bounds.overlaps(item.bounds(self.scale)))
+        })
+    }
+
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
         if !self
             .bounds?
@@ -142,7 +157,7 @@ impl Scene {
 
     // Implicit grabs keep their recipient even outside the visible strip.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
-        self.bounds?;
+        self.output.as_ref()?;
         let id = self.windows.owner(surface)?;
         let item = self.project(id, self.layout.geometry(id)?.loc);
         surfaces::find(item.window, item.origin, self.scale, |s, _, area, dst| {
@@ -150,7 +165,33 @@ impl Scene {
         })
     }
 
-    pub fn remove_output(&mut self) {
+    pub fn sync_outputs(&mut self) {
+        if !std::mem::take(&mut self.overlap_dirty) {
+            return;
+        }
+        let (Some(output), Some(bounds)) = (&self.output, self.bounds) else {
+            return;
+        };
+        for item in self.projected() {
+            surfaces::sync(item.window, item.origin, self.scale, bounds, output);
+        }
+        output.cleanup();
+    }
+
+    pub fn leave(&self, id: WindowId) {
+        if let Some(output) = &self.output {
+            self.windows
+                .get(id)
+                .with_surfaces(|surface, _| output.leave(surface));
+        }
+    }
+
+    pub fn remove_output(&mut self, output: &Output) {
+        for window in self.windows() {
+            window.with_surfaces(|surface, _| output.leave(surface));
+        }
+        output.cleanup();
+        self.output = None;
         self.bounds = None;
         self.invalidate_layout();
     }

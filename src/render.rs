@@ -2,39 +2,45 @@ use smithay::{
     backend::renderer::{
         damage::{OutputDamageTracker, RenderOutputResult},
         element::{
-            memory::MemoryRenderBufferRenderElement, render_elements,
+            AsRenderElements, memory::MemoryRenderBufferRenderElement, render_elements,
             surface::WaylandSurfaceRenderElement,
         },
         gles::{GlesRenderer, GlesTarget},
     },
-    desktop::{Space, Window},
     output::Output,
 };
 
 render_elements! {
-    pub CursorElement<=GlesRenderer>;
+    pub FrameElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Default=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 pub fn compose<'a>(
     output: &Output,
-    space: &Space<Window>,
+    scene: &crate::scene::Scene,
     renderer: &mut GlesRenderer,
     framebuffer: &mut GlesTarget<'_>,
     buffer_age: usize,
     damage_tracker: &'a mut OutputDamageTracker,
-    cursor: &[CursorElement],
+    elements: &mut Vec<FrameElement>,
 ) -> crate::Result<RenderOutputResult<'a>> {
-    Ok(smithay::desktop::space::render_output(
-        output,
+    let scale = output.current_scale().fractional_scale().into();
+    for item in scene.visible() {
+        elements.extend(item.window.render_elements::<FrameElement>(
+            renderer,
+            item.origin,
+            scale,
+            1.0,
+        ));
+    }
+    let result = damage_tracker.render_output(
         renderer,
         framebuffer,
-        1.0,
         buffer_age,
-        [space],
-        cursor,
-        damage_tracker,
+        elements,
         [0.06, 0.07, 0.12, 1.0],
-    )?)
+    );
+    elements.clear();
+    Ok(result?)
 }

@@ -134,6 +134,13 @@ impl LayoutState {
         self.workspace.focused_column as f64 * (width + self.gap) - (self.viewport.w - width) * 0.5
     }
 
+    pub fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.workspace
+            .columns
+            .iter()
+            .flat_map(|column| column.windows.iter().copied())
+    }
+
     fn tile(
         &self,
         index: usize,
@@ -150,9 +157,7 @@ impl LayoutState {
         Rectangle::new((x, y).into(), (size.w, height).into())
     }
 
-    pub fn placements(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+    pub fn placements(&self) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
         let size = self.new_window_size();
         let focused = self.focused_window();
         let columns = &self.workspace.columns;

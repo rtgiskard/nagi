@@ -10,6 +10,7 @@ use crate::state::Nagi;
 
 pub(super) struct WinitFrame {
     damage: OutputDamageTracker,
+    elements: Vec<crate::render::FrameElement>,
     invalidated: bool,
 }
 
@@ -18,6 +19,7 @@ impl WinitFrame {
         Self {
             damage: OutputDamageTracker::from_output(output),
             invalidated: true,
+            elements: Vec::new(),
         }
     }
 
@@ -54,12 +56,12 @@ impl WinitFrame {
             let (renderer, mut framebuffer) = backend.bind().expect("bind Winit framebuffer");
             crate::render::compose(
                 output,
-                &state.space,
+                &state.scene,
                 renderer,
                 &mut framebuffer,
                 age,
                 &mut self.damage,
-                &[],
+                &mut self.elements,
             )
             .expect("render nested output")
         };
@@ -78,7 +80,6 @@ impl WinitFrame {
                 submitted_at
             });
         state.finish_frame(output, &result.states, submitted_at);
-        state.space.refresh();
         state.popups.cleanup();
     }
 }
@@ -93,6 +94,7 @@ mod tests {
         let mut frame = WinitFrame {
             damage: OutputDamageTracker::new((800, 600), 1.0, Transform::Normal),
             invalidated: false,
+            elements: Vec::new(),
         };
         frame.invalidate();
         frame.invalidate();
