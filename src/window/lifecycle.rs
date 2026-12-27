@@ -2,14 +2,29 @@ use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{SERIAL_COUNTER, Serial},
+    utils::{Logical, SERIAL_COUNTER, Serial, Size},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use super::{Mapping, WindowId, WindowState};
+use super::{Mapping, Resize, WindowId, WindowState};
 use crate::state::Nagi;
 
 impl WindowState {
+    fn resize_to(&mut self, size: Option<Size<i32, Logical>>) {
+        if let Some(resize) = &mut self.resize {
+            resize.latest = size;
+            return;
+        }
+        let toplevel = self.toplevel();
+        toplevel.with_pending_state(|pending| pending.size = size);
+        if let Some(serial) = toplevel.send_pending_configure() {
+            self.resize = Some(Resize {
+                serial,
+                latest: size,
+            });
+        }
+    }
+
     fn commit(&mut self, layout: &crate::layout::LayoutState) {
         let toplevel = self.toplevel();
         let surface = toplevel.wl_surface();
@@ -22,11 +37,33 @@ impl WindowState {
                 });
                 self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
             }
-            (Mapping::AwaitingBuffer(_), false) | (Mapping::Mapped, true) => {}
+            (Mapping::AwaitingBuffer(_), false) => {}
+            (Mapping::Mapped, true) => {
+                let Some(resize) = &self.resize else {
+                    return;
+                };
+                // Only a committed acknowledgement releases the size request.
+                // A client may choose a different size or skip earlier serials.
+                let committed = with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .expect("xdg toplevel data")
+                        .lock()
+                        .expect("xdg toplevel state")
+                        .current_serial
+                });
+                if committed.is_some_and(|serial| serial >= resize.serial) {
+                    let latest = resize.latest;
+                    self.resize = None;
+                    self.resize_to(latest);
+                }
+            }
             (Mapping::Mapped, false) => {
                 self.window.set_activated(false);
                 toplevel.reset_initial_configure_sent();
                 self.mapping = Mapping::AwaitingCommit;
+                self.resize = None;
                 self.measured_size = None;
             }
             (_, true) => {
@@ -122,17 +159,14 @@ impl Nagi {
     }
 
     fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
-        let focused = self.scene.layout.focused_window();
         for (id, geometry) in self.scene.layout.placements() {
-            let toplevel = self.scene.windows.windows[&id].toplevel();
-            toplevel.with_pending_state(|pending| {
-                let size = geometry.size.to_i32_round();
-                pending.size = (size.w > 0 && size.h > 0).then_some(size);
-            });
-            // Combine activation and size into one configure for the focus pair.
-            if previous == focused || (Some(id) != previous && Some(id) != focused) {
-                toplevel.send_pending_configure();
-            }
+            let size = geometry.size.to_i32_round();
+            self.scene
+                .windows
+                .windows
+                .get_mut(&id)
+                .expect("mapped window")
+                .resize_to((size.w > 0 && size.h > 0).then_some(size));
         }
         self.apply_focus(previous, serial);
     }

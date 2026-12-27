@@ -134,8 +134,9 @@ moves independently of the windows and input arrives between frames.
 === DEC-017: Project the workspace once for rendering and input
 
 Status: proposed. The single-output projection and callback pacing are part
-of the bootstrap. Animated views, resize throttling and fractional output
-scales remain design targets.
+of the bootstrap. Size-only configures are coalesced per mapping until a
+commit acknowledges the outstanding request. Animated views and fractional
+output scales remain design targets.
 
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the

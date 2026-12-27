@@ -68,7 +68,13 @@ impl Mapping {
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
+}
+
+struct Resize {
+    serial: Serial,
+    latest: Option<Size<i32, Logical>>,
 }
 
 impl WindowState {
@@ -94,6 +100,7 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                resize: None,
                 measured_size: None,
             },
         );
