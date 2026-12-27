@@ -56,6 +56,7 @@ pub fn init(
                 None,
                 None,
             ),
+            WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
                 let size = backend.window_size();
                 let damage = Rectangle::from_size(size);

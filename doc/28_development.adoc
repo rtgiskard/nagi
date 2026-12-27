@@ -16,6 +16,8 @@ repository root.
 |Build the current binary and verify the locked dependency graph
 |`cargo run --locked -- --help`
 |Exercise the command-line entry point without starting a compositor session
+|`cargo run --locked -- --command foot`
+|Start a nested compositor and launch `foot` as an isolated Wayland client
 |`make lint`
 |Run rustfmt and Clippy with warnings denied
 |===

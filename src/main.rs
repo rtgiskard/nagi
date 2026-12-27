@@ -1,5 +1,6 @@
 mod backend;
 mod handlers;
+mod input;
 mod state;
 
 use std::{env, process::ExitCode};
@@ -7,30 +8,44 @@ use std::{env, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let arg = args.next();
-    match (arg.as_deref().and_then(|s| s.to_str()), args.next()) {
-        (Some("-V" | "--version"), None) => println!("nagi {}", env!("CARGO_PKG_VERSION")),
-        (Some("-h" | "--help"), None) => println!(
-            "{}\n\nUsage: nagi [OPTIONS]\n\nOptions:\n  -h, --help     Show help\n  -V, --version  Show version",
-            env!("CARGO_PKG_DESCRIPTION")
-        ),
-        _ if arg.is_none() => {
-            return match run_compositor() {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("nagi: {error}");
-                    ExitCode::FAILURE
-                }
-            };
+    let result = match (arg.as_deref().and_then(|s| s.to_str()), args.next()) {
+        (Some("-V" | "--version"), None) => {
+            println!("nagi {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
         }
+        (Some("-h" | "--help"), None) => {
+            println!(
+                "{}\n\nUsage: nagi [OPTIONS]\n\nOptions:\n  -h, --help                 Show help\n  -V, --version              Show version\n  -c, --command COMMAND ...  Start COMMAND inside Nagi",
+                env!("CARGO_PKG_DESCRIPTION")
+            );
+            return ExitCode::SUCCESS;
+        }
+        (Some("-c" | "--command"), Some(command)) => run_compositor(Some(CommandSpec {
+            program: command,
+            args: args.collect(),
+        })),
+        (None, None) => run_compositor(None),
         _ => {
             eprintln!("nagi: invalid arguments; try 'nagi --help'");
             return ExitCode::from(2);
         }
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("nagi: {error}");
+            ExitCode::FAILURE
+        }
     }
-    ExitCode::SUCCESS
 }
 
-fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
+struct CommandSpec {
+    program: std::ffi::OsString,
+    args: Vec<std::ffi::OsString>,
+}
+
+fn run_compositor(command: Option<CommandSpec>) -> Result<(), Box<dyn std::error::Error>> {
     use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
     let mut event_loop: EventLoop<state::Nagi> = EventLoop::try_new()?;
@@ -40,6 +55,11 @@ fn run_compositor() -> Result<(), Box<dyn std::error::Error>> {
 
     unsafe {
         env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+    }
+    if let Some(command) = command {
+        std::process::Command::new(command.program)
+            .args(command.args)
+            .spawn()?;
     }
     event_loop.run(None, &mut state, |_| {})?;
     Ok(())
