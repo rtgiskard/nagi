@@ -1,0 +1,142 @@
+= Building and development
+:toc:
+:toclevels: 2
+
+Nagi is currently at the bootstrap stage. This guide records the development
+and verification path; long-lived architectural choices belong in
+link:91_design_decisions.adoc[design decisions]. Commands below run from the
+repository root.
+
+== Development commands
+
+[cols="1,3",options="header"]
+|===
+|Command |Purpose
+|`cargo build --locked`
+|Build the current binary and verify the locked dependency graph
+|`cargo run --locked -- --help`
+|Exercise the command-line entry point without starting a compositor session
+|`make lint`
+|Run rustfmt and Clippy with warnings denied
+|===
+
+The repository uses the stable Rust toolchain with Rust 2024 support. Keep build
+outputs under `.cache/`; the repository's Makefile already uses the local cache
+for generated artifacts where applicable.
+
+== Verification layers
+
+Use the narrowest layer that can prove the behavior. A successful build proves
+that the code links; it does not prove that a compositor can accept a client,
+place a window, render a frame, or handle input correctly.
+
+=== Pure state and layout tests
+
+Layout, workspace, tag, action, animation-curve, and geometry logic should be
+testable without a Wayland server, GPU, physical output, or the user's desktop.
+These tests should use deterministic identities and logical-coordinate geometry.
+They should cover observable outcomes such as:
+
+* focus movement and column movement;
+* workspace and output ownership;
+* tag changes from rules and manual actions;
+* fractional-scale geometry and shared-edge rounding;
+* animation progress and completion;
+* action equivalence across input and IPC entry points.
+
+Do not make these tests depend on a Smithay surface when the behavior belongs to
+Nagi policy rather than Wayland protocol bookkeeping.
+
+=== Nested compositor checks
+
+The first compositor checks should use the Winit nested backend. Run Nagi inside
+the existing desktop and use an isolated test client or nested test session.
+Never replace the running desktop, take over its seat, or alter the user's
+session configuration without explicit authorization.
+
+Nested checks should establish the real path for:
+
+. compositor startup and socket creation;
+. an xdg-shell client mapping and committing a buffer;
+. focus, keyboard input, pointer movement, and close requests;
+. scrolling layout and workspace changes;
+. frame callbacks, damage, and idle behavior;
+. cursor placement and hotspot behavior.
+
+A screenshot or a successfully opened nested window is only evidence of that
+specific path. It does not establish DRM, multi-output, fractional-scale, or
+physical input behavior.
+
+=== GPU and visual checks
+
+Texture and shader changes need both source-level checks and a visible nested
+result. For GPU texture, rounded clipping, Blur, gradients, shadows, and
+compositing, verify:
+
+* the intended shader path is used without ordinary CPU pixel readback;
+* framebuffer and texture sizes follow the output scale;
+* damage invalidates the affected effect and no unrelated output is redrawn;
+* static content stops requesting frames;
+* Blur is disabled without allocating or submitting its extra passes;
+* animated effects request frames only while a transition is active;
+* the final frame remains correct when a surface is hidden, unmapped, or
+  resized.
+
+GPU acceleration in a nested session is not hardware coverage. DRM/KMS,
+GBM/EGL, output hotplug, VRR, and driver-specific behavior require separate
+hardware validation when those paths are implemented.
+
+=== X11 compatibility checks
+
+If Nagi adopts the niri-style `xwayland-satellite` integration, test it in the
+nested session with that session's `DISPLAY`. Do not use another compositor's
+X11 display for the test.
+
+The focused checks are:
+
+* create the X11 socket and export the session display;
+* start the satellite on the first X11 client connection;
+* manage the resulting surface like a normal window;
+* recover the socket supervision path if the satellite exits;
+* avoid changing the Wayland window policy path for native clients.
+
+X11 compatibility testing does not require embedding X11 window-management
+logic in Nagi. Problems specific to X11 translation belong to the satellite
+integration boundary.
+
+== Validation boundaries
+
+Keep these distinctions explicit in reports and documentation:
+
+[cols="1,2",options="header"]
+|===
+|Evidence |What it establishes
+|`cargo build --locked` |Compilation and linking for the current target
+|`make lint` |Formatting and static diagnostics
+|Pure tests |Deterministic policy and geometry behavior
+|Nested compositor check |A real isolated Wayland and rendering path
+|GPU visual check |The exercised renderer, shader, and effect path
+|Direct hardware session |Only the tested device, output, and driver path
+|===
+
+Do not claim hardware support from a nested run, or claim visual correctness
+from a compile check. Record the backend, output scale, client, and relevant
+feature state when a result depends on them.
+
+== Development order
+
+The preferred progression is:
+
+. Smithay bootstrap and nested startup;
+. xdg-shell lifecycle, basic input, focus, and surface composition;
+. pure scrolling layout, workspaces, and window state;
+. Window Tags and the shared Action path;
+. GPU texture primitives, damage, and built-in shader effects;
+. Blur and spline/spring animation with idle redraw control;
+. Layer Shell, Noctalia integration, multi-output, and direct session support;
+. SVG cursor behavior from the niri fork;
+. X11 compatibility through `xwayland-satellite` when the daily-use path needs
+  it.
+
+This is a verification and implementation order, not a promise to create every
+listed feature before reassessing the project scope.

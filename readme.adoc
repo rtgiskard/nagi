@@ -18,10 +18,14 @@ needs change.
 
 Nagi (凪) means a lull in the wind.
 
+The current project direction and long-lived design choices are recorded in
+link:doc/91_design_decisions.adoc[Design decisions].
+
 == Development
 
 Use a stable Rust toolchain with Rust 2024 support, rustfmt and Clippy.
-The lint target also requires Make.
+The lint target also requires Make. See link:doc/28_development.adoc[Building
+and development] for the verification layers and nested-session boundaries.
 
 [source,sh]
 ----

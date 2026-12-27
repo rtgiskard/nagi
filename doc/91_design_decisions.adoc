@@ -1,0 +1,384 @@
+= Nagi project direction and design decisions
+
+This document records the current direction for Nagi: a small, focused Wayland
+compositor built around the parts of the author's workflow that are worth
+keeping. It records durable choices and their boundaries, not an implementation
+log or a feature checklist. Current behavior belongs in user documentation once
+it exists; this document may describe planned behavior explicitly.
+
+The repository is currently at the bootstrap stage. The decisions below are
+accepted direction unless marked as a proposal, but most are not implemented
+yet.
+
+== How to use this record
+
+Record a decision here when it affects the long-term shape of the compositor,
+has a meaningful alternative, or would otherwise be easy to lose in discussion.
+Keep the reason and the conditions for reconsidering it. Do not turn every
+feature idea into a commitment, and do not describe a planned mechanism as
+working behavior.
+
+The terms used below are:
+
+* *retained* — the direction remains preferred after discussion;
+* *proposed* — a useful design candidate, not yet accepted as a contract;
+* *deferred* — deliberately outside the current scope;
+* *implemented* — present and verified in the repository.
+
+A retained decision does not imply that its implementation already exists. Use
+`implemented` only for behavior that is present and verified.
+
+== Project direction
+
+[[DEC-001]]
+=== DEC-001: Build a focused compositor rather than a feature-parity fork
+
+Status: retained.
+
+Nagi is a Rust and Smithay Wayland compositor shaped around a personal desktop
+workflow. Its baseline is niri's scrolling-tiling interaction, not niri's full
+feature set. Umbriel and the local niri fork are references for useful behavior,
+not compatibility targets.
+
+The project should remain understandable and easy to change several years from
+now. A feature is worth adding when it serves the current desktop, strengthens a
+core invariant, or provides a necessary foundation. It is not worth adding only
+because another compositor has it.
+
+This deliberately rejects a compatibility layer, a generic compositor
+framework, a layout plug-in ABI, and a feature-parity roadmap. Reconsider this
+boundary only if a concrete workflow requires a capability that cannot be
+expressed within the current model.
+
+[[DEC-002]]
+=== DEC-002: Reuse mature behavior, not historical structure
+
+Status: retained.
+
+Niri is the primary behavioral reference for scrolling layout, focus, outputs,
+workspaces, input semantics, and Wayland integration. The local fork is the
+reference for two explicitly desired capabilities: window tags and vector
+cursors. Umbriel is the reference for daily-use completeness and GPU-assisted
+visual polish.
+
+Nagi may choose a cleaner semantic or configuration design when the reference
+behavior is awkward, duplicated, or tied to an implementation detail. Before
+copying a behavior, identify the user-visible invariant it provides and express
+that invariant in Nagi's own state model.
+
+The compatibility target is therefore semantic familiarity, not source-level or
+configuration-level compatibility with niri.
+
+== Runtime architecture
+
+[[DEC-003]]
+=== DEC-003: Separate policy, presentation, and platform responsibilities
+
+Status: retained.
+
+The long-term module boundaries are:
+
+* `protocol` owns Wayland protocol bookkeeping and surface lifecycle;
+* `window` owns what a window is and its policy-relevant state;
+* `layout` owns where windows are placed in logical coordinates;
+* `input` converts device input into user intent;
+* `action` provides the shared operation path for bindings, IPC, and CLI;
+* `animation` derives presentation state from a target state;
+* `render` owns textures, shader passes, damage, and composition;
+* `backend` owns displays, devices, frame submission, and session plumbing;
+* `state` coordinates these owners without becoming a second implementation of
+  every subsystem.
+
+Layout should refer to stable window identities rather than carrying Smithay
+objects through every calculation. Pure layout and state tests should remain
+possible without a Wayland server, GPU, or physical output.
+
+== Core user behavior
+
+[[DEC-004]]
+=== DEC-004: Scrolling tiling is the core layout, not one plug-in among many
+
+Status: retained.
+
+Nagi's first useful layout is a horizontal scrolling strip of columns, with
+vertical arrangement inside a column, independent workspaces per output, and
+logical-coordinate geometry. Focus movement, column movement, workspace
+switching, floating windows, and fullscreen are part of this core path.
+
+Dwindle, master, stacking, tabs, scratchpads, and arbitrary layout containers
+are deferred. They may be reconsidered individually after the core model has
+real usage evidence; they must not shape the initial data model in advance.
+
+[[DEC-005]]
+=== DEC-005: Window tags are window policy, not a second workspace model
+
+Status: retained from the local fork; implementation pending.
+
+Tags are attributes of a window. They may come from a rule or a manual action,
+and the effective set can be queried or used by policy. Tags do not replace
+workspaces, columns, or layout ownership.
+
+The expected ownership is:
+
+[source,text]
+----
+Window
++- identity: app-id, title, role
++- placement: workspace, column
++- state: floating, fullscreen, focused
+`- tags: manual, rule, effective
+----
+
+Keyboard bindings, IPC, and future CLI commands must use the same action path
+for tag changes. The implementation should avoid a separate tag object system
+unless an actual use case requires independent lifecycle or persistence.
+
+[[DEC-006]]
+=== DEC-006: Vector cursors are a first-class rendering capability
+
+Status: retained from the local fork; implementation pending.
+
+Nagi only needs the SVG cursor behavior already present in the local niri fork.
+The default embedded cursor should use the same SVG asset and rendering path as
+user-selectable SVG cursors; it should not create a second special-case cursor
+implementation.
+
+The required path includes SVG source handling, output-scale rasterizing,
+hotspot conversion, bounded caching, and invalidation. Generic cursor theme
+systems, separate XCursor compatibility layers, and multiple fallback formats
+are outside the current scope. Texture formats, atlas sizes, and raster worker
+counts remain implementation details.
+
+== GPU rendering and visual behavior
+
+[[DEC-007]]
+=== DEC-007: Textures and shaders are part of the rendering foundation
+
+Status: retained.
+
+Nagi will use GPU textures and built-in shaders as the base for surface
+composition, rounded clipping, opacity, gradients, shadows, blur, and animated
+presentation. The intended path is:
+
+[source,text]
+----
+Wayland surface -> GPU texture -> shader/effect passes -> composite -> output
+----
+
+Blur is therefore not a special CPU feature. Its main path is a bounded GPU
+pipeline using a captured scene, downsampling, separable horizontal and vertical
+passes, and compositing. CPU code owns resource lifetime, parameters, damage,
+and scheduling; it must not read pixels back for ordinary blur.
+
+Nagi should start with built-in, maintainable effects rather than making
+user-supplied GLSL part of the configuration contract. A general render graph
+or user shader extension can be considered later if a concrete need justifies
+its compatibility, security, and maintenance cost; neither should shape the
+initial user-facing model.
+
+[[DEC-008]]
+=== DEC-008: Animation changes presentation, not layout facts
+
+Status: retained.
+
+Layout produces target geometry. Animation derives the current presentation
+geometry, opacity, and effect parameters. Rendering consumes that presentation
+state. Animation must not change window ownership, focus, workspace membership,
+or column order while a transition is running.
+
+Nagi should support named cubic-Bezier curves and spring-style transitions under
+a consistent animation model. The configuration should make the selected
+transition model clear; the exact validation and precedence rules can be fixed
+when the animation parser and runtime are implemented.
+
+The animation clock is event-driven: active transitions request frames, and a
+static compositor stops scheduling animation work when the transitions finish.
+
+== Configuration
+
+[[DEC-009]]
+=== DEC-009: Group configuration by user-facing domain
+
+Status: retained.
+
+The configuration will use KDL with a niri-like readable style. Root-level
+nodes are domains rather than individual properties:
+
+[source,kdl]
+----
+input { ... }
+outputs { ... }
+workspaces { ... }
+layout { ... }
+windows { ... }
+appearance { ... }
+animations { ... }
+cursor { ... }
+keybinds { ... }
+startup { ... }
+capture { ... }
+debug { ... }
+----
+
+Properties such as `screenshot-path`, `prefer-no-csd`, `spawn-at-startup`, and
+blur parameters must live inside their owning group. `misc` is intentionally not
+a configuration group: it hides ownership and becomes a dumping ground.
+
+Implementation terms such as shader names, framebuffer formats, texture pool
+sizes, and render-pass order do not belong in the user configuration. The
+configuration expresses intent; the renderer chooses a valid implementation.
+
+[[DEC-010]]
+=== DEC-010: Keep animation configuration expressive but shallow
+
+Status: retained.
+
+Animation events are grouped under `animations`, with reusable named curves and
+per-event transition settings:
+
+[source,kdl]
+----
+animations {
+    curves {
+        smooth cubic-bezier 0.07 0.9 0.1 1.0
+    }
+
+    workspace-switch {
+        spring {
+            damping-ratio 1.0
+            stiffness 1000
+            epsilon 0.0001
+        }
+    }
+
+    window-open {
+        duration-ms 200
+        curve "smooth"
+    }
+}
+----
+
+This keeps the first level clean without wrapping every scalar in a redundant
+`settings` object. Configuration names should follow user concepts, not the
+internal shader or animation implementation.
+
+[[DEC-011]]
+=== DEC-011: Prefer one operation model across input, IPC, and CLI
+
+Status: retained.
+
+Keyboard bindings, pointer gestures, IPC requests, and command-line messages
+should all resolve to the same action definitions. Nagi should not maintain
+parallel implementations of `focus-column-left`, `toggle-tag`, or workspace
+movement for each entry point.
+
+The command-line surface should follow niri's shallow help hierarchy:
+
+[source,text]
+----
+nagi [OPTIONS] [-- COMMAND...]
+nagi msg action <ACTION> [ARGS...]
+nagi msg query <QUERY> [--json]
+nagi msg event-stream
+nagi validate [PATH]
+nagi completions <SHELL>
+----
+
+Domain nouns such as `window`, `workspace`, `cursor`, and `layout` should not
+automatically become separate CLI subcommand trees.
+
+== Scope and reconsideration
+
+[[DEC-012]]
+=== DEC-012: Defer broad desktop features until the core is stable
+
+Status: deferred.
+
+Overview, tabs, scratchpads, multiple layout families, complex visual plug-ins,
+HDR, VRR, tearing, virtual outputs, full screen sharing, and broad desktop
+ecosystem integration are not part of the initial contract.
+
+Nagi is intended to work with Noctalia as its desktop shell. The protocols and
+interfaces needed for that path—especially Layer Shell, focused IPC, startup
+coordination, and the required output/window state—belong to the planned daily-
+use integration. This does not commit Nagi to reproducing Noctalia's shell,
+Umbriel's ecosystem, or every desktop integration protocol.
+
+For X11 compatibility, Nagi may follow niri's satellite model rather than
+embedding Xwayland window-management logic. Nagi would create and monitor the
+X11 socket, start `xwayland-satellite` on demand, and manage the resulting
+Wayland surfaces like other windows. The satellite would own the X11-specific
+compatibility work, including restart handling, instead of expanding Nagi's
+core state model. This remains a planned integration choice, not an immediate
+implementation requirement. Session lock, accessibility, and screen capture
+should be added when the daily-use path requires them, with their protocol and
+security boundaries documented at that time.
+
+This is a scope boundary, not a permanent rejection. Reconsider a deferred
+feature when there is a concrete workflow, a clear owner in the state model, and
+a validation path that does not compromise Nagi's resource and ownership
+invariants.
+
+[[DEC-013]]
+=== DEC-013: Optimize for coherence rather than feature count
+
+Status: retained.
+
+Nagi should be a coherent subset of the behavior familiar from niri, not a
+smaller Umbriel and not a compatibility container for every feature in the
+surrounding ecosystem. The preferred design is the one that gives each concept
+one home, each user action one execution path, each resource one owner, and each
+configuration property one understandable location.
+
+When a reference implementation and a cleaner Nagi design disagree, preserve
+the user-visible invariant and choose the design that leaves fewer special
+cases and fewer future obligations. Before 1.0, clean configuration or API
+changes are preferable to compatibility aliases that preserve an awkward model.
+
+[[DEC-014]]
+=== DEC-014: Use Smithay and GLES as the initial platform foundation
+
+Status: retained.
+
+Nagi's platform foundation is Rust + Smithay with GPU rendering through
+Smithay's GLES path. Winit nested operation is the safe development and
+integration path; DRM/KMS with GBM/EGL, libinput, and libseat provide the direct
+session path when it is needed. calloop remains the event integration mechanism
+where Smithay and the backend require one.
+
+These choices provide a practical starting point, not a promise to preserve
+one backend implementation forever. They do not justify a second rendering
+abstraction or a general backend plug-in layer before a real backend boundary
+exists.
+
+[[DEC-015]]
+=== DEC-015: Make efficiency and coordinate handling explicit invariants
+
+Status: retained.
+
+Layout uses logical coordinates. Conversion to physical pixels has one clear
+owner, shared edges are rounded consistently, and pointer hit testing and
+cursor hotspots use the same geometry as presentation. Fractional output scales
+are a baseline case rather than a later compatibility patch.
+
+Static content must not cause continuous redraws. Work is event-driven, hidden
+content is skipped, caches have explicit owners and bounds, and hot paths avoid
+unnecessary allocations, copies, wakeups, and GPU submissions. These are
+correctness and resource invariants, not a requirement to freeze the eventual
+thread or process structure.
+
+[[DEC-016]]
+=== DEC-016: Keep output and configuration composition deterministic
+
+Status: retained direction; syntax pending.
+
+Each output owns its workspaces and layout view. Outputs may be connected or
+disconnected without turning the global layout into one shared coordinate
+space; when an output returns, workspace restoration should follow a defined
+identity and fallback policy rather than incidental ordering.
+
+Configuration includes should expand in a deterministic order. Singleton
+sections should not be silently merged, while repeated objects such as outputs,
+workspaces, rules, and named animation curves should have explicit duplicate
+and override semantics. The exact KDL syntax and merge policy remain to be
+finalized with the parser, but ambiguous deep merging is not a desired default.
