@@ -1,0 +1,47 @@
+= Nagi
+
+image::resources/logo/nagi.svg[Nagi,128,128]
+
+image:https://img.shields.io/badge/license-GPLv3-green.svg?style=flat[GPLv3 or later,link=https://www.gnu.org/licenses/gpl-3.0.html]
+
+A wayland compositor, maybe a simpler https://github.com/YaLTeR/niri[niri].
+
+== Why Nagi
+
+I've been using niri with Noctalia for a while. I added a few features I
+wanted to my niri fork, but I couldn't upstream those changes because I'd
+used AI to help write them.
+
+Over time, I wanted as much say in what to leave out as in what to add.
+As with lazyNvim and Rivu, I want a small, focused tool I can adapt as my
+needs change.
+
+Nagi (凪) means a lull in the wind.
+
+== Development
+
+Use a stable Rust toolchain with Rust 2024 support, rustfmt and Clippy.
+The lint target also requires Make.
+
+[source,sh]
+----
+cargo build --locked
+cargo run --locked -- --help
+make lint
+----
+
+Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].
+
+== Contributing
+
+You're welcome to use Nagi, report bugs and share ideas on
+https://github.com/rtgiskard/nagi/issues[GitHub Issues].
+
+Nagi is currently a personal project. I'd like to keep it simple and shape it
+around my own needs and preferences, so I'm not accepting external pull
+requests for now.
+
+== License
+
+Nagi is licensed under the https://www.gnu.org/licenses/gpl-3.0.html[GNU General Public License v3.0 or later]
+(GPL-3.0-or-later).
