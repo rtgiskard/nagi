@@ -12,7 +12,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle},
 };
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Hit {
@@ -20,6 +20,27 @@ pub(crate) struct Hit {
     pub surface: WlSurface,
     pub mapping: SurfaceMapping,
     pub event_offset: Point<f64, Logical>,
+}
+
+// Store displacement from the layout target, not an absolute workspace
+// position. Removing a preceding column then shifts both anchors together.
+struct Scroll {
+    start: Instant,
+    from: f64,
+    offset: f64,
+}
+
+impl Scroll {
+    const DURATION: Duration = Duration::from_millis(160);
+
+    fn sample(&mut self, at: Instant) -> bool {
+        let t = at
+            .saturating_duration_since(self.start)
+            .div_duration_f64(Self::DURATION)
+            .min(1.0);
+        self.offset = self.from * (1.0 - t).powi(3);
+        t < 1.0
+    }
 }
 
 #[derive(Default)]
@@ -32,6 +53,7 @@ pub(crate) struct Scene {
     period: Duration,
     overlap_dirty: bool,
     geometry_epoch: u64,
+    scroll: Option<Scroll>,
 }
 
 pub(crate) struct Placement<'a> {
@@ -80,6 +102,38 @@ impl Placement<'_> {
 }
 
 impl Scene {
+    pub fn view_x(&self) -> f64 {
+        self.layout.view_x() + self.scroll.as_ref().map_or(0.0, |scroll| scroll.offset)
+    }
+
+    pub fn scroll_from(&mut self, view: f64) {
+        let offset = view - self.layout.view_x();
+        self.scroll = (offset != 0.0 && self.output.is_some()).then(|| Scroll {
+            start: Instant::now(),
+            from: offset,
+            offset,
+        });
+    }
+
+    pub fn snap_to_target(&mut self) {
+        self.scroll = None;
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.scroll.is_some()
+    }
+
+    pub fn advance(&mut self) -> bool {
+        let Some(scroll) = &mut self.scroll else {
+            return false;
+        };
+        if !scroll.sample(Instant::now() + self.period) {
+            self.scroll = None;
+        }
+        self.invalidate_layout();
+        true
+    }
+
     pub fn geometry_epoch(&self) -> u64 {
         self.geometry_epoch
     }
@@ -96,6 +150,7 @@ impl Scene {
     pub fn set_output(&mut self, output: &Output) {
         self.scale = output.current_scale().fractional_scale();
         let mode = output.current_mode().expect("configured output");
+        self.scroll = None;
         self.period = if mode.refresh > 0 {
             Duration::from_secs_f64(1000. / f64::from(mode.refresh))
         } else {
@@ -132,8 +187,7 @@ impl Scene {
 
     fn project(&self, id: WindowId, anchor: Point<f64, Logical>) -> Placement<'_> {
         let window = self.windows.get(id);
-        let root =
-            anchor - Point::from((self.layout.view_x(), 0.0)) - window.geometry().loc.to_f64();
+        let root = anchor - Point::from((self.view_x(), 0.0)) - window.geometry().loc.to_f64();
         Placement {
             id,
             window,
@@ -204,7 +258,35 @@ impl Scene {
         }
         output.cleanup();
         self.output = None;
+        self.scroll = None;
         self.bounds = None;
         self.invalidate_layout();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_scroll_starts_at_last_sample_and_lands_exactly() {
+        let start = Instant::now();
+        let mut scroll = Scroll {
+            start,
+            from: -160.0,
+            offset: -160.0,
+        };
+        assert!(scroll.sample(start + Scroll::DURATION / 2));
+        let current = 160.0 + scroll.offset;
+        assert!(current > 0.0 && current < 160.0);
+        let mut reverse = Scroll {
+            start,
+            from: current,
+            offset: current,
+        };
+        assert!(reverse.sample(start));
+        assert_eq!(reverse.offset, current);
+        assert!(!reverse.sample(start + Scroll::DURATION));
+        assert_eq!(reverse.offset, 0.0);
     }
 }

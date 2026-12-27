@@ -135,8 +135,10 @@ moves independently of the windows and input arrives between frames.
 
 Status: proposed. The single-output projection and callback pacing are part
 of the bootstrap. Size-only configures are coalesced per mapping until a
-commit acknowledges the outstanding request. Animated views and fractional
-output scales remain design targets.
+commit acknowledges the outstanding request. Keyboard and pointer focus
+changes animate the horizontal view; mapping and output resizing take effect
+immediately. Popup roots start pixel-aligned trees; subsurface offsets accumulate
+before each surface's physical edges are rounded.
 
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the

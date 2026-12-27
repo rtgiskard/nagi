@@ -150,15 +150,20 @@ impl Nagi {
 
     pub(crate) fn focus_window_with_serial(&mut self, id: WindowId, serial: Serial) -> bool {
         let previous = self.scene.layout.focused_window();
+        let view = self.scene.view_x();
         if previous == Some(id) || !self.scene.layout.focus_window(id) {
             return false;
         }
+        self.scene.scroll_from(view);
         self.apply_focus(previous, serial);
         self.request_redraw();
         true
     }
 
     fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
+        if previous != self.scene.layout.focused_window() {
+            self.scene.snap_to_target();
+        }
         for (id, geometry) in self.scene.layout.placements() {
             let size = geometry.size.to_i32_round();
             self.scene

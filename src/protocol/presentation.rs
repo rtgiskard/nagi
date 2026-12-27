@@ -36,6 +36,7 @@ impl Nagi {
 
     pub fn finish_frame(
         &mut self,
+        started: std::time::Instant,
         output: &Output,
         render_states: &RenderElementStates,
         submitted_at: Option<Time<Monotonic>>,
@@ -48,6 +49,7 @@ impl Nagi {
         );
         if let Err(error) = self.finish_tick(
             output,
+            started,
             crate::backend::FrameOutcome {
                 submitted: submitted_at.is_some(),
                 callbacks_pending: pending,

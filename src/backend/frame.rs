@@ -39,6 +39,10 @@ impl WinitFrame {
         if let Some(metrics) = &mut state.benchmark {
             metrics.record_redraw();
         }
+        let started = Instant::now();
+        if state.scene.advance() {
+            state.invalidate_pointer();
+        }
         let Some(super::Backend::Winit(backend)) = &mut state.backend else {
             unreachable!("Winit redraw without a window");
         };
@@ -79,7 +83,7 @@ impl WinitFrame {
                 }
                 submitted_at
             });
-        state.finish_frame(output, &result.states, submitted_at);
+        state.finish_frame(started, output, &result.states, submitted_at);
         state.popups.cleanup();
     }
 }

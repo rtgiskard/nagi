@@ -358,6 +358,8 @@ impl Nagi {
             .get_pointer()
             .expect("seat pointer")
             .current_location();
+        let started = std::time::Instant::now();
+        let advanced = self.scene.advance();
         let output = &direct.monitor.as_ref().expect("active output").output;
         let frame = scanout.draw(
             &mut direct.renderer,
@@ -367,7 +369,10 @@ impl Nagi {
             position,
         )?;
         let output = output.clone();
-        self.finish_tick(&output, frame)?;
+        if advanced {
+            self.invalidate_pointer();
+        }
+        self.finish_tick(&output, started, frame)?;
         self.popups.cleanup();
         Ok(())
     }
