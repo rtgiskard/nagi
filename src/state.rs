@@ -1,4 +1,4 @@
-use std::{ffi::OsString, sync::Arc, time::Instant};
+use std::{cell::Cell, ffi::OsString, rc::Rc, sync::Arc, time::Instant};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -15,6 +15,7 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
+        selection::data_device::DataDeviceState,
         shell::xdg::XdgShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -26,6 +27,8 @@ pub struct Nagi {
     pub socket_name: OsString,
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
+    pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
+    pub redraw_pending: Rc<Cell<bool>>,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub compositor_state: CompositorState,
@@ -33,6 +36,7 @@ pub struct Nagi {
     pub shm_state: ShmState,
     #[allow(dead_code)]
     pub output_manager_state: OutputManagerState,
+    pub data_device_state: DataDeviceState,
     pub seat_state: SeatState<Self>,
     #[allow(dead_code)]
     pub seat: Seat<Self>,
@@ -53,12 +57,15 @@ impl Nagi {
             socket_name,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
+            redraw_sender: None,
+            redraw_pending: Rc::new(Cell::new(false)),
             space: Space::default(),
             popups: PopupManager::default(),
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
+            data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat_state,
             seat,
         }
@@ -83,6 +90,7 @@ impl Nagi {
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
                     unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+                    state.display_handle.flush_clients().unwrap();
                     Ok(PostAction::Continue)
                 },
             )
@@ -104,6 +112,18 @@ impl Nagi {
                         (surface, (surface_position + location).to_f64())
                     })
             })
+    }
+
+    pub fn set_redraw_sender(&mut self, sender: smithay::reexports::calloop::channel::Sender<()>) {
+        self.redraw_sender = Some(sender);
+    }
+
+    pub fn request_redraw(&self) {
+        if !self.redraw_pending.replace(true)
+            && let Some(sender) = &self.redraw_sender
+        {
+            let _ = sender.send(());
+        }
     }
 }
 

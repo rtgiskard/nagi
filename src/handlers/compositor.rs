@@ -35,6 +35,8 @@ impl CompositorHandler for Nagi {
         }) {
             window.on_commit();
         }
+        self.space.refresh();
+        self.request_redraw();
     }
 }
 
