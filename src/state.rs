@@ -1,4 +1,4 @@
-use crate::{backend::Backend, layout::LayoutState, window::WindowRegistry};
+use crate::{backend::Backend, input::PointerState, scene::Scene};
 use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState},
@@ -30,10 +30,9 @@ pub struct Nagi {
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub presentation_sequence: u64,
     pub space: Space<Window>,
-    pub windows: WindowRegistry,
-    pub layout: LayoutState,
+    pub scene: Scene,
+    pub pointer_state: PointerState,
     pub popups: PopupManager,
-    pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
@@ -68,10 +67,9 @@ impl Nagi {
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             presentation_sequence: 0,
             space: Space::default(),
-            windows: WindowRegistry::default(),
-            layout: LayoutState::default(),
+            scene: Scene::default(),
+            pointer_state: PointerState::default(),
             popups: PopupManager::default(),
-            popup_grab: None,
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),

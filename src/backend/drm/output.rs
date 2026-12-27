@@ -105,14 +105,7 @@ impl Monitor {
         output.set_preferred(mode);
         let global = output.create_global::<Nagi>(&state.display_handle);
         state.space.map_output(&output, (0, 0));
-        state.set_viewport(
-            state
-                .space
-                .output_geometry(&output)
-                .expect("mapped output")
-                .size
-                .to_f64(),
-        );
+        state.set_output(&output);
         eprintln!(
             "nagi: DRM {} {}x{} @ {:.3} Hz",
             target.name,

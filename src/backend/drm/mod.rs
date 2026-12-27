@@ -301,9 +301,7 @@ impl Nagi {
         }
         if !same {
             if let Some(monitor) = direct.monitor.take() {
-                self.space.unmap_output(&monitor.output);
-                // Send wl_surface.leave before clients forget this wl_output.
-                self.space.refresh();
+                self.remove_output(&monitor.output);
                 self.display_handle
                     .disable_global::<Self>(monitor.global.clone());
                 // Let binds already in transit finish before freeing the global.

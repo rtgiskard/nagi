@@ -5,6 +5,7 @@ mod input;
 mod layout;
 mod protocol;
 mod render;
+mod scene;
 mod state;
 mod window;
 
@@ -84,6 +85,7 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
 }
 
 fn finish_dispatch(state: &mut Nagi) {
+    state.refresh_pointer();
     if let Err(error) = state.draw_direct() {
         state.fail(error);
     }

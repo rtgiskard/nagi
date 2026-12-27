@@ -18,7 +18,7 @@ impl XdgShellHandler for Nagi {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.windows.insert(surface);
+        self.scene.windows.insert(surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -55,6 +55,7 @@ impl XdgShellHandler for Nagi {
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
+        self.invalidate_scene();
         self.request_redraw();
     }
 
@@ -73,7 +74,7 @@ impl XdgShellHandler for Nagi {
             if let Some(pointer) = self.seat.get_pointer() {
                 pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
             }
-            self.popup_grab = Some(grab);
+            self.invalidate_pointer();
         }
     }
 }

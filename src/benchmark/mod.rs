@@ -162,7 +162,7 @@ fn run_workload(
     if !warmup.is_zero() && !matches!(timed_run(events, state, warmup, None)?, End::Timeout) {
         return Err("benchmark interrupted during warmup".into());
     }
-    state.windows.begin_measurement();
+    state.scene.windows.begin_measurement();
     state.benchmark = Some(metrics::BenchmarkMetrics::new(Instant::now()));
     let output = if resize {
         let process = crate::spawn(

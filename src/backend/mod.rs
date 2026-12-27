@@ -140,9 +140,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
     );
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
-    if let Some(geometry) = state.space.output_geometry(&output) {
-        state.set_viewport(geometry.size.to_f64());
-    }
+    state.set_output(&output);
     let mut frame = WinitFrame::new(&output);
     state.backend = Some(Backend::Winit(Box::new(backend)));
     state.request_redraw();
@@ -164,9 +162,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                     None,
                     None,
                 );
-                if let Some(geometry) = state.space.output_geometry(&output) {
-                    state.set_viewport(geometry.size.to_f64());
-                }
+                state.set_output(&output);
                 state.request_redraw();
             }
             WinitEvent::Input(event) => state.process_input_event(event),

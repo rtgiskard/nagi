@@ -12,21 +12,21 @@ impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
         match action {
             Action::CloseFocused => {
-                let Some(id) = self.layout.focused_window() else {
+                let Some(id) = self.scene.layout.focused_window() else {
                     return false;
                 };
-                let Some(toplevel) = self.windows.get(id).toplevel() else {
+                let Some(toplevel) = self.scene.windows.get(id).toplevel() else {
                     return false;
                 };
                 toplevel.send_close();
                 true
             }
             Action::Focus(direction) => {
-                let previous = self.layout.focused_window();
-                if self.layout.focus_direction(direction).is_none() {
+                let previous = self.scene.layout.focused_window();
+                if self.scene.layout.focus_direction(direction).is_none() {
                     return false;
                 }
-                self.relayout(previous, SERIAL_COUNTER.next_serial());
+                self.apply_focus(previous, SERIAL_COUNTER.next_serial());
                 self.request_redraw();
                 true
             }

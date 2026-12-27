@@ -1,49 +1,49 @@
+mod press;
+
+use press::Press;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
-    desktop::WindowSurfaceType,
     input::{
         keyboard::{FilterResult, keysyms},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
+        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Clock, Logical, Monotonic, Point, Rectangle, SERIAL_COUNTER},
-    wayland::seat::WaylandFocus,
+    utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 
-use crate::{action::Action, backend::Backend, layout::FocusDirection, state::Nagi};
+use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit, state::Nagi};
 
-fn clamp_pointer(
-    mut position: Point<f64, Logical>,
-    bounds: Rectangle<i32, Logical>,
+#[derive(Default)]
+pub struct PointerState {
+    hit: Option<Hit>,
+    valid: bool,
+}
+
+pub(crate) fn clamp_pointer(
+    position: Point<f64, Logical>,
+    extent: Size<i32, Physical>,
+    scale: f64,
 ) -> Point<f64, Logical> {
-    // The right and bottom edges are outside the last addressable pixel.
-    let origin = bounds.loc.to_f64();
-    position.x = position
-        .x
-        .clamp(origin.x, origin.x + (bounds.size.w - 1).max(0) as f64);
-    position.y = position
-        .y
-        .clamp(origin.y, origin.y + (bounds.size.h - 1).max(0) as f64);
-    position
+    (
+        position.x.clamp(0., f64::from(extent.w - 1) / scale),
+        position.y.clamp(0., f64::from(extent.h - 1) / scale),
+    )
+        .into()
 }
 
 impl Nagi {
-    pub fn surface_under(
-        &self,
-        position: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space
-            .element_under(position)
-            .and_then(|(window, location)| {
-                window
-                    .surface_under(position - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(surface, surface_position)| {
-                        (surface, (surface_position + location).to_f64())
-                    })
-            })
+    pub fn invalidate_pointer(&mut self) {
+        self.pointer_state.valid = false;
+    }
+
+    pub fn refresh_pointer(&mut self) {
+        if self.pointer_state.valid {
+            return;
+        }
+        let pointer = self.seat.get_pointer().expect("pointer device");
+        self.dispatch_pointer(&pointer, pointer.current_location(), None, None);
     }
 
     pub(crate) fn sync_pointer_output(&mut self) {
@@ -59,24 +59,65 @@ impl Nagi {
     ) {
         let pointer = self.seat.get_pointer().expect("pointer device");
         let current = pointer.current_location();
-        let bounds = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output));
-        let (location, target) = if let Some(bounds) = bounds {
-            let mut location = position(current, bounds);
+        let location = if let Some(bounds) = self.scene.bounds() {
+            let p = position(current, bounds);
             if self.direct_session() {
-                location = clamp_pointer(location, bounds);
+                clamp_pointer(p, self.scene.physical_size().unwrap(), self.scene.scale())
+            } else {
+                p
             }
-            (location, self.surface_under(location))
         } else {
-            (current, None)
+            current
         };
+        self.dispatch_pointer(&pointer, location, Some(time), relative);
+        if location != current
+            && let Some(Backend::Drm(direct)) = &mut self.backend
+        {
+            direct.cursor_moved();
+        }
+    }
+
+    fn dispatch_pointer(
+        &mut self,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        location: Point<f64, Logical>,
+        time: Option<u32>,
+        relative: Option<RelativeMotionEvent>,
+    ) {
+        // Smithay discards dead grabs *inside* motion. Supply a fresh target
+        // for the default grab that will receive that same event.
+        let pressed = pointer.with_grab(|_, grab| {
+            grab.is::<Press>()
+                && grab
+                    .start_data()
+                    .focus
+                    .as_ref()
+                    .is_none_or(|(s, _)| s.alive())
+        }) == Some(true);
+        let hit = if pressed {
+            None
+        } else {
+            self.scene.hit(location)
+        };
+        if time.is_none()
+            && !pressed
+            && hit == self.pointer_state.hit
+            && pointer.current_focus().as_ref() == hit.as_ref().map(|h| &h.surface)
+        {
+            self.pointer_state.valid = true;
+            return;
+        }
+        self.pointer_state.hit = hit;
+        self.pointer_state.valid = true;
+        let target = self
+            .pointer_state
+            .hit
+            .as_ref()
+            .map(|h| (h.surface.clone(), h.event_offset));
         let motion = MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
-            time,
+            time: time.unwrap_or_else(|| Clock::<Monotonic>::new().now().as_millis()),
         };
         if let Some(relative) = relative {
             pointer.motion(self, target.clone(), &motion);
@@ -85,11 +126,6 @@ impl Nagi {
             pointer.motion(self, target, &motion);
         }
         pointer.frame(self);
-        if location != current
-            && let Some(Backend::Drm(direct)) = &mut self.backend
-        {
-            direct.cursor_moved();
-        }
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -114,14 +150,29 @@ impl Nagi {
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().expect("pointer device");
+                self.refresh_pointer();
                 let serial = SERIAL_COUNTER.next_serial();
-                if event.state() == ButtonState::Pressed
-                    && !pointer.is_grabbed()
-                    && let Some((window, _)) = self.space.element_under(pointer.current_location())
-                    && let Some(surface) = window.wl_surface()
-                    && let Some(id) = self.windows.id_for_surface(&surface)
-                {
-                    self.focus_window_with_serial(id, serial);
+                if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
+                    let focus = self
+                        .pointer_state
+                        .hit
+                        .as_ref()
+                        .map(|hit| (hit.surface.clone(), hit.event_offset));
+                    let start = GrabStartData {
+                        focus,
+                        button: event.button_code(),
+                        location: pointer.current_location(),
+                    };
+                    let mapping = self.pointer_state.hit.as_ref().map(|h| h.mapping);
+                    let press = Press {
+                        start,
+                        mapping,
+                        epoch: self.scene.geometry_epoch(),
+                    };
+                    pointer.set_grab(self, press, serial, Focus::Keep);
+                    if let Some(hit) = &self.pointer_state.hit {
+                        self.focus_window_with_serial(hit.window, serial);
+                    }
                 }
                 pointer.button(
                     self,
@@ -135,6 +186,7 @@ impl Nagi {
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.refresh_pointer();
                 let pointer = self.seat.get_pointer().expect("pointer device");
                 let time = Event::time_msec(&event);
                 let source = event.source();
@@ -264,15 +316,25 @@ mod tests {
 
     #[test]
     fn pointer_stays_on_screen_after_switching_to_a_smaller_output() {
-        let bounds = Rectangle::new((0, 0).into(), (800, 600).into());
+        let bounds = (800, 600).into();
         assert_eq!(
-            clamp_pointer((1919., 1079.).into(), bounds),
+            clamp_pointer((1919., 1079.).into(), bounds, 1.),
             (799., 599.).into()
         );
-        assert_eq!(clamp_pointer((-3., 600.).into(), bounds), (0., 599.).into());
         assert_eq!(
-            clamp_pointer((23.5, 82.25).into(), bounds),
+            clamp_pointer((-3., 600.).into(), bounds, 1.),
+            (0., 599.).into()
+        );
+        assert_eq!(
+            clamp_pointer((23.5, 82.25).into(), bounds, 1.),
             (23.5, 82.25).into()
         );
+        for scale in [0.5, 1.25, 2.] {
+            let p = clamp_pointer((4000., 4000.).into(), (1920, 1080).into(), scale);
+            assert_eq!(
+                p.to_physical_precise_round::<_, i32>(scale),
+                (1919, 1079).into()
+            );
+        }
     }
 }

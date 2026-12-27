@@ -1,13 +1,42 @@
 mod lifecycle;
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use smithay::{
     desktop::Window,
     reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     utils::{Logical, Serial, Size},
-    wayland::shell::xdg::ToplevelSurface,
+    wayland::{
+        compositor::{SUBSURFACE_ROLE, get_parent, get_role, with_states},
+        shell::xdg::{ToplevelSurface, XDG_POPUP_ROLE, XdgPopupSurfaceData},
+    },
 };
+
+// Walk the live links, not PopupManager's visible list: a popup is already
+// filtered out there when its role or underlying surface is destroyed.
+pub(crate) fn tree_root(surface: &WlSurface) -> Cow<'_, WlSurface> {
+    let mut root = Cow::Borrowed(surface);
+    loop {
+        let parent = match get_role(&root) {
+            Some(SUBSURFACE_ROLE) => get_parent(&root),
+            Some(XDG_POPUP_ROLE) => with_states(&root, |states| {
+                states
+                    .data_map
+                    .get::<XdgPopupSurfaceData>()
+                    .expect("xdg popup data")
+                    .lock()
+                    .expect("xdg popup state")
+                    .parent
+                    .clone()
+            }),
+            _ => None,
+        };
+        let Some(parent) = parent else {
+            return root;
+        };
+        root = Cow::Owned(parent);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowId(u64);
@@ -86,6 +115,10 @@ impl WindowRegistry {
         let state = self.windows.get_mut(&id).expect("registered window");
         let size = state.window.geometry().size;
         record_size(&mut state.measured_size, size)
+    }
+
+    pub(crate) fn owner(&self, surface: &WlSurface) -> Option<WindowId> {
+        self.id_for_surface(&tree_root(surface))
     }
 
     pub fn id_for_surface(&self, surface: &WlSurface) -> Option<WindowId> {

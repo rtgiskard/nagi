@@ -1,7 +1,8 @@
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
+    output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, SERIAL_COUNTER, Serial, Size},
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -56,113 +57,147 @@ impl WindowState {
 impl Nagi {
     pub(crate) fn commit_window(&mut self, id: WindowId) -> bool {
         let state = self
+            .scene
             .windows
             .windows
             .get_mut(&id)
             .expect("registered surface");
         let was_mapped = matches!(state.mapping, Mapping::Mapped);
-        state.commit(&self.layout);
+        state.commit(&self.scene.layout);
         let mapped = matches!(state.mapping, Mapping::Mapped);
         if mapped {
             state.window.on_commit();
         }
         if mapped != was_mapped {
-            let previous = self.layout.focused_window();
+            let previous = self.scene.layout.focused_window();
             if mapped {
-                self.layout.insert_window(id);
+                self.scene.layout.insert_window(id);
             } else {
                 self.unmap_window(id);
             }
             self.relayout(previous, SERIAL_COUNTER.next_serial());
         } else if mapped {
-            self.space.refresh();
+            self.invalidate_scene();
         }
         mapped
     }
 
     pub(crate) fn update_subsurface(&mut self, id: WindowId) {
-        let state = &self.windows.windows[&id];
+        let state = &self.scene.windows.windows[&id];
         if matches!(state.mapping, Mapping::Mapped) {
             state.window.on_commit();
             if self.benchmark.is_some() {
-                self.windows.measure_resize(id);
+                self.scene.windows.measure_resize(id);
             }
         }
     }
 
-    pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
-        self.layout.set_viewport(viewport);
-        self.relayout(self.layout.focused_window(), SERIAL_COUNTER.next_serial());
+    pub(crate) fn set_output(&mut self, output: &Output) {
+        self.scene.set_output(output);
+        self.relayout(
+            self.scene.layout.focused_window(),
+            SERIAL_COUNTER.next_serial(),
+        );
+    }
+
+    pub(crate) fn remove_output(&mut self, output: &Output) {
+        self.space.unmap_output(output);
+        self.space.refresh();
+        self.scene.remove_output();
+        self.invalidate_pointer();
+    }
+
+    pub(crate) fn invalidate_scene(&mut self) {
+        self.space.refresh();
+        self.scene.invalidate_layout();
+        self.invalidate_pointer();
     }
 
     pub(crate) fn focus_window_with_serial(&mut self, id: WindowId, serial: Serial) -> bool {
-        let previous = self.layout.focused_window();
-        if previous == Some(id) || !self.layout.focus_window(id) {
+        let previous = self.scene.layout.focused_window();
+        if previous == Some(id) || !self.scene.layout.focus_window(id) {
             return false;
         }
-        self.relayout(previous, serial);
+        self.apply_focus(previous, serial);
         self.request_redraw();
         true
     }
 
-    pub(crate) fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
-        let focused = self.layout.focused_window();
-        let view = smithay::utils::Point::from((self.layout.view_x(), 0.));
-        // Space stacks the last mapped window on top.
-        for (id, geometry) in self.layout.placements().rev() {
-            let state = &self.windows.windows[&id];
-            let focus_changed = previous != focused;
-            if !focus_changed || Some(id) == previous || Some(id) == focused {
-                if focus_changed {
-                    state.window.set_activated(Some(id) == focused);
-                }
-                let toplevel = state.toplevel();
-                toplevel.with_pending_state(|pending| {
-                    let size = geometry.size.to_i32_round();
-                    pending.size = (size.w > 0 && size.h > 0).then_some(size);
-                });
+    fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
+        let focused = self.scene.layout.focused_window();
+        for (id, geometry) in self.scene.layout.placements() {
+            let toplevel = self.scene.windows.windows[&id].toplevel();
+            toplevel.with_pending_state(|pending| {
+                let size = geometry.size.to_i32_round();
+                pending.size = (size.w > 0 && size.h > 0).then_some(size);
+            });
+            // Combine activation and size into one configure for the focus pair.
+            if previous == focused || (Some(id) != previous && Some(id) != focused) {
                 toplevel.send_pending_configure();
             }
+        }
+        self.apply_focus(previous, serial);
+    }
+
+    pub(crate) fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
+        let focused = self.scene.layout.focused_window();
+        let view = smithay::utils::Point::from((self.scene.layout.view_x(), 0.));
+        // Space stacks the last mapped window on top.
+        for (id, geometry) in self.scene.layout.placements().rev() {
             self.space.map_element(
-                state.window.clone(),
+                self.scene.windows.get(id).clone(),
                 (geometry.loc - view).to_i32_round(),
                 false,
             );
         }
-        self.space.refresh();
-        if previous != focused
-            && let Some(keyboard) = self.seat.get_keyboard()
-        {
-            let surface =
-                focused.map(|id| self.windows.windows[&id].toplevel().wl_surface().clone());
+        self.invalidate_scene();
+        if previous == focused {
+            return;
+        }
+        for id in [previous, focused].into_iter().flatten() {
+            if let Some(state) = self.scene.windows.windows.get(&id)
+                && matches!(state.mapping, Mapping::Mapped)
+            {
+                state.window.set_activated(Some(id) == focused);
+                state.toplevel().send_pending_configure();
+            }
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let surface = focused.map(|id| {
+                self.scene.windows.windows[&id]
+                    .toplevel()
+                    .wl_surface()
+                    .clone()
+            });
             keyboard.set_focus(self, surface, serial);
         }
     }
 
     fn unmap_window(&mut self, id: WindowId) {
-        self.space.unmap_elem(self.windows.get(id));
-        self.layout.remove_window(id);
+        self.space.unmap_elem(self.scene.windows.get(id));
+        self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {
             metrics.remove_window(id);
         }
     }
 
     fn remove_toplevel(&mut self, id: WindowId) -> bool {
-        let state = &self.windows.windows[&id];
-        self.windows
+        let state = &self.scene.windows.windows[&id];
+        self.scene
+            .windows
             .surfaces
             .remove(&state.toplevel().wl_surface().id());
         let mapped = matches!(state.mapping, Mapping::Mapped);
         if mapped {
             self.unmap_window(id);
         }
-        self.windows.windows.remove(&id);
+        self.scene.windows.windows.remove(&id);
         mapped
     }
 
     pub(crate) fn destroy_toplevel(&mut self, surface: &WlSurface) {
-        let previous = self.layout.focused_window();
-        if let Some(id) = self.windows.id_for_surface(surface)
+        let previous = self.scene.layout.focused_window();
+        if let Some(id) = self.scene.windows.id_for_surface(surface)
             && self.remove_toplevel(id)
         {
             self.relayout(previous, SERIAL_COUNTER.next_serial());
@@ -171,8 +206,9 @@ impl Nagi {
     }
 
     pub fn sync_window_lifecycle(&mut self) -> bool {
-        let previous = self.layout.focused_window();
+        let previous = self.scene.layout.focused_window();
         let dead = self
+            .scene
             .windows
             .windows
             .iter()

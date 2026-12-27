@@ -173,7 +173,6 @@ impl LayoutState {
             }))
     }
 
-    #[cfg(test)]
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
         let (index, row) = self.find_window(id)?;
         Some(self.tile(index, row, self.new_window_size()))

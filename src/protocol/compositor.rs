@@ -39,26 +39,26 @@ impl CompositorHandler for Nagi {
             return;
         }
         on_commit_buffer_handler::<Self>(surface);
-        let window_id = if let Some(id) = self.windows.id_for_surface(surface) {
+        let window_id = if let Some(id) = self.scene.windows.id_for_surface(surface) {
             self.commit_window(id).then_some(id)
         } else {
             if let Some(mut root) = get_parent(surface) {
                 while let Some(parent) = get_parent(&root) {
                     root = parent;
                 }
-                if let Some(id) = self.windows.id_for_surface(&root) {
+                if let Some(id) = self.scene.windows.id_for_surface(&root) {
                     self.update_subsurface(id);
                 }
             } else {
                 super::xdg_shell::handle_popup_commit(&mut self.popups, surface);
             }
-            self.space.refresh();
+            self.invalidate_scene();
             None
         };
         if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
             metrics.record_commit(window_id, surface, at);
             if let Some(id) = window_id
-                && self.windows.measure_resize(id)
+                && self.scene.windows.measure_resize(id)
             {
                 metrics.record_client_resize(id, surface, at);
             }
@@ -71,6 +71,8 @@ impl CompositorHandler for Nagi {
             direct.cursor_destroyed(surface);
         }
         self.destroy_toplevel(surface);
+        self.invalidate_scene();
+        self.request_redraw();
     }
 }
 
