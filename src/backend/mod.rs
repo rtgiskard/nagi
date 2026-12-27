@@ -150,19 +150,19 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
         .handle()
         .insert_source(winit, move |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
+                let previous = output.current_mode().expect("configured nested output");
+                if previous.size == size {
+                    return;
+                }
                 frame.invalidate();
                 if let Some(metrics) = &mut state.benchmark {
                     metrics.record_output_resize((size.w, size.h), Instant::now());
                 }
-                output.change_current_state(
-                    Some(Mode {
-                        size,
-                        refresh: 60_000,
-                    }),
-                    None,
-                    None,
-                    None,
-                );
+                // Host sizes are transient, not selectable monitor modes.
+                let mode = Mode { size, ..previous };
+                output.set_preferred(mode);
+                output.change_current_state(Some(mode), None, None, None);
+                output.delete_mode(previous);
                 state.set_output(&output);
                 state.request_redraw();
             }
