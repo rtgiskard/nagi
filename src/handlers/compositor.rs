@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::wayland_server::{
@@ -26,14 +28,24 @@ impl CompositorHandler for Nagi {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let committed_at = Instant::now();
         on_commit_buffer_handler::<Self>(surface);
         crate::handlers::xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        let mut client_resize = false;
         if let Some(window) = self.space.elements().find(|window| {
             window
                 .toplevel()
                 .is_some_and(|toplevel| toplevel.wl_surface() == surface)
         }) {
+            let old_size = window.geometry().size;
             window.on_commit();
+            client_resize = old_size != (0, 0).into() && old_size != window.geometry().size;
+        }
+        if let Some(metrics) = &mut self.benchmark {
+            metrics.record_commit(committed_at);
+            if client_resize {
+                metrics.record_client_resize(committed_at);
+            }
         }
         self.space.refresh();
         self.request_redraw();

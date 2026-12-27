@@ -24,6 +24,7 @@ use smithay::{
 
 pub struct Nagi {
     pub display_handle: DisplayHandle,
+    pub benchmark: Option<crate::benchmark::BenchmarkMetrics>,
     pub socket_name: OsString,
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
@@ -54,6 +55,7 @@ impl Nagi {
 
         Self {
             display_handle: display_handle.clone(),
+            benchmark: None,
             socket_name,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),

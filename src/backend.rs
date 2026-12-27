@@ -1,4 +1,8 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -63,6 +67,9 @@ pub fn init(
         .handle()
         .insert_source(winit, move |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
+                if let Some(metrics) = &mut state.benchmark {
+                    metrics.record_output_resize((size.w, size.h), Instant::now());
+                }
                 output.change_current_state(
                     Some(Mode {
                         size,
@@ -76,6 +83,9 @@ pub fn init(
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
+                if let Some(metrics) = &mut state.benchmark {
+                    metrics.record_redraw();
+                }
                 let size = backend.borrow().window_size();
                 let damage = Rectangle::from_size(size);
                 {
@@ -104,6 +114,10 @@ pub fn init(
                     backend
                         .submit(Some(&[damage]))
                         .expect("submit nested output");
+                }
+                if let Some(metrics) = &mut state.benchmark {
+                    metrics.record_submission(Instant::now());
+                    metrics.observe_output_size((size.w, size.h));
                 }
                 state.space.elements().for_each(|window| {
                     window.send_frame(

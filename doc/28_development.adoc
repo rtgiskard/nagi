@@ -18,6 +18,8 @@ repository root.
 |Exercise the command-line entry point without starting a compositor session
 |`cargo run --locked -- --command foot`
 |Start a nested compositor and launch `foot` as an isolated Wayland client
+|`make release`
+|Build the locked release binary with the repository's release profile
 |`make lint`
 |Run rustfmt and Clippy with warnings denied
 |===
@@ -68,6 +70,37 @@ Nested checks should establish the real path for:
 A screenshot or a successfully opened nested window is only evidence of that
 specific path. It does not establish DRM, multi-output, fractional-scale, or
 physical input behavior.
+
+=== Nested performance benchmark
+
+The benchmark mode runs for a bounded duration and prints machine-readable
+samples to stderr:
+
+[source,sh]
+----
+make release
+.cache/target/release/nagi --benchmark-ms 5000 --command eglgears_wayland
+----
+
+The report uses microseconds for latency values:
+
+[cols="1,3",options="header"]
+|===
+|Metric |Definition
+|`commit_to_render_us`
+|Each Wayland surface commit timestamp to the next successful Winit frame submission
+|`client_resize_to_render_us`
+|A mapped toplevel geometry change observed in a client commit to the next successful submission
+|`output_resize_to_render_us`
+|A Winit output-size change after the two-frame warm-up to the next successful submission
+|`gpu_submissions`
+|Successful `WinitGraphicsBackend::submit` calls; on this backend each call performs the EGL swap/present operation
+|===
+
+The GPU count is a nested Winit present count, not a DRM ioctl or hardware
+command-stream count. Use the host compositor's window-resize action while a
+benchmark is running to generate output-resize samples. The benchmark must be
+run on the same backend and build profile as the result being compared.
 
 === GPU and visual checks
 
