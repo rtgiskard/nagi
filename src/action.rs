@@ -22,10 +22,13 @@ impl Nagi {
                 true
             }
             Action::Focus(direction) => {
-                let Some(id) = self.layout.focused_in_direction(direction) else {
+                let previous = self.layout.focused_window();
+                if self.layout.focus_direction(direction).is_none() {
                     return false;
-                };
-                self.focus_window_with_serial(id, SERIAL_COUNTER.next_serial())
+                }
+                self.relayout(previous, SERIAL_COUNTER.next_serial());
+                self.request_redraw();
+                true
             }
         }
     }

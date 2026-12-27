@@ -105,9 +105,11 @@ impl Nagi {
         true
     }
 
-    fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
+    pub(crate) fn relayout(&mut self, previous: Option<WindowId>, serial: Serial) {
         let focused = self.layout.focused_window();
-        for (id, geometry) in self.layout.placements() {
+        let view = smithay::utils::Point::from((self.layout.view_x(), 0.));
+        // Space stacks the last mapped window on top.
+        for (id, geometry) in self.layout.placements().rev() {
             let state = &self.windows.windows[&id];
             let focus_changed = previous != focused;
             if !focus_changed || Some(id) == previous || Some(id) == focused {
@@ -121,11 +123,11 @@ impl Nagi {
                 });
                 toplevel.send_pending_configure();
             }
-            self.space
-                .map_element(state.window.clone(), geometry.loc.to_i32_round(), false);
-        }
-        if let Some(id) = focused {
-            self.space.raise_element(self.windows.get(id), false);
+            self.space.map_element(
+                state.window.clone(),
+                (geometry.loc - view).to_i32_round(),
+                false,
+            );
         }
         self.space.refresh();
         if previous != focused

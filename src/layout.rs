@@ -99,7 +99,7 @@ impl LayoutState {
         true
     }
 
-    pub fn focused_in_direction(&self, direction: FocusDirection) -> Option<WindowId> {
+    pub fn focus_direction(&mut self, direction: FocusDirection) -> Option<WindowId> {
         let column_index = self.workspace.focused_column;
         let window_index = self.workspace.columns.get(column_index)?.focused;
         let target = match direction {
@@ -117,48 +117,66 @@ impl LayoutState {
         let target_index = target
             .1
             .unwrap_or_else(|| self.workspace.columns[target.0].focused);
-        self.workspace.columns[target.0]
-            .windows
-            .get(target_index)
-            .copied()
+        self.workspace.focused_column = target.0;
+        self.workspace.columns[target.0].focused = target_index;
+        self.focused_window()
     }
 
     pub fn new_window_size(&self) -> Option<Size<f64, Logical>> {
         let width = self.viewport.w * 0.5;
-        let height = self.viewport.h - self.margin * 2.0;
+        // Keep a usable tile when even the margins would fill the output.
+        let height = (self.viewport.h - self.margin * 2.0).max(self.viewport.h * 0.5);
         (width > 0.0 && height > 0.0).then(|| (width, height).into())
     }
 
-    pub fn placements(&self) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+    pub fn view_x(&self) -> f64 {
+        let width = self.viewport.w * 0.5;
+        self.workspace.focused_column as f64 * (width + self.gap) - (self.viewport.w - width) * 0.5
+    }
+
+    fn tile(
+        &self,
+        index: usize,
+        row: usize,
+        size: Option<Size<f64, Logical>>,
+    ) -> Rectangle<f64, Logical> {
+        let Some(size) = size else {
+            return Rectangle::default();
+        };
+        let rows = self.workspace.columns[index].windows.len() as f64;
+        let x = index as f64 * (size.w + self.gap);
+        let height = (size.h - self.gap * (rows - 1.0)) / rows;
+        let y = (self.viewport.h - size.h) * 0.5 + row as f64 * (height + self.gap);
+        Rectangle::new((x, y).into(), (size.w, height).into())
+    }
+
+    pub fn placements(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
         let size = self.new_window_size();
-        self.workspace
-            .columns
-            .iter()
-            .enumerate()
-            .flat_map(move |(index, column)| {
-                let offset = index as f64 - self.workspace.focused_column as f64;
-                let rows = column.windows.len() as f64;
-                let geometry = size.map(|size| {
-                    let x = (self.viewport.w - size.w) * 0.5 + offset * (size.w + self.gap);
-                    let height = (size.h - self.gap * (rows - 1.0)) / rows;
-                    (x, size.w, height)
-                });
-                column.windows.iter().enumerate().map(move |(row, &id)| {
-                    // A missing output must not unmap an otherwise mapped surface.
-                    let rect = geometry.map_or_else(Rectangle::default, |(x, width, height)| {
-                        let y = self.margin + row as f64 * (height + self.gap);
-                        Rectangle::new((x, y).into(), (width, height).into())
-                    });
-                    (id, rect)
-                })
-            })
+        let focused = self.focused_window();
+        let columns = &self.workspace.columns;
+        let active = self.workspace.focused_column;
+        let positions = move |index: usize, row: usize| {
+            (columns[index].windows[row], self.tile(index, row, size))
+        };
+        let front = focused.map(|_| positions(active, columns[active].focused));
+        front
+            .into_iter()
+            .chain(columns.iter().enumerate().rev().flat_map(move |(i, col)| {
+                col.windows
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(move |(_, id)| Some(**id) != focused)
+                    .map(move |(row, _)| positions(i, row))
+            }))
     }
 
     #[cfg(test)]
-    fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        self.placements()
-            .find(|(key, _)| *key == id)
-            .map(|(_, rect)| rect)
+    pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
+        let (index, row) = self.find_window(id)?;
+        Some(self.tile(index, row, self.new_window_size()))
     }
 
     fn find_window(&self, id: WindowId) -> Option<(usize, usize)> {
@@ -205,32 +223,69 @@ mod tests {
     }
 
     #[test]
+    fn geometry_follows_rows_even_outside_the_focused_column() {
+        let mut layout = layout();
+        let lower = WindowId::from_raw(4);
+        layout.workspace.columns[1].windows.push(lower);
+        let tile = layout.geometry(lower).unwrap();
+        assert_eq!(tile.loc, (616., 408.).into());
+        assert_eq!(tile.size, (600., 368.).into());
+        assert!(
+            layout
+                .placements()
+                .any(|(id, rect)| id == lower && rect == tile)
+        );
+    }
+
+    #[test]
+    fn small_outputs_keep_the_focused_tile_in_view() {
+        let mut layout = layout();
+        for height in [48., 24., 1.] {
+            layout.set_viewport((120., height).into());
+            let tile = layout.geometry(layout.focused_window().unwrap()).unwrap();
+            assert!(tile.size.h > 0. && tile.loc.y + tile.size.h <= height);
+            assert!(
+                layout
+                    .placements()
+                    .any(|(id, _)| Some(id) == layout.focused_window())
+            );
+        }
+    }
+    #[test]
     fn directional_focus_preserves_column_or_row_semantics() {
         let mut layout = layout();
         assert_eq!(
-            layout.focused_in_direction(FocusDirection::Left),
+            layout.focus_direction(FocusDirection::Left),
             Some(WindowId::from_raw(2))
         );
-        assert!(layout.focus_window(WindowId::from_raw(2)));
+        assert_eq!(layout.focused_window(), Some(WindowId::from_raw(2)));
         assert_eq!(
-            layout.focused_in_direction(FocusDirection::Left),
+            layout.focus_direction(FocusDirection::Left),
             Some(WindowId::from_raw(1))
         );
-        assert!(layout.focus_window(WindowId::from_raw(1)));
-        assert_eq!(layout.focused_in_direction(FocusDirection::Up), None);
+        assert_eq!(layout.focused_window(), Some(WindowId::from_raw(1)));
+        assert_eq!(layout.focus_direction(FocusDirection::Up), None);
     }
 
     #[test]
     fn moving_focus_recenters_and_removing_a_preceding_column_keeps_it_centered() {
         let mut layout = layout();
-        let center = layout.geometry(WindowId::from_raw(3)).unwrap();
-        let left = layout.focused_in_direction(FocusDirection::Left).unwrap();
-        assert!(layout.focus_window(left));
-        assert_eq!(layout.geometry(left), Some(center));
-        assert!(layout.geometry(WindowId::from_raw(3)).unwrap().loc.x > center.loc.x);
+        let last = WindowId::from_raw(3);
+        let original = layout.geometry(last).unwrap();
+        let center = original.loc.x - layout.view_x();
+        let left = layout.focus_direction(FocusDirection::Left).unwrap();
+        assert_eq!(layout.geometry(last), Some(original));
+        assert_eq!(layout.placements().next().unwrap().0, left);
+        assert_eq!(
+            layout.geometry(left).unwrap().loc.x - layout.view_x(),
+            center
+        );
         layout.remove_window(WindowId::from_raw(1));
         assert_eq!(layout.focused_window(), Some(left));
-        assert_eq!(layout.geometry(left), Some(center));
+        assert_eq!(
+            layout.geometry(left).unwrap().loc.x - layout.view_x(),
+            center
+        );
     }
 
     #[test]
@@ -242,7 +297,7 @@ mod tests {
         let id = WindowId::from_raw(1);
         assert!(!layout.focus_window(id));
         assert_eq!(layout.focused_window(), None);
-        assert_eq!(layout.focused_in_direction(FocusDirection::Right), None);
+        assert_eq!(layout.focus_direction(FocusDirection::Right), None);
         layout.insert_window(id);
         assert_eq!(layout.focused_window(), Some(id));
         assert_eq!(
