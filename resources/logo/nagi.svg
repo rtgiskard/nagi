@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Nagi — Flicker: flow</title>
+  <defs>
+    <linearGradient id="flame" x1=".75" y1="1" x2=".35" y2="0">
+      <stop stop-color="#50dbf5"/>
+      <stop offset=".43" stop-color="#588ef6"/>
+      <stop offset=".79" stop-color="#826af5"/>
+      <stop offset="1" stop-color="#c0a3ff"/>
+    </linearGradient>
+    <linearGradient id="core" x1=".34" y1="0" x2=".52" y2="1">
+      <stop stop-color="#b7abff"/>
+      <stop offset=".52" stop-color="#defaff"/>
+      <stop offset="1" stop-color="#44cded"/>
+    </linearGradient>
+    <path id="spirit" d="M130 232C81 232 48 208 48 176C48 138 90 135 107 102C126 136 117 180 163 180C182 180 195 171 204 159C201 203 167 232 130 232Z"/>
+    <clipPath id="body"><use href="#spirit"/></clipPath>
+  </defs>
+  <path d="M22 153C22 93 103 77 73 22Q68 12 80 15C150 33 144 134 180 134C196 134 199 116 198 98Q198 88 207 97C226 116 234 135 234 155C234 201 192 232 130 232C64 232 22 202 22 153Z" fill="url(#flame)" stroke="#191942" stroke-width="11"/>
+  <path fill="#e0daff" d="M94 36Q122 52 127 82Q114 54 94 36Z"/>
+  <use href="#spirit" fill="url(#core)"/>
+  <path clip-path="url(#body)" d="M43 163C64 223 150 226 208 152L220 240H40Z" fill="#5964e6" opacity=".32"/>
+  <use href="#spirit" fill="none" stroke="#191942" stroke-width="11" stroke-linejoin="round"/>
+</svg>
