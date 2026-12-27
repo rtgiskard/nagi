@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use smithay::{
-    backend::renderer::element::{RenderElementStates, default_primary_scanout_output_compare},
+    backend::renderer::element::RenderElementStates,
     desktop::utils::{
         OutputPresentationFeedback, surface_presentation_feedback_flags_from_states,
         surface_primary_scanout_output, update_surface_primary_scanout_output,
@@ -81,7 +81,9 @@ pub(crate) fn collect_feedback(
                 output,
                 states,
                 render_states,
-                default_primary_scanout_output_compare,
+                // Only one output can present here. A retired global may
+                // still keep the previous output alive for late binds.
+                |_, _, presented, _| presented,
             );
             if !pending && primary.as_ref() == Some(output) {
                 pending = !states
