@@ -8,9 +8,10 @@ use smithay::{
         pointer::{ButtonEvent, MotionEvent},
     },
     utils::SERIAL_COUNTER,
+    wayland::seat::WaylandFocus,
 };
 
-use crate::state::Nagi;
+use crate::{action::Action, layout::FocusDirection, state::Nagi};
 
 impl Nagi {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -38,32 +39,18 @@ impl Nagi {
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().expect("pointer device");
-                let keyboard = self.seat.get_keyboard().expect("keyboard device");
                 let serial = SERIAL_COUNTER.next_serial();
+                let target = self
+                    .space
+                    .element_under(pointer.current_location())
+                    .and_then(|(window, _)| window.wl_surface())
+                    .as_ref()
+                    .and_then(|surface| self.windows.id_for_surface(surface));
                 if event.state() == ButtonState::Pressed
                     && !pointer.is_grabbed()
-                    && let Some((window, _)) = self
-                        .space
-                        .element_under(pointer.current_location())
-                        .map(|(window, location)| (window.clone(), location))
+                    && let Some(id) = target
                 {
-                    self.space.raise_element(&window, true);
-                    window.set_activated(true);
-                    window
-                        .toplevel()
-                        .expect("xdg toplevel")
-                        .send_pending_configure();
-                    keyboard.set_focus(
-                        self,
-                        Some(
-                            window
-                                .toplevel()
-                                .expect("xdg toplevel")
-                                .wl_surface()
-                                .clone(),
-                        ),
-                        serial,
-                    );
+                    self.focus_window_with_serial(id, serial);
                 }
                 pointer.button(
                     self,
@@ -87,25 +74,13 @@ impl Nagi {
         let serial = SERIAL_COUNTER.next_serial();
         let time = Event::time(&event).try_into().unwrap_or(u32::MAX);
         let pressed = event.state() == KeyState::Pressed;
-        let first_surface = self.space.elements().next().map(|window| {
-            let surface = window
-                .toplevel()
-                .expect("xdg toplevel")
-                .wl_surface()
-                .clone();
-            window.set_activated(true);
-            window
-                .toplevel()
-                .expect("xdg toplevel")
-                .send_pending_configure();
-            surface
-        });
-        let keyboard = self.seat.get_keyboard().expect("keyboard device");
-        if keyboard.current_focus().is_none()
-            && let Some(surface) = first_surface
+        if self.windows.focused().is_none()
+            && let Some(id) = self.layout.focused_window()
         {
-            keyboard.set_focus(self, Some(surface), serial);
+            self.focus_window_with_serial(id, serial);
         }
+
+        let keyboard = self.seat.get_keyboard().expect("keyboard device");
         keyboard.input::<(), _>(
             self,
             event.key_code(),
@@ -113,19 +88,27 @@ impl Nagi {
             serial,
             time,
             move |state, _mods, key| {
-                if pressed
-                    && key.modified_sym() == keysyms::KEY_Escape.into()
-                    && let Some(surface) = state
-                        .seat
-                        .get_keyboard()
-                        .and_then(|keyboard| keyboard.current_focus())
-                    && let Some(window) = state.space.elements().find(|window| {
-                        window
-                            .toplevel()
-                            .is_some_and(|toplevel| toplevel.wl_surface() == &surface)
-                    })
-                {
-                    window.toplevel().expect("xdg toplevel").send_close();
+                if !pressed {
+                    return FilterResult::Forward;
+                }
+                let action = match key.modified_sym() {
+                    value if value == keysyms::KEY_Escape.into() => Some(Action::CloseFocused),
+                    value if value == keysyms::KEY_Left.into() => {
+                        Some(Action::Focus(FocusDirection::Left))
+                    }
+                    value if value == keysyms::KEY_Right.into() => {
+                        Some(Action::Focus(FocusDirection::Right))
+                    }
+                    value if value == keysyms::KEY_Up.into() => {
+                        Some(Action::Focus(FocusDirection::Up))
+                    }
+                    value if value == keysyms::KEY_Down.into() => {
+                        Some(Action::Focus(FocusDirection::Down))
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    state.execute_action(action);
                 }
                 FilterResult::Forward
             },

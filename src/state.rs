@@ -11,16 +11,19 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point},
+    utils::{Logical, Point, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
+        seat::WaylandFocus,
         selection::data_device::DataDeviceState,
         shell::xdg::XdgShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
     },
 };
+
+use crate::{layout::LayoutState, window::WindowRegistry};
 
 pub struct Nagi {
     pub display_handle: DisplayHandle,
@@ -31,7 +34,10 @@ pub struct Nagi {
     pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
     pub redraw_pending: Rc<Cell<bool>>,
     pub space: Space<Window>,
+    pub windows: WindowRegistry,
+    pub layout: LayoutState,
     pub popups: PopupManager,
+    pub popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
@@ -62,7 +68,10 @@ impl Nagi {
             redraw_sender: None,
             redraw_pending: Rc::new(Cell::new(false)),
             space: Space::default(),
+            windows: WindowRegistry::default(),
+            layout: LayoutState::default(),
             popups: PopupManager::default(),
+            popup_grab: None,
             compositor_state: CompositorState::new::<Self>(&display_handle),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
@@ -114,6 +123,70 @@ impl Nagi {
                         (surface, (surface_position + location).to_f64())
                     })
             })
+    }
+
+    pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
+        self.layout.set_viewport(viewport);
+        self.relayout();
+    }
+
+    pub fn relayout(&mut self) {
+        let placements = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                let surface = window.wl_surface()?;
+                let id = self.windows.id_for_surface(&surface)?;
+                let geometry = self.layout.geometry(id)?;
+                Some((
+                    window.clone(),
+                    geometry.loc.to_i32_round(),
+                    geometry.size.to_i32_round(),
+                ))
+            })
+            .collect::<Vec<_>>();
+
+        for (window, location, size) in placements {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                toplevel.send_pending_configure();
+            }
+            self.space.map_element(window, location, false);
+        }
+        self.space.refresh();
+    }
+
+    pub fn sync_window_lifecycle(&mut self) -> bool {
+        let mapped = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                window
+                    .wl_surface()
+                    .as_ref()
+                    .and_then(|surface| self.windows.id_for_surface(surface))
+            })
+            .collect::<Vec<_>>();
+        let stale = self
+            .windows
+            .ids()
+            .filter(|id| !mapped.contains(id))
+            .collect::<Vec<_>>();
+        if stale.is_empty() {
+            return false;
+        }
+
+        for id in stale {
+            self.layout.remove_window(id);
+            self.windows.remove(id);
+        }
+        self.relayout();
+        if let Some(id) = self.layout.focused_window() {
+            self.focus_window(id);
+        } else if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        }
+        true
     }
 
     pub fn set_redraw_sender(&mut self, sender: smithay::reexports::calloop::channel::Sender<()>) {

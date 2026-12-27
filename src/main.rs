@@ -1,8 +1,11 @@
+mod action;
 mod backend;
 mod benchmark;
 mod handlers;
 mod input;
+mod layout;
 mod state;
+mod window;
 
 use std::{env, process::ExitCode};
 

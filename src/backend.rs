@@ -47,6 +47,9 @@ pub fn init(
     );
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
+    if let Some(geometry) = state.space.output_geometry(&output) {
+        state.set_viewport(geometry.size.to_f64());
+    }
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let (redraw_sender, redraw_receiver) = smithay::reexports::calloop::channel::channel();
     state.set_redraw_sender(redraw_sender);
@@ -79,6 +82,9 @@ pub fn init(
                     None,
                     None,
                 );
+                if let Some(geometry) = state.space.output_geometry(&output) {
+                    state.set_viewport(geometry.size.to_f64());
+                }
                 state.request_redraw();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
@@ -128,6 +134,7 @@ pub fn init(
                     );
                 });
                 state.space.refresh();
+                state.sync_window_lifecycle();
                 state.popups.cleanup();
                 let _ = state.display_handle.flush_clients();
             }
