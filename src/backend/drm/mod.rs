@@ -83,6 +83,7 @@ pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> R
         }
         match event {
             Event::PauseSession => {
+                state.cancel_frame_timer();
                 let direct = state.direct();
                 direct.input.suspend();
                 direct.device.pause();
@@ -358,7 +359,7 @@ impl Nagi {
             .expect("seat pointer")
             .current_location();
         let output = &direct.monitor.as_ref().expect("active output").output;
-        let pending = scanout.draw(
+        let frame = scanout.draw(
             &mut direct.renderer,
             &self.scene,
             output,
@@ -366,9 +367,7 @@ impl Nagi {
             position,
         )?;
         let output = output.clone();
-        if pending {
-            self.send_callbacks(&output);
-        }
+        self.finish_tick(&output, frame)?;
         self.popups.cleanup();
         Ok(())
     }

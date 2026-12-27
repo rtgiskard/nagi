@@ -12,6 +12,8 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle},
 };
 
+use std::time::Duration;
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Hit {
     pub window: WindowId,
@@ -27,6 +29,7 @@ pub(crate) struct Scene {
     output: Option<Output>,
     bounds: Option<Rectangle<i32, Physical>>,
     scale: f64,
+    period: Duration,
     overlap_dirty: bool,
     geometry_epoch: u64,
 }
@@ -86,9 +89,18 @@ impl Scene {
         self.overlap_dirty = true;
     }
 
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+
     pub fn set_output(&mut self, output: &Output) {
         self.scale = output.current_scale().fractional_scale();
         let mode = output.current_mode().expect("configured output");
+        self.period = if mode.refresh > 0 {
+            Duration::from_secs_f64(1000. / f64::from(mode.refresh))
+        } else {
+            Duration::from_micros(16_667)
+        };
         let size = output.current_transform().transform_size(mode.size);
         self.bounds = Some(Rectangle::from_size(size));
         self.output = Some(output.clone());

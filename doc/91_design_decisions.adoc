@@ -47,7 +47,8 @@ the client stays connected. Focus changes update the visible layout, window
 activation and keyboard focus together.
 The single-output scene projects workspace positions into a centered view for
 rendering and pointer queries. A change under a stationary pointer triggers a
-new hit test.
+new hit test. When a visible surface requests a frame but no buffer is
+submitted, a one-shot refresh timer paces callbacks without another draw.
 
 The Linux direct session targets one output on the primary DRM card. It uses
 libseat for session ownership, libinput for devices and GBM/EGL for composition
@@ -132,9 +133,10 @@ moves independently of the windows and input arrives between frames.
 [[DEC-017]]
 === DEC-017: Project the workspace once for rendering and input
 
-Status: proposed. The single-output projection is part
+Status: proposed. The single-output projection and callback pacing are part
 of the bootstrap. Animated views, resize throttling and fractional output
 scales remain design targets.
+
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the
 view scrolls towards that target. A stationary pointer can cross several

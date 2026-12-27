@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use smithay::{
     backend::renderer::element::RenderElementStates,
     desktop::utils::{
@@ -48,13 +46,19 @@ impl Nagi {
             render_states,
             &CursorImageStatus::Hidden,
         );
-        if pending {
-            self.send_callbacks(output);
+        if let Err(error) = self.finish_tick(
+            output,
+            crate::backend::FrameOutcome {
+                submitted: submitted_at.is_some(),
+                callbacks_pending: pending,
+            },
+        ) {
+            self.fail(error);
         }
         if let Some(time) = submitted_at {
             feedback.presented::<_, Monotonic>(
                 time,
-                Refresh::fixed(Duration::from_micros(16_667)),
+                Refresh::fixed(self.scene.period()),
                 self.presentation_sequence,
                 Kind::empty(),
             );

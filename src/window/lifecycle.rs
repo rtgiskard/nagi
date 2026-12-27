@@ -101,6 +101,7 @@ impl Nagi {
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
+        self.cancel_frame_timer();
         self.scene.remove_output(output);
         self.invalidate_pointer();
     }

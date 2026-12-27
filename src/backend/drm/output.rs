@@ -190,7 +190,7 @@ impl Scanout {
         output: &Output,
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
-    ) -> Result<bool> {
+    ) -> Result<crate::backend::FrameOutcome> {
         self.dirty = false;
         cursor.prepare(renderer, position, &mut self.elements)?;
         let (mut buffer, age) = self.surface.next_buffer()?;
@@ -213,7 +213,10 @@ impl Scanout {
                 .queue_buffer(Some(frame.sync), clips, feedback)?;
             self.flip_pending = true;
         }
-        Ok(pending)
+        Ok(crate::backend::FrameOutcome {
+            submitted: self.flip_pending,
+            callbacks_pending: pending,
+        })
     }
 
     pub fn complete(&mut self, metadata: Option<DrmEventMetadata>) -> Result<()> {

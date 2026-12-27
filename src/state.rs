@@ -3,7 +3,7 @@ use smithay::{
     desktop::PopupManager,
     input::{Seat, SeatState},
     reexports::{
-        calloop::{EventLoop, LoopSignal},
+        calloop::{EventLoop, LoopHandle, LoopSignal},
         wayland_server::{Display, DisplayHandle},
     },
     utils::{ClockSource, Monotonic},
@@ -24,6 +24,8 @@ pub struct Nagi {
     pub socket_name: OsString,
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
+    pub events: LoopHandle<'static, Self>,
+    pub frame_clock: crate::backend::FrameClock,
     pub lifecycle_dirty: Arc<AtomicBool>,
     pub backend: Option<Backend>,
     pub failure: Option<Box<dyn std::error::Error>>,
@@ -42,7 +44,10 @@ pub struct Nagi {
 }
 
 impl Nagi {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> crate::Result<Self> {
+    pub fn new(
+        event_loop: &mut EventLoop<'static, Self>,
+        display: Display<Self>,
+    ) -> crate::Result<Self> {
         let display_handle = display.handle();
         let lifecycle_dirty = Arc::new(AtomicBool::new(false));
         let socket_name =
@@ -60,6 +65,8 @@ impl Nagi {
             socket_name,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
+            events: event_loop.handle(),
+            frame_clock: Default::default(),
             lifecycle_dirty,
             backend: None,
             failure: None,

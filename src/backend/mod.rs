@@ -1,3 +1,5 @@
+mod clock;
+pub(crate) use clock::{FrameClock, FrameOutcome};
 mod drm;
 mod frame;
 
