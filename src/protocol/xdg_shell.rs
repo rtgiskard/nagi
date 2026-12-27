@@ -23,14 +23,7 @@ impl XdgShellHandler for Nagi {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let wl_surface = surface.wl_surface().clone();
-        let id = self.windows.insert(wl_surface);
-        self.layout.insert_window(id);
-        let window = Window::new_wayland_window(surface);
-        self.space.map_element(window, (0, 0), false);
-        self.relayout();
-        self.focus_window(id);
-        self.request_redraw();
+        self.map_toplevel(surface);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

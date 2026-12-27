@@ -13,7 +13,7 @@ use smithay::{
     },
 };
 
-use crate::state::{ClientState, Nagi};
+use crate::{protocol::client::ClientState, state::Nagi};
 
 impl CompositorHandler for Nagi {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -28,9 +28,9 @@ impl CompositorHandler for Nagi {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        let committed_at = Instant::now();
         on_commit_buffer_handler::<Self>(surface);
-        crate::handlers::xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        super::xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        let window_id = self.windows.id_for_surface(surface);
         let mut client_resize = false;
         if let Some(window) = self.space.elements().find(|window| {
             window
@@ -42,9 +42,10 @@ impl CompositorHandler for Nagi {
             client_resize = old_size != (0, 0).into() && old_size != window.geometry().size;
         }
         if let Some(metrics) = &mut self.benchmark {
-            metrics.record_commit(committed_at);
-            if client_resize {
-                metrics.record_client_resize(committed_at);
+            let committed_at = Instant::now();
+            metrics.record_commit(window_id, surface, committed_at);
+            if client_resize && let Some(window_id) = window_id {
+                metrics.record_client_resize(window_id, surface, committed_at);
             }
         }
         self.space.refresh();

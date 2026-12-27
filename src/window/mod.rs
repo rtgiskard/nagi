@@ -1,3 +1,4 @@
+mod lifecycle;
 use std::collections::HashMap;
 
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};

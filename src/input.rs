@@ -13,7 +13,27 @@ use smithay::{
 
 use crate::{action::Action, layout::FocusDirection, state::Nagi};
 
+use smithay::{
+    desktop::WindowSurfaceType,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point},
+};
 impl Nagi {
+    pub fn surface_under(
+        &self,
+        position: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.space
+            .element_under(position)
+            .and_then(|(window, location)| {
+                window
+                    .surface_under(position - location.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(surface, surface_position)| {
+                        (surface, (surface_position + location).to_f64())
+                    })
+            })
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),

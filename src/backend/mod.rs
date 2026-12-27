@@ -1,12 +1,10 @@
+pub mod frame;
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use smithay::{
     backend::{
         egl::EGLDevice,
-        renderer::{
-            ImportDma, ImportEgl, damage::OutputDamageTracker,
-            element::surface::WaylandSurfaceRenderElement, gles::GlesRenderer,
-        },
+        renderer::{ImportDma, ImportEgl, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -14,7 +12,8 @@ use smithay::{
     utils::Transform,
 };
 
-use crate::state::{FrameState, Nagi};
+use crate::state::Nagi;
+use frame::FrameState;
 
 pub type WinitBackend = WinitGraphicsBackend<GlesRenderer>;
 
@@ -132,23 +131,13 @@ pub fn init(
                     let render_result = {
                         let (renderer, mut framebuffer) =
                             backend.bind().expect("bind Winit framebuffer");
-                        smithay::desktop::space::render_output::<
-                            _,
-                            WaylandSurfaceRenderElement<GlesRenderer>,
-                            _,
-                            _,
-                        >(
+                        crate::render::compose(
                             &output,
+                            &state.space,
                             renderer,
                             &mut framebuffer,
-                            1.0,
-                            0,
-                            [&state.space],
-                            &[],
                             &mut damage_tracker,
-                            [0.06, 0.07, 0.12, 1.0],
                         )
-                        .expect("render nested output")
                     };
                     let submitted = if let Some(damage) =
                         render_result.damage.filter(|damage| !damage.is_empty())
@@ -165,7 +154,7 @@ pub fn init(
                     state.update_primary_scanout(&output, &render_states);
                     state.present_frame(&output, &render_states);
                     if let Some(metrics) = &mut state.benchmark {
-                        metrics.record_submission(Instant::now());
+                        metrics.record_submission(Instant::now(), &render_states);
                         metrics.observe_output_size((size.w, size.h));
                     }
                     state.space.elements().for_each(|window| {

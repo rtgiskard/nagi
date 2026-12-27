@@ -1,4 +1,6 @@
+mod client;
 mod compositor;
+mod presentation;
 mod xdg_shell;
 
 use std::os::unix::io::OwnedFd;

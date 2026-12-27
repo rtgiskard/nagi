@@ -15,22 +15,21 @@ use wayland_protocols::{
     xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
-fn main() {
-    let connection = Connection::connect_to_env().expect("connect to Wayland compositor");
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let connection = Connection::connect_to_env()?;
     let mut event_queue = connection.new_event_queue();
     let queue_handle = event_queue.handle();
     connection.display().get_registry(&queue_handle, ());
 
     let mut state = ClientState::new();
     while state.running {
-        event_queue
-            .blocking_dispatch(&mut state)
-            .expect("dispatch benchmark client events");
+        event_queue.blocking_dispatch(&mut state)?;
     }
 
-    if state.resize_latencies.is_empty() {
-        eprintln!("NAGI_CLIENT_BENCHMARK resize_presented count=0");
-    } else {
+    if state.resize_count != 8 {
+        return Err("incomplete resize benchmark".into());
+    }
+    {
         state.resize_latencies.sort_unstable();
         let count = state.resize_latencies.len();
         let p50 = state.resize_latencies[(count - 1) / 2];
@@ -40,6 +39,15 @@ fn main() {
             state.resize_latencies[count - 1],
         );
     }
+    if !state.presentation_timestamps.is_empty() {
+        println!(
+            "NAGI_CLIENT_BENCHMARK presentation_timestamp_ns count={} first={} last={}",
+            state.presentation_timestamps.len(),
+            state.presentation_timestamps[0],
+            state.presentation_timestamps[state.presentation_timestamps.len() - 1],
+        );
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -57,6 +65,7 @@ struct ClientState {
     resize_count: usize,
     backings: Vec<Backing>,
     resize_latencies: Vec<u128>,
+    presentation_timestamps: Vec<u128>,
 }
 
 struct Backing {
@@ -280,12 +289,11 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, FeedbackData> fo
                 let presentation_timestamp_ns =
                     (((u128::from(tv_sec_hi) << 32) | u128::from(tv_sec_lo)) * 1_000_000_000)
                         + u128::from(tv_nsec);
-                println!(
-                    "NAGI_CLIENT_BENCHMARK feedback commit_to_present_us={latency} presentation_timestamp_ns={presentation_timestamp_ns}"
-                );
+                state
+                    .presentation_timestamps
+                    .push(presentation_timestamp_ns);
                 if data.resize {
                     state.resize_latencies.push(latency);
-                    println!("NAGI_CLIENT_BENCHMARK resize_commit_to_present_us={latency}");
                     state.resize_count += 1;
                     if state.resize_count >= 8 {
                         state.running = false;
@@ -297,7 +305,7 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, FeedbackData> fo
                 }
             }
             wp_presentation_feedback::Event::Discarded => {
-                eprintln!("nagi-benchmark-client: presentation feedback discarded");
+                eprintln!("nagi benchmark client: presentation feedback discarded");
                 state.running = false;
             }
             _ => {}
