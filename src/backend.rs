@@ -1,8 +1,4 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use smithay::{
     backend::{
@@ -131,7 +127,7 @@ pub fn init(
                     metrics.record_redraw();
                 }
                 let size = backend.borrow().window_size();
-                let (damage, render_states) = {
+                let (submitted, render_states) = {
                     let mut backend = backend.borrow_mut();
                     let render_result = {
                         let (renderer, mut framebuffer) =
@@ -154,17 +150,19 @@ pub fn init(
                         )
                         .expect("render nested output")
                     };
-                    let damage = render_result
-                        .damage
-                        .filter(|damage| !damage.is_empty())
-                        .cloned();
-                    let render_states = render_result.states;
-                    if let Some(damage) = &damage {
+                    let submitted = if let Some(damage) =
+                        render_result.damage.filter(|damage| !damage.is_empty())
+                    {
                         backend.submit(Some(damage)).expect("submit nested output");
-                    }
-                    (damage, render_states)
+                        true
+                    } else {
+                        false
+                    };
+                    (submitted, render_result.states)
                 };
-                if damage.is_some() {
+                if submitted {
+                    state.frame_state.set(FrameState::Submitted);
+                    state.update_primary_scanout(&output, &render_states);
                     state.present_frame(&output, &render_states);
                     if let Some(metrics) = &mut state.benchmark {
                         metrics.record_submission(Instant::now());
@@ -174,20 +172,21 @@ pub fn init(
                         window.send_frame(
                             &output,
                             state.start_time.elapsed(),
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
+                            None,
+                            smithay::desktop::utils::surface_primary_scanout_output,
                         );
                     });
                 }
                 state.space.refresh();
-                state.sync_window_lifecycle();
                 state.popups.cleanup();
                 let _ = state.display_handle.flush_clients();
-                if state.frame_state.get() == FrameState::NeedsRedraw {
-                    state.frame_state.set(FrameState::Idle);
+                let needs_redraw = matches!(
+                    state.frame_state.get(),
+                    FrameState::NeedsRedraw | FrameState::QueuedAfterSubmit
+                );
+                state.frame_state.set(FrameState::Idle);
+                if needs_redraw {
                     state.request_redraw();
-                } else {
-                    state.frame_state.set(FrameState::Idle);
                 }
             }
             WinitEvent::CloseRequested => state.loop_signal.stop(),

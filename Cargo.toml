@@ -19,6 +19,8 @@ codegen-units = 1
 strip = "symbols"
 
 [dependencies]
+wayland-client = "0.31.15"
+wayland-protocols = "0.32.13"
 smithay = { version = "0.7.1", default-features = false, features = [
     "backend_drm",
     "backend_winit",

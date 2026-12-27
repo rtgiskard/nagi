@@ -82,6 +82,24 @@ make release
 .cache/target/release/nagi --benchmark-ms 5000 --command eglgears_wayland
 ----
 
+For an active client-geometry benchmark, use the repository's Wayland client.
+It creates an xdg-toplevel, waits for the initial configure, changes its
+window geometry on each subsequent commit, and requests one
+`wp_presentation_feedback` object for every buffer commit:
+
+[source,sh]
+----
+.cache/target/release/nagi --benchmark-ms 5000 \
+  --command .cache/target/release/nagi-benchmark-client
+----
+
+The server report and the client report measure different boundaries. The
+server prints `client_resize_to_render_us`; the client prints
+`resize_commit_to_present_us` and the protocol presentation timestamp. In the
+nested backend, `presented` is emitted after a successful Winit submit and is
+therefore a submit-based compositor feedback point. It is not evidence of a
+DRM page flip, hardware VBlank, or final host-compositor scanout.
+
 The report uses microseconds for latency values:
 
 [cols="1,3",options="header"]
@@ -93,6 +111,8 @@ The report uses microseconds for latency values:
 |A mapped toplevel geometry change observed in a client commit to the next successful submission
 |`output_resize_to_render_us`
 |A Winit output-size change after the two-frame warm-up to the next successful submission
+|`resize_commit_to_present_us`
+|Client-side time from an active resize commit/request to the matching `wp_presentation_feedback.presented` event
 |`gpu_submissions`
 |Successful `WinitGraphicsBackend::submit` calls for frames with non-empty output damage; on this backend each call performs the EGL swap/present operation
 |===

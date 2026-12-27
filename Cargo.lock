@@ -715,6 +715,8 @@ name = "nagi"
 version = "0.1.0"
 dependencies = [
  "smithay",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

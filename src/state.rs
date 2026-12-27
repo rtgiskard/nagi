@@ -2,22 +2,28 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsString,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use smithay::{
-    backend::renderer::element::RenderElementStates,
+    backend::renderer::element::{RenderElementStates, default_primary_scanout_output_compare},
     desktop::{
         PopupManager, Space, Window, WindowSurfaceType,
-        utils::{OutputPresentationFeedback, surface_presentation_feedback_flags_from_states},
+        utils::{
+            OutputPresentationFeedback, surface_presentation_feedback_flags_from_states,
+            surface_primary_scanout_output, update_surface_primary_scanout_output,
+        },
     },
     input::{Seat, SeatState},
     output::Output,
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
         },
@@ -44,6 +50,8 @@ pub enum FrameState {
     Requested,
     Rendering,
     NeedsRedraw,
+    Submitted,
+    QueuedAfterSubmit,
 }
 
 pub struct Nagi {
@@ -54,6 +62,7 @@ pub struct Nagi {
     pub loop_signal: LoopSignal,
     pub redraw_sender: Option<smithay::reexports::calloop::channel::Sender<()>>,
     pub frame_state: Rc<Cell<FrameState>>,
+    pub lifecycle_dirty: Arc<AtomicBool>,
     pub winit_backend: Option<Rc<RefCell<WinitBackend>>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
@@ -79,7 +88,8 @@ pub struct Nagi {
 impl Nagi {
     pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> Self {
         let display_handle = display.handle();
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let lifecycle_dirty = Arc::new(AtomicBool::new(false));
+        let socket_name = Self::init_wayland_listener(display, event_loop, lifecycle_dirty.clone());
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         seat.add_keyboard(Default::default(), 200, 25)
@@ -94,6 +104,7 @@ impl Nagi {
             loop_signal: event_loop.get_signal(),
             redraw_sender: None,
             frame_state: Rc::new(Cell::new(FrameState::Idle)),
+            lifecycle_dirty,
             winit_backend: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             dmabuf_global: None,
@@ -117,7 +128,11 @@ impl Nagi {
         }
     }
 
-    fn init_wayland_listener(display: Display<Self>, event_loop: &mut EventLoop<Self>) -> OsString {
+    fn init_wayland_listener(
+        display: Display<Self>,
+        event_loop: &mut EventLoop<Self>,
+        lifecycle_dirty: Arc<AtomicBool>,
+    ) -> OsString {
         let listening_socket = ListeningSocketSource::new_auto().expect("Wayland socket");
         let socket_name = listening_socket.socket_name().to_os_string();
         let handle = event_loop.handle();
@@ -126,7 +141,7 @@ impl Nagi {
             .insert_source(listening_socket, move |stream, _, state| {
                 state
                     .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
+                    .insert_client(stream, Arc::new(ClientState::new(lifecycle_dirty.clone())))
                     .expect("Wayland client insertion");
             })
             .expect("Wayland socket source");
@@ -136,6 +151,11 @@ impl Nagi {
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
                     unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+                    if state.lifecycle_dirty.swap(false, Ordering::AcqRel)
+                        && state.sync_window_lifecycle()
+                    {
+                        state.request_redraw();
+                    }
                     state.display_handle.flush_clients().unwrap();
                     Ok(PostAction::Continue)
                 },
@@ -182,7 +202,9 @@ impl Nagi {
             .collect::<Vec<_>>();
 
         for (window, location, size) in placements {
-            if let Some(toplevel) = window.toplevel() {
+            if let Some(toplevel) = window.toplevel()
+                && window.geometry().size != size
+            {
                 toplevel.with_pending_state(|state| state.size = Some(size));
                 toplevel.send_pending_configure();
             }
@@ -192,6 +214,21 @@ impl Nagi {
     }
 
     pub fn sync_window_lifecycle(&mut self) -> bool {
+        let dead_elements = self
+            .space
+            .elements()
+            .filter(|window| {
+                window.wl_surface().is_some_and(|surface| {
+                    !surface.is_alive() || self.windows.id_for_surface(surface.as_ref()).is_none()
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let removed_elements = !dead_elements.is_empty();
+        for window in dead_elements {
+            self.space.unmap_elem(&window);
+        }
+
         let mapped = self
             .space
             .elements()
@@ -199,7 +236,8 @@ impl Nagi {
                 window
                     .wl_surface()
                     .as_ref()
-                    .and_then(|surface| self.windows.id_for_surface(surface))
+                    .filter(|surface| surface.as_ref().is_alive())
+                    .and_then(|surface| self.windows.id_for_surface(surface.as_ref()))
             })
             .collect::<Vec<_>>();
         let stale = self
@@ -208,7 +246,10 @@ impl Nagi {
             .filter(|id| !mapped.contains(id))
             .collect::<Vec<_>>();
         if stale.is_empty() {
-            return false;
+            if removed_elements {
+                self.space.refresh();
+            }
+            return removed_elements;
         }
 
         for id in stale {
@@ -237,8 +278,26 @@ impl Nagi {
                 }
             }
             FrameState::Rendering => self.frame_state.set(FrameState::NeedsRedraw),
-            FrameState::Queued | FrameState::Requested | FrameState::NeedsRedraw => {}
+            FrameState::Submitted => self.frame_state.set(FrameState::QueuedAfterSubmit),
+            FrameState::Queued
+            | FrameState::Requested
+            | FrameState::NeedsRedraw
+            | FrameState::QueuedAfterSubmit => {}
         }
+    }
+
+    pub fn update_primary_scanout(&self, output: &Output, render_states: &RenderElementStates) {
+        self.space.elements().for_each(|window| {
+            window.with_surfaces(|surface, states| {
+                update_surface_primary_scanout_output(
+                    surface,
+                    output,
+                    states,
+                    render_states,
+                    default_primary_scanout_output_compare,
+                );
+            });
+        });
     }
 
     pub fn present_frame(&mut self, output: &Output, render_states: &RenderElementStates) {
@@ -246,7 +305,7 @@ impl Nagi {
         self.space.elements().for_each(|window| {
             window.take_presentation_feedback(
                 &mut feedback,
-                |_, _| Some(output.clone()),
+                surface_primary_scanout_output,
                 |surface, _| {
                     surface_presentation_feedback_flags_from_states(surface, render_states)
                 },
@@ -263,12 +322,23 @@ impl Nagi {
     }
 }
 
-#[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    lifecycle_dirty: Arc<AtomicBool>,
+}
+
+impl ClientState {
+    fn new(lifecycle_dirty: Arc<AtomicBool>) -> Self {
+        Self {
+            compositor_state: CompositorClientState::default(),
+            lifecycle_dirty,
+        }
+    }
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.lifecycle_dirty.store(true, Ordering::Release);
+    }
 }

@@ -50,6 +50,13 @@ impl CompositorHandler for Nagi {
         self.space.refresh();
         self.request_redraw();
     }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        if self.windows.id_for_surface(surface).is_some() {
+            self.lifecycle_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 impl BufferHandler for Nagi {
