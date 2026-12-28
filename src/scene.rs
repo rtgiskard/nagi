@@ -1,5 +1,5 @@
 mod surfaces;
-pub(crate) use surfaces::SurfaceMapping;
+pub(crate) use surfaces::{SurfaceMapping, trees};
 
 use crate::{
     layout::LayoutState,

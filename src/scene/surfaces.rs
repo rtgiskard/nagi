@@ -15,7 +15,7 @@ use std::cell::Cell;
 type Pixel = Point<i32, Physical>;
 type Area = Rectangle<i32, Physical>;
 
-fn trees<T>(
+pub(crate) fn trees<T>(
     window: &Window,
     origin: Pixel,
     scale: f64,

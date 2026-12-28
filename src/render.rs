@@ -2,8 +2,10 @@ use smithay::{
     backend::renderer::{
         damage::{OutputDamageTracker, RenderOutputResult},
         element::{
-            AsRenderElements, memory::MemoryRenderBufferRenderElement, render_elements,
-            surface::WaylandSurfaceRenderElement,
+            Kind,
+            memory::MemoryRenderBufferRenderElement,
+            render_elements,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::{GlesRenderer, GlesTarget},
     },
@@ -24,14 +26,19 @@ pub(crate) fn append_scene(
     renderer: &mut GlesRenderer,
     elements: &mut Vec<FrameElement>,
 ) {
-    let scale = output.current_scale().fractional_scale().into();
+    let scale = output.current_scale().fractional_scale();
     for item in scene.render_candidates() {
-        elements.extend(item.window.render_elements::<FrameElement>(
-            renderer,
-            item.origin,
-            scale,
-            1.0,
-        ));
+        crate::scene::trees(item.window, item.origin, scale, |surface, origin| {
+            elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
+                renderer,
+                surface,
+                origin,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ));
+            None::<()>
+        });
     }
 }
 
