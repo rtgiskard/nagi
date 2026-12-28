@@ -12,6 +12,10 @@ use smithay::{
     },
 };
 
+// Direct children still linked to this surface.
+#[derive(Default)]
+pub(crate) struct SubsurfaceCount(pub std::cell::Cell<usize>);
+
 // Walk the live links, not PopupManager's visible list: a popup is already
 // filtered out there when its role or underlying surface is destroyed.
 pub(crate) fn tree_root(surface: &WlSurface) -> Cow<'_, WlSurface> {

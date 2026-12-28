@@ -58,6 +58,7 @@ impl Nagi {
         seat.add_pointer();
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
+        smithay::wayland::viewporter::ViewporterState::new::<Self>(&display_handle);
 
         Ok(Self {
             display_handle: display_handle.clone(),

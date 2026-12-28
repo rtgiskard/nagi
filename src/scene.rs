@@ -177,6 +177,10 @@ impl Scene {
         ))
     }
 
+    pub fn output(&self) -> Option<&Output> {
+        self.output.as_ref()
+    }
+
     pub fn physical_size(&self) -> Option<smithay::utils::Size<i32, Physical>> {
         Some(self.bounds?.size)
     }

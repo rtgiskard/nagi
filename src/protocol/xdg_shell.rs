@@ -44,6 +44,12 @@ impl XdgShellHandler for Nagi {
         }
     }
 
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        if smithay::utils::IsAlive::alive(surface.wl_surface()) {
+            self.remove_popup(surface.wl_surface());
+        }
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,

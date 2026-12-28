@@ -126,14 +126,17 @@ impl Nagi {
         mapped
     }
 
-    pub(crate) fn update_subsurface(&mut self, id: WindowId) {
+    pub(crate) fn update_window_tree(&mut self, id: WindowId) -> bool {
         let state = &self.scene.windows.windows[&id];
-        if matches!(state.mapping, Mapping::Mapped) {
-            state.window.on_commit();
-            if self.benchmark.is_some() {
-                self.scene.windows.measure_resize(id);
-            }
+        if !matches!(state.mapping, Mapping::Mapped) {
+            return false;
         }
+        state.window.on_commit();
+        self.invalidate_scene();
+        if self.benchmark.is_some() {
+            self.scene.windows.measure_resize(id);
+        }
+        true
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
