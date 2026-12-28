@@ -33,6 +33,21 @@ pub(crate) fn clamp_pointer(
         .into()
 }
 
+// Preserve fractional wheel ticks separately for each device and axis.
+pub(crate) struct ScrollScale {
+    pub factor: f64,
+    pub remainder: [f64; 2],
+}
+
+impl ScrollScale {
+    fn steps(&mut self, axis: usize, amount: f64) -> i32 {
+        let scaled = amount * self.factor + self.remainder[axis];
+        let ticks = scaled.round();
+        self.remainder[axis] = scaled - ticks;
+        ticks as i32
+    }
+}
+
 impl Nagi {
     pub fn invalidate_pointer(&mut self) {
         self.pointer_state.valid = false;
@@ -138,6 +153,13 @@ impl Nagi {
         });
     }
 
+    pub(crate) fn send_axis(&mut self, frame: AxisFrame) {
+        self.refresh_pointer();
+        let pointer = self.seat.get_pointer().expect("pointer device");
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),
@@ -195,28 +217,7 @@ impl Nagi {
                 );
                 pointer.frame(self);
             }
-            InputEvent::PointerAxis { event, .. } => {
-                self.refresh_pointer();
-                let pointer = self.seat.get_pointer().expect("pointer device");
-                let time = Event::time_msec(&event);
-                let source = event.source();
-                let mut frame = AxisFrame::new(time).source(source);
-                for axis in [Axis::Horizontal, Axis::Vertical] {
-                    frame = frame.relative_direction(axis, event.relative_direction(axis));
-                    let steps = event.amount_v120(axis);
-                    if let Some(amount) = event.amount(axis).or_else(|| steps.map(|s| s / 8.0)) {
-                        frame = frame.value(axis, amount);
-                        if source == AxisSource::Finger && amount == 0.0 {
-                            frame = frame.stop(axis);
-                        }
-                    }
-                    if let Some(amount) = steps {
-                        frame = frame.v120(axis, amount as i32);
-                    }
-                }
-                pointer.axis(self, frame);
-                pointer.frame(self);
-            }
+            InputEvent::PointerAxis { event, .. } => self.send_axis(axis_frame::<I>(&event, None)),
             _ => {}
         }
     }
@@ -320,9 +321,49 @@ impl Nagi {
     }
 }
 
+pub(crate) fn axis_frame<I: InputBackend>(
+    event: &I::PointerAxisEvent,
+    mut scale: Option<&mut ScrollScale>,
+) -> AxisFrame {
+    let source = event.source();
+    let factor = scale.as_ref().map_or(1.0, |s| s.factor);
+    let mut frame = AxisFrame::new(event.time_msec()).source(source);
+    for (index, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
+        frame = frame.relative_direction(axis, event.relative_direction(axis));
+        let steps = event.amount_v120(axis);
+        if let Some(amount) = event.amount(axis).or_else(|| steps.map(|s| s / 8.0)) {
+            frame = frame.value(axis, amount * factor);
+            if source == AxisSource::Finger && amount == 0.0 {
+                frame = frame.stop(axis);
+            }
+        }
+        if let Some(amount) = steps {
+            let ticks = scale
+                .as_deref_mut()
+                .map_or(amount as i32, |s| s.steps(index, amount));
+            if ticks != 0 {
+                frame = frame.v120(axis, ticks);
+            }
+        }
+    }
+    frame
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_wheel_steps_accumulate_independently_across_axes() {
+        let mut wheel = ScrollScale {
+            factor: 0.25,
+            remainder: [0.0; 2],
+        };
+        assert_eq!(wheel.steps(0, 1.0), 0);
+        assert_eq!(wheel.steps(1, -1.0), 0);
+        assert_eq!((0..3).map(|_| wheel.steps(0, 1.0)).sum::<i32>(), 1);
+        assert_eq!(wheel.steps(1, -3.0), -1);
+    }
 
     #[test]
     fn pointer_stays_on_screen_after_switching_to_a_smaller_output() {

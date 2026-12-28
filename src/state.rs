@@ -47,6 +47,7 @@ impl Nagi {
     pub fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
+        keyboard: &crate::config::input::Keyboard,
     ) -> crate::Result<Self> {
         let display_handle = display.handle();
         let lifecycle_dirty = Arc::new(AtomicBool::new(false));
@@ -54,7 +55,11 @@ impl Nagi {
             Self::init_wayland_listener(display, event_loop, lifecycle_dirty.clone())?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
-        seat.add_keyboard(Default::default(), 200, 25)?;
+        seat.add_keyboard(
+            keyboard.xkb_config(),
+            keyboard.repeat_delay.into(),
+            keyboard.repeat_rate.into(),
+        )?;
         seat.add_pointer();
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);

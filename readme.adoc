@@ -52,15 +52,50 @@ or invalid file stops startup. Restart Nagi to apply changes.
 
 The file uses https://kdl.dev/[KDL v2].
 
+Keyboard settings apply to both backends. Direct sessions also configure
+physical input devices when they connect. Nested sessions validate
+these settings but leave the hardware to the host.
+
 [source,kdl]
 ----
+input {
+    keyboard {
+        xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
+        repeat-delay 250
+        repeat-rate 30
+    }
+    mouse { accel-profile flat; accel-speed -0.2; }
+    touchpad { tap; natural-scroll; dwt; drag-lock #false; }
+}
+
 drm {
     cursor auto
 }
 ----
 
-`drm.cursor` controls cursor presentation in direct sessions only. Nested
-sessions validate the file but leave cursor presentation to the host.
+=== Input
+
+`keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
+strings. The default repeat delay is 200 ms and the rate is 25 per second.
+Set `repeat-rate 0` to disable repeat.
+
+A bare switch enables a setting; append `#false` to disable it. Omitted
+libinput settings keep the device defaults. Unsupported settings produce a
+warning without preventing other devices from working.
+
+* `mouse`, `trackball`, `trackpoint` and `touchpad` share `off`, `left-handed`,
+  `natural-scroll`, `middle-emulation`, `accel-speed` (−1 to 1), `accel-profile`
+  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1).
+  `scroll-method` accepts `no-scroll`, `two-finger`, `edge` or
+  `on-button-down`. The last method uses `scroll-button` (Linux button code)
+  and `scroll-button-lock`.
+* `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
+  typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
+  or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
+
+=== DRM cursor
+
+`drm.cursor` controls cursor presentation in direct sessions only.
 
 * `auto` (default) uses a hardware cursor plane when possible and composites
   incompatible cursors into the output. If KMS rejects a submission with the

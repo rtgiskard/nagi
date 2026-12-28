@@ -57,7 +57,7 @@ presentation: feedback belongs to that frame until its page flip completes.
 Session suspension discards outstanding feedback. Resuming requires a fresh
 output probe and a full repaint before incremental rendering can resume.
 
-Startup reads a KDL file for the direct session's cursor policy. See
+Startup reads a KDL file for keyboard, pointer and DRM cursor settings. See
 link:../readme.adoc#_configuration[Configuration] for supported settings.
 
 This is still a foundation, not a daily-use compositor. Layer Shell,
@@ -415,6 +415,11 @@ startup { ... }
 capture { ... }
 debug { ... }
 ----
+
+Use niri's device capabilities as the reference, not its file syntax. `input`
+owns seat-wide keyboard and XKB settings and pointer device classes.
+Unspecified hardware settings retain libinput defaults. Display selection
+and mapping absolute devices to displays remain design targets.
 
 `drm` owns direct-session presentation policy. Choosing a hardware or
 software cursor affects scanout, not pointer motion (`input`) or the image

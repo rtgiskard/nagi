@@ -1,5 +1,6 @@
 mod decode;
 mod drm;
+pub(crate) mod input;
 
 use std::{
     env, fs, io,
@@ -12,6 +13,7 @@ pub(crate) use drm::CursorMode;
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
+    pub input: input::Input,
     pub drm: drm::DrmConfig,
 }
 
@@ -44,6 +46,7 @@ impl Config {
 impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
+            "input" => decoder.group(setting, &mut self.input),
             "drm" => decoder.group(setting, &mut self.drm),
             _ => Err(setting.unknown()),
         }
@@ -79,12 +82,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_legacy_booleans_with_the_v2_spelling() {
+        for word in ["true", "false"] {
+            let err = Config::parse(format!("input {{ touchpad {{ drag {word}; }} }}"))
+                .unwrap_err()
+                .render();
+            assert!(err.contains(&format!("#{word}")), "{err}");
+            assert!(err.contains(&format!("\"{word}\"")), "{err}");
+        }
+    }
+
+    #[test]
     fn rejects_unconsumed_entries_and_duplicate_domains() {
         for source in [
-            "drm {}; drm {}",
+            "input {}; input {}",
             "drm { cursor auto software; }",
             "drm { cursor auto { extra; } }",
-            "(group)drm {}",
+            "input { mouse speed=1; }",
+            "(group)input {}",
             "drm { cursor (str)auto; }",
             "unknown {}",
         ] {

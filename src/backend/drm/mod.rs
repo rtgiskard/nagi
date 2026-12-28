@@ -1,4 +1,6 @@
 mod cursor;
+mod devices;
+mod input;
 mod output;
 
 use std::{io, time::Duration};
@@ -81,6 +83,7 @@ pub struct Direct {
     buttons: Vec<u32>,
     events: LoopHandle<'static, Nagi>,
     cursor: Cursor,
+    devices: devices::Devices,
     config: Config,
     // Drop scanout and restore KMS before returning the lease to libseat.
     active: Option<Active>,
@@ -137,6 +140,7 @@ pub(super) fn init(
         buttons: Vec::new(),
         events: handle,
         cursor: Cursor::new(),
+        devices: devices::Devices::default(),
         config,
         active: None,
         card,
@@ -165,11 +169,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         .map_err(|()| "libinput could not assign seat")?;
     let input_source = handle.insert_source(
         LibinputInputBackend::new(input.clone()),
-        |event, _, state| {
-            if state.direct().accept_input(&event) {
-                state.process_input_event(event);
-            }
-        },
+        |event, _, state| state.process_libinput(event),
     )?;
     let (device, drm_notifier) = DrmDevice::new(drm_fd, false)?;
     let id = device.device_id();

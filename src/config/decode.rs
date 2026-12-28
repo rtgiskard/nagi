@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
 
-use kdl::{KdlDocument, KdlEntry, KdlNode};
+use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 use miette::{LabeledSpan, MietteDiagnostic, NarratableReportHandler, Report, Result, SourceSpan};
 
 pub(super) fn error(span: SourceSpan, msg: impl Into<String>) -> Report {
@@ -130,6 +130,17 @@ impl<'a> Setting<'a> {
         self.0.name().value()
     }
 
+    pub fn span(self) -> SourceSpan {
+        self.0.name().span()
+    }
+
+    pub fn invalid(self, msg: &str) -> Report {
+        error(
+            self.0.entries().first().map_or(self.span(), KdlEntry::span),
+            msg,
+        )
+    }
+
     pub fn unknown(self) -> Report {
         error(
             self.0.name().span(),
@@ -186,6 +197,27 @@ impl<'a> Setting<'a> {
         Ok(entry)
     }
 
+    pub fn flag(self) -> Result<bool> {
+        self.leaf()?;
+        self.arguments::<0>()?;
+        Ok(true)
+    }
+
+    pub fn switch(self) -> Result<bool> {
+        if self.0.entries().is_empty() {
+            return self.flag();
+        }
+        let entry = self.argument()?;
+        entry
+            .value()
+            .as_bool()
+            .ok_or_else(|| error(entry.span(), "expected #true or #false"))
+    }
+
+    pub fn text(self) -> Result<&'a str> {
+        string(self.argument()?)
+    }
+
     pub fn choice<T: Copy>(self, choices: &[(&str, T)]) -> Result<T> {
         let entry = self.argument()?;
         if let Some(text) = entry.value().as_string()
@@ -205,4 +237,54 @@ impl<'a> Setting<'a> {
         }
         Err(error(entry.span(), msg))
     }
+
+    pub fn integer<T>(self, max: T) -> Result<T>
+    where
+        T: TryFrom<i128> + Into<i128>,
+    {
+        let entry = self.argument()?;
+        let max = max.into();
+        entry
+            .value()
+            .as_integer()
+            .filter(|n| (0..=max).contains(n))
+            .and_then(|n| n.try_into().ok())
+            .ok_or_else(|| {
+                error(
+                    entry.span(),
+                    format!("`{}` must be an integer between 0 and {max}", self.name()),
+                )
+            })
+    }
+
+    pub fn number(self, range: RangeInclusive<f64>) -> Result<f64> {
+        self.checked_number(self.argument()?, &range)
+    }
+
+    fn checked_number(self, entry: &KdlEntry, range: &RangeInclusive<f64>) -> Result<f64> {
+        let value = match entry.value() {
+            KdlValue::Integer(n) => *n as f64,
+            KdlValue::Float(n) => *n,
+            _ => return Err(error(entry.span(), "expected a number")),
+        };
+        if !range.contains(&value) {
+            return Err(error(
+                entry.span(),
+                format!(
+                    "`{}` must be between {} and {}",
+                    self.name(),
+                    range.start(),
+                    range.end()
+                ),
+            ));
+        }
+        Ok(value)
+    }
+}
+
+fn string(entry: &KdlEntry) -> Result<&str> {
+    entry
+        .value()
+        .as_string()
+        .ok_or_else(|| error(entry.span(), "expected a string"))
 }
