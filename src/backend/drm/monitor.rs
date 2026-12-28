@@ -157,11 +157,11 @@ fn pick_mode(
         .map(|&mode| (mode, request.is_some()))
 }
 
-pub(super) fn select(
+pub(super) fn candidates(
     device: &DrmDevice,
     current: Option<&Monitor>,
     outputs: &Outputs,
-) -> Result<Option<Target>> {
+) -> Result<impl Iterator<Item = Target> + use<>> {
     let mut resources = device.resource_handles()?;
     // On equal priority keep the current connector, then follow DRM order.
     if let Some(current) = current
@@ -173,8 +173,7 @@ pub(super) fn select(
         resources.connectors[..=i].rotate_right(1);
     }
     let default = Rule::default();
-    let mut best = None;
-    let mut best_priority = usize::MAX;
+    let mut candidates = Vec::new();
     'connectors: for &handle in resources.connectors() {
         let info = device.get_connector(handle, true)?;
         if info.state() != connector::State::Connected {
@@ -188,7 +187,7 @@ pub(super) fn select(
             .enumerate()
             .find(|(_, rule)| matches_output(&name, identity.as_ref(), &rule.name))
             .unwrap_or((outputs.0.len(), &default));
-        if rule.off || priority >= best_priority {
+        if rule.off {
             continue;
         }
         let Some((mode, fallback)) = pick_mode(info.modes(), rule.mode) else {
@@ -218,19 +217,18 @@ pub(super) fn select(
             subpixel: info.subpixel(),
             identity,
         };
-        best = Some((target, fallback));
-        best_priority = priority;
-        if priority == 0 {
-            break;
+        candidates.push((priority, target, fallback));
+    }
+    candidates.sort_by_key(|(priority, ..)| *priority);
+    Ok(candidates.into_iter().map(|(_, target, fallback)| {
+        if fallback {
+            eprintln!(
+                "nagi: requested mode unavailable on {}, using automatic mode selection",
+                target.name
+            );
         }
-    }
-    if let Some((target, true)) = &best {
-        eprintln!(
-            "nagi: requested mode unavailable on {}, using automatic mode selection",
-            target.name
-        );
-    }
-    Ok(best.map(|(target, _)| target))
+        target
+    }))
 }
 
 pub(super) struct Monitor {
@@ -239,8 +237,9 @@ pub(super) struct Monitor {
     pub global: GlobalId,
 }
 
-impl Monitor {
-    pub fn new(target: Target, state: &mut Nagi) -> Self {
+impl Target {
+    pub fn output(&self) -> Output {
+        let target = self;
         let mode = Mode::from(target.mode);
         let id = target.identity.as_ref();
         let output = Output::new(
@@ -260,6 +259,14 @@ impl Monitor {
             Some((target.position.x, target.position.y).into()),
         );
         output.set_preferred(mode);
+        output
+    }
+}
+
+impl Monitor {
+    pub fn publish(target: Target, output: Output, state: &mut Nagi) -> Self {
+        let mode = Mode::from(target.mode);
+        let id = target.identity.as_ref();
         let global = output.create_global::<Nagi>(&state.display_handle);
         state.set_output(&output);
         eprintln!(

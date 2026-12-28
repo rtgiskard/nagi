@@ -29,7 +29,7 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use super::{Active, cursor::Cursor, monitor::Monitor};
+use super::{Active, cursor::Cursor, monitor::Target};
 use crate::{
     Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
     render,
@@ -82,15 +82,54 @@ fn rejected_submission(error: DrmError, auto_cursor: bool) -> Result<Submission>
     }
 }
 
+type SetupError = FrameError<
+    std::io::Error,
+    smithay::backend::allocator::gbm::GbmConvertError,
+    smithay::backend::drm::exporter::gbm::Error,
+>;
+
+pub(super) fn incompatible(error: &(dyn std::error::Error + 'static)) -> bool {
+    let drm = match error.downcast_ref::<SetupError>() {
+        Some(
+            FrameError::NoSupportedPlaneFormat
+            | FrameError::NoSupportedRendererFormat
+            | FrameError::NoFramebuffer,
+        ) => return true,
+        Some(FrameError::Allocator(err)) => return configuration_errno(err),
+        Some(FrameError::FramebufferExport(smithay::backend::drm::exporter::gbm::Error::Gbm(
+            err,
+        ))) => {
+            return match err {
+                smithay::backend::drm::gbm::Error::Drm(err) => configuration_errno(&err.source),
+                smithay::backend::drm::gbm::Error::Import(err) => configuration_errno(err),
+            };
+        }
+        Some(FrameError::DrmError(err)) => err,
+        _ => match error.downcast_ref::<DrmError>() {
+            Some(err) => err,
+            None => return false,
+        },
+    };
+    configuration_rejected(drm)
+        || matches!(
+            drm,
+            DrmError::ModeNotSuitable(_)
+                | DrmError::UnsupportedPlaneConfiguration(_)
+                | DrmError::NoSuitableEncoder { .. }
+                | DrmError::PlaneNotCompatible(..)
+                | DrmError::NoPlane
+        )
+}
+
 impl Scanout {
     pub fn new(
-        monitor: &Monitor,
+        target: &Target,
+        output: &Output,
         device: &mut DrmDevice,
         gbm: GbmDevice<DrmDeviceFd>,
         renderer: &GlesRenderer,
         cursor_mode: CursorMode,
     ) -> Result<Self> {
-        let target = &monitor.target;
         let surface = device.create_surface(target.crtc, target.mode, &[target.connector])?;
         let cursor_mode = match cursor_mode {
             CursorMode::Software => CursorMode::Software,
@@ -112,7 +151,7 @@ impl Scanout {
         let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
             .ok_or("GLES cannot render to dma-buf")?;
         let mut compositor = match DrmCompositor::new(
-            &monitor.output,
+            output,
             surface,
             None,
             allocator,
@@ -123,6 +162,7 @@ impl Scanout {
             cursor_gbm(),
         ) {
             Ok(compositor) => compositor,
+            Err(err) if !incompatible(&err) => return Err(err.into()),
             Err(_) => {
                 // Some drivers advertise render modifiers that cannot be
                 // scanned out on the selected primary plane. Retry with the
@@ -131,7 +171,7 @@ impl Scanout {
                     let surface =
                         device.create_surface(target.crtc, target.mode, &[target.connector])?;
                     Ok(DrmCompositor::with_format(
-                        &monitor.output,
+                        output,
                         surface,
                         None,
                         GbmAllocator::new(
@@ -145,7 +185,10 @@ impl Scanout {
                         cursor_gbm(),
                     )?)
                 };
-                retry(Fourcc::Argb8888).or_else(|_| retry(Fourcc::Abgr8888))?
+                match retry(Fourcc::Argb8888) {
+                    Err(err) if incompatible(err.as_ref()) => retry(Fourcc::Abgr8888)?,
+                    result => result?,
+                }
             }
         };
         // Direct::reset disables the CRTC. Stage VRR in the initial modeset
@@ -351,6 +394,20 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_fallback_stops_on_device_and_permission_errors() {
+        assert!(incompatible(&SetupError::NoSupportedPlaneFormat));
+        assert!(incompatible(&SetupError::NoSupportedRendererFormat));
+        assert!(!incompatible(&SetupError::Allocator(Errno::ACCESS.into())));
+        assert!(!incompatible(&DrmError::DeviceInactive));
+        assert!(!incompatible(&DrmError::DrmMasterFailed));
+        let crtc = std::num::NonZeroU32::MIN.into();
+        assert!(!incompatible(&DrmError::TestFailed(crtc)));
+        assert!(!incompatible(&SetupError::DrmError(DrmError::TestFailed(
+            crtc
+        ))));
+    }
 
     #[test]
     fn ambiguous_modeset_failures_do_not_disable_hardware() {

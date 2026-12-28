@@ -390,70 +390,72 @@ impl Nagi {
     }
 
     fn update_monitor(&mut self) -> Result<()> {
-        let (target, same, has_scanout, has_monitor) = {
-            let direct = self.direct();
-            let Some(active) = direct.active.as_ref() else {
-                return Ok(());
-            };
-            let target = monitor::select(
-                &active.device,
-                active.monitor.as_ref(),
-                &direct.config.outputs,
-            )?;
-            let same = active.monitor.as_ref().map(|m| &m.target) == target.as_ref();
-            (
-                target,
-                same,
-                active.scanout.is_some(),
-                active.monitor.is_some(),
-            )
-        };
-        if same && has_scanout {
-            return Ok(());
-        }
-        if has_monitor || target.is_some() {
-            self.direct().reset()?;
-        }
-        if !same {
-            if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
-                self.cancel_absolute_input();
-                self.remove_output(&monitor.output);
-                self.display_handle
-                    .disable_global::<Self>(monitor.global.clone());
-                self.direct().events.insert_source(
-                    Timer::from_duration(Duration::from_secs(5)),
-                    move |_, _, state| {
-                        state
-                            .display_handle
-                            .remove_global::<Self>(monitor.global.clone());
-                        TimeoutAction::Drop
-                    },
-                )?;
-            }
-            if let Some(target) = target {
-                let monitor = Monitor::new(target, self);
-                self.direct()
-                    .active
-                    .as_mut()
-                    .expect("active DRM session")
-                    .monitor = Some(monitor);
-            }
-            self.sync_pointer_output();
-        }
         let direct = self.direct();
-        let Some(active) = direct.active.as_mut() else {
+        let Some(active) = direct.active.as_ref() else {
             return Ok(());
         };
-        let Some(monitor) = &active.monitor else {
+        let mut candidates = monitor::candidates(
+            &active.device,
+            active.monitor.as_ref(),
+            &direct.config.outputs,
+        )?
+        .peekable();
+        let current = active.monitor.as_ref().map(|m| &m.target);
+        if candidates.peek() == current && (current.is_none() || active.scanout.is_some()) {
             return Ok(());
-        };
-        active.scanout = Some(Scanout::new(
-            monitor,
-            &mut active.device,
-            active.gbm.clone(),
-            &active.renderer,
-            direct.config.drm.cursor,
-        )?);
+        }
+        direct.reset()?;
+        let active = direct.active.as_mut().expect("active DRM session");
+        let mut replacement = None;
+        for target in candidates {
+            let existing = active.monitor.as_ref().filter(|m| m.target == target);
+            let output = existing.map_or_else(|| target.output(), |m| m.output.clone());
+            match Scanout::new(
+                &target,
+                &output,
+                &mut active.device,
+                active.gbm.clone(),
+                &active.renderer,
+                direct.config.drm.cursor,
+            ) {
+                Ok(scanout) => {
+                    active.scanout = Some(scanout);
+                    if existing.is_some() {
+                        return Ok(());
+                    }
+                    replacement = Some((target, output));
+                    break;
+                }
+                Err(err) if output::incompatible(err.as_ref()) => {
+                    eprintln!("nagi: skipping {}: {err}", target.name);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
+            self.cancel_absolute_input();
+            self.remove_output(&monitor.output);
+            self.display_handle
+                .disable_global::<Self>(monitor.global.clone());
+            self.direct().events.insert_source(
+                Timer::from_duration(Duration::from_secs(5)),
+                move |_, _, state| {
+                    state
+                        .display_handle
+                        .remove_global::<Self>(monitor.global.clone());
+                    TimeoutAction::Drop
+                },
+            )?;
+        }
+        if let Some((target, output)) = replacement {
+            let monitor = Monitor::publish(target, output, self);
+            self.direct()
+                .active
+                .as_mut()
+                .expect("active DRM session")
+                .monitor = Some(monitor);
+        }
+        self.sync_pointer_output();
         Ok(())
     }
 

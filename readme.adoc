@@ -104,7 +104,9 @@ warning without preventing other devices from working.
 === Outputs
 
 Nagi drives *one output at a time* on the primary GPU. In the example, DP-1
-wins when connected; unplugging it switches to eDP-1 if available. Unlisted
+is tried first. If its mode, plane or buffer format is incompatible during
+scanout setup, Nagi tries eDP-1. Device errors, ambiguous KMS test failures
+and failures after setup do not trigger connector fallback. Unlisted
 outputs are eligible after listed ones. Use `output HDMI-A-1 { off; }` to
 exclude a connector. `off` must stand alone. Startup needs one usable output.
 
