@@ -1,0 +1,87 @@
+name: Build Linux
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-x86_64-v3:
+    name: Build x86-64-v3 (Arch Linux)
+    runs-on: ubuntu-24.04
+    container: archlinux:base
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/target
+      RUSTFLAGS: -C target-cpu=x86-64-v3
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            rustup make gcc pkgconf git \
+            libdrm mesa libinput seatd systemd-libs libxkbcommon wayland
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up native Rust toolchain
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup toolchain install --no-self-update
+      - name: Lint
+        run: make lint
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        run: make release
+
+  build-aarch64:
+    name: Build aarch64 (Fedora)
+    runs-on: ubuntu-24.04-arm
+    container: fedora:45
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/target
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf -y install \
+            rustup make gcc pkgconf-pkg-config git \
+            libdrm-devel mesa-libgbm-devel libinput-devel libseat-devel \
+            systemd-devel libxkbcommon-devel wayland-devel
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up native Rust toolchain
+        run: |
+          test "$(uname -m)" = aarch64
+          rustup-init -y --no-modify-path --default-toolchain none
+          "$CARGO_HOME/bin/rustup" toolchain install --no-self-update
+          printf '%s/bin\n' "$CARGO_HOME" >> "$GITHUB_PATH"
+      - name: Lint
+        run: make lint
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        run: make release
