@@ -33,7 +33,7 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            rustup make gcc pkgconf git \
+            rustup make gcc pkgconf git tar zstd \
             libdrm mesa libinput seatd systemd-libs libxkbcommon wayland
       - name: Check out source
         uses: actions/checkout@v7
@@ -47,8 +47,20 @@ jobs:
         run: make lint
       - name: Test
         run: cargo test --locked
-      - name: Build release
-        run: make release
+      - name: Build release archive
+        run: PACKAGE_ARCH=x86_64-v3 make package
+      - name: Smoke test archive
+        run: |
+          mkdir -p .cache/smoke
+          tar -C .cache/smoke --zstd -xf .cache/dist/nagi-linux-x86_64-v3.tar.zst
+          .cache/smoke/nagi-linux-x86_64-v3/bin/nagi --version
+          .cache/smoke/nagi-linux-x86_64-v3/bin/nagi --help
+      - name: Upload x86_64-v3 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nagi-linux-x86_64-v3
+          path: .cache/dist/nagi-linux-x86_64-v3.tar.zst
+          if-no-files-found: error
 
   build-aarch64:
     name: Build aarch64 (Fedora)
@@ -66,7 +78,7 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf -y install \
-            rustup make gcc pkgconf-pkg-config git \
+            rustup make gcc pkgconf-pkg-config git tar zstd \
             libdrm-devel mesa-libgbm-devel libinput-devel libseat-devel \
             systemd-devel libxkbcommon-devel wayland-devel
       - name: Check out source
@@ -83,5 +95,47 @@ jobs:
         run: make lint
       - name: Test
         run: cargo test --locked
-      - name: Build release
-        run: make release
+      - name: Build release archive
+        run: make package
+      - name: Smoke test archive
+        run: |
+          mkdir -p .cache/smoke
+          tar -C .cache/smoke --zstd -xf .cache/dist/nagi-linux-aarch64.tar.zst
+          .cache/smoke/nagi-linux-aarch64/bin/nagi --version
+          .cache/smoke/nagi-linux-aarch64/bin/nagi --help
+      - name: Upload aarch64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nagi-linux-aarch64
+          path: .cache/dist/nagi-linux-aarch64.tar.zst
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build-x86_64-v3, build-aarch64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download x86_64-v3 archive
+        uses: actions/download-artifact@v8
+        with:
+          name: nagi-linux-x86_64-v3
+          path: .cache/dist
+      - name: Download aarch64 archive
+        uses: actions/download-artifact@v8
+        with:
+          name: nagi-linux-aarch64
+          path: .cache/dist
+      - name: Generate BLAKE2SUMS
+        working-directory: .cache/dist
+        run: b2sum nagi-linux-x86_64-v3.tar.zst nagi-linux-aarch64.tar.zst > BLAKE2SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            .cache/dist/nagi-linux-x86_64-v3.tar.zst \
+            .cache/dist/nagi-linux-aarch64.tar.zst \
+            .cache/dist/BLAKE2SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

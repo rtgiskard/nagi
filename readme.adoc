@@ -139,6 +139,12 @@ be nonempty and have no leading or trailing whitespace.
   cannot use it, Nagi exits with an error. A client can trigger this by
   supplying an oversized cursor. Use `auto` for normal operation.
 
+== Release archives
+
+Choose `nagi-linux-x86_64-v3.tar.zst` for CPUs supporting x86-64-v3 or
+`nagi-linux-aarch64.tar.zst` for 64-bit ARM. Each archive contains `bin/nagi`
+and `build-info.txt`. Verify the download against the release's `BLAKE2SUMS`.
+
 == Contributing
 
 You're welcome to use Nagi, report bugs and share ideas on

@@ -15,6 +15,7 @@ rustfmt and Clippy from link:../rust-toolchain.toml[rust-toolchain.toml].
 |`cargo test --locked` |Run the tests without a desktop session
 |`make lint` |Check formatting and run Clippy with warnings denied
 |`make release` |Build `.cache/target/release/nagi` for benchmarks
+|`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
 |===
 
 [[direct-session]]
