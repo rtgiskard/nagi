@@ -139,6 +139,15 @@ nested backend, `presented` is emitted after a successful Winit submit and is
 therefore a submit-based compositor feedback point. It is not evidence of a
 DRM page flip, hardware VBlank, or final host-compositor scanout.
 
+To isolate frame pacing, run `.cache/target/release/nagi benchmark callbacks`.
+After its first buffer is presented, the client requests 24 frame callbacks,
+waiting for each before committing the next without attaching a buffer or
+adding damage. As with `resize`, `--duration` is a timeout. Compare the client
+count and elapsed time with `redraw_events` and `submit_success` over repeated
+runs on the same host. The server counts startup and teardown too. Callback
+commits do not require presentation; they can remain pending or be counted as
+dropped latency samples when the window closes.
+
 The report uses microseconds for latency values:
 
 [cols="1,3",options="header"]

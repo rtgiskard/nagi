@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             run(Some(command), None)
         }
         Some("benchmark") => match benchmark::parse(args) {
-            Ok(benchmark::Mode::Client) => benchmark::client::run(),
+            Ok(benchmark::Mode::Client(workload)) => benchmark::client::run(workload),
             Ok(benchmark::Mode::Help) => {
                 println!("{}", benchmark::HELP);
                 return ExitCode::SUCCESS;

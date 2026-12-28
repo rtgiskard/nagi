@@ -7,7 +7,9 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    },
 };
 use wayland_protocols::{
     wp::presentation_time::client::{wp_presentation, wp_presentation_feedback},
@@ -26,7 +28,7 @@ const RESIZES: [(i32, i32); 8] = [
     INITIAL_SIZE,
 ];
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(workload: super::Builtin) -> crate::Result<()> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<ClientState>(&connection)?;
     let qh = queue.handle();
@@ -37,7 +39,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let surface = compositor.create_surface(&qh, ());
     let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
-    toplevel.set_title("Nagi client resize benchmark".into());
+    toplevel.set_title(format!("Nagi {} benchmark", workload.name()));
     surface.commit();
 
     let mut state = ClientState::default();
@@ -49,7 +51,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // All frames read the same zero-filled pixels; the client never writes to the pool.
-    let sizes = std::iter::once(INITIAL_SIZE).chain(RESIZES);
+    let resizes = match workload {
+        super::Builtin::Resize => RESIZES.as_slice(),
+        super::Builtin::Callbacks => &[],
+    };
+    let sizes = std::iter::once(INITIAL_SIZE).chain(resizes.iter().copied());
     let length = sizes.clone().map(|(w, h)| w * h * 4).max().unwrap();
     let file = create_shm_file(length as u64)?;
     let pool = shm.create_pool(file.as_fd(), length, &qh, ());
@@ -87,6 +93,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     pool.destroy();
+    if matches!(workload, super::Builtin::Callbacks) {
+        // Start after presentation so the initial buffer cannot satisfy a sample.
+        const COUNT: usize = 24;
+        let start = Instant::now();
+        for _ in 0..COUNT {
+            surface.frame(&qh, ());
+            surface.commit();
+            while !std::mem::take(&mut state.frame_done) {
+                queue.blocking_dispatch(&mut state)?;
+                if let Some(error) = state.error {
+                    return Err(error.into());
+                }
+            }
+        }
+        println!(
+            "NAGI_CLIENT_BENCHMARK callbacks count={COUNT} elapsed_us={}",
+            start.elapsed().as_micros()
+        );
+        return Ok(());
+    }
     latencies.sort_unstable();
     let count = latencies.len();
     println!(
@@ -107,6 +133,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[derive(Default)]
 struct ClientState {
     configured: bool,
+    frame_done: bool,
     presented: Option<(u128, u128)>,
     error: Option<&'static str>,
 }
@@ -129,6 +156,19 @@ delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 delegate_noop!(ClientState: ignore wp_presentation::WpPresentation);
+
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.frame_done = true;
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ClientState {
     fn event(
@@ -183,7 +223,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_toplevel::Event::Close = event {
-            state.error = Some("incomplete resize benchmark");
+            state.error = Some("benchmark window closed before completion");
         }
     }
 }

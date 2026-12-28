@@ -19,16 +19,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const HELP: &str = "Usage: nagi benchmark resize [--warmup TIME] [--duration TIME]
+pub const HELP: &str = "Usage: nagi benchmark {resize|callbacks} [--warmup TIME] [--duration TIME]
        nagi benchmark [--warmup TIME] [--duration TIME] [-- COMMAND ...]
-       nagi benchmark client
+       nagi benchmark client [resize|callbacks]
 
 TIME is an integer with ms or s suffix. Default: 0s warmup, 5s measurement.
-For resize, duration is a timeout. Client connects to the current Wayland display.";
+For resize and callbacks, duration is a timeout. Client connects to the current Wayland display.";
 
 pub enum Mode {
     Help,
-    Client,
+    Client(Builtin),
     Measure(Settings),
 }
 pub struct Settings {
@@ -37,9 +37,30 @@ pub struct Settings {
     workload: Workload,
 }
 
+#[derive(Clone, Copy)]
+pub enum Builtin {
+    Resize,
+    Callbacks,
+}
+
+impl Builtin {
+    fn parse(name: &std::ffi::OsStr) -> Option<Self> {
+        [Self::Resize, Self::Callbacks]
+            .into_iter()
+            .find(|kind| name == kind.name())
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Resize => "resize",
+            Self::Callbacks => "callbacks",
+        }
+    }
+}
+
 enum Workload {
     Idle,
-    Resize,
+    Builtin(Builtin),
     External(OsString, env::ArgsOs),
 }
 fn time(value: Option<OsString>) -> Option<Duration> {
@@ -63,8 +84,18 @@ pub fn parse(mut args: env::ArgsOs) -> Result<Mode, &'static str> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(Mode::Help),
-            Some("client") if first && args.next().is_none() => return Ok(Mode::Client),
-            Some("resize") if first => settings.workload = Workload::Resize,
+            Some("client") if first => {
+                let client = match args.next() {
+                    None => Builtin::Resize,
+                    Some(name) => {
+                        Builtin::parse(&name).ok_or("unknown benchmark client workload")?
+                    }
+                };
+                if args.next().is_some() {
+                    return Err("unexpected benchmark client arguments");
+                }
+                return Ok(Mode::Client(client));
+            }
             Some("--warmup") => {
                 settings.warmup = time(args.next()).ok_or("invalid warmup; use e.g. 100ms")?
             }
@@ -77,6 +108,10 @@ pub fn parse(mut args: env::ArgsOs) -> Result<Mode, &'static str> {
                 settings.workload =
                     Workload::External(args.next().ok_or("missing benchmark command")?, args);
                 break;
+            }
+            _ if first => {
+                settings.workload =
+                    Workload::Builtin(Builtin::parse(&arg).ok_or("unknown benchmark workload")?)
             }
             _ => return Err("invalid benchmark arguments; try 'nagi benchmark --help'"),
         }
@@ -130,12 +165,13 @@ fn timed_run(
 }
 
 pub fn measure(events: &mut EventLoop<Nagi>, state: &mut Nagi, settings: Settings) -> Result<()> {
-    let resize = matches!(settings.workload, Workload::Resize);
-    let mut child = match settings.workload {
-        Workload::External(program, args) => {
-            Some(crate::spawn(Command::new(program).args(args), state)?)
-        }
-        _ => None,
+    let (mut child, builtin) = match settings.workload {
+        Workload::External(program, args) => (
+            Some(crate::spawn(Command::new(program).args(args), state)?),
+            None,
+        ),
+        Workload::Builtin(workload) => (None, Some(workload)),
+        Workload::Idle => (None, None),
     };
     let result = run_workload(
         events,
@@ -143,7 +179,7 @@ pub fn measure(events: &mut EventLoop<Nagi>, state: &mut Nagi, settings: Setting
         &mut child,
         settings.warmup,
         settings.duration,
-        resize,
+        builtin,
     );
     if let Some(child) = child.as_mut() {
         crate::stop(child)?;
@@ -157,17 +193,17 @@ fn run_workload(
     child: &mut Option<std::process::Child>,
     warmup: Duration,
     duration: Duration,
-    resize: bool,
+    builtin: Option<Builtin>,
 ) -> Result<()> {
     if !warmup.is_zero() && !matches!(timed_run(events, state, warmup, None)?, End::Timeout) {
         return Err("benchmark interrupted during warmup".into());
     }
     state.scene.windows.begin_measurement();
     state.benchmark = Some(metrics::BenchmarkMetrics::new(Instant::now()));
-    let output = if resize {
+    let output = if let Some(workload) = builtin {
         let process = crate::spawn(
             Command::new(env::current_exe()?)
-                .args(["benchmark", "client"])
+                .args(["benchmark", "client", workload.name()])
                 .stdout(Stdio::piped()),
             state,
         )?;
@@ -186,12 +222,15 @@ fn run_workload(
     }
     match end {
         End::Interrupted => return Err("benchmark interrupted".into()),
-        End::Timeout if resize => return Err("resize benchmark timed out".into()),
-        End::Timeout => {}
+        End::Timeout => {
+            if let Some(workload) = builtin {
+                return Err(format!("{} benchmark timed out", workload.name()).into());
+            }
+        }
         End::ClientExited => {
-            let status = child.as_mut().expect("resize client").wait()?;
+            let status = child.as_mut().expect("built-in client").wait()?;
             if !status.success() {
-                return Err(format!("resize client exited with {status}").into());
+                return Err(format!("benchmark client exited with {status}").into());
             }
         }
     }
