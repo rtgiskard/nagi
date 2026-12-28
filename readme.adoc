@@ -74,6 +74,7 @@ outputs {
     output DP-1 {
         mode "2560x1440@144"
         scale 1.25
+        variable-refresh-rate
     }
     output eDP-1 { scale 2; }
 }
@@ -131,6 +132,8 @@ be nonempty and have no leading or trailing whitespace.
 * `position x=0 y=0` sets the logical origin advertised to clients. Specify `x`
   and `y` exactly once each, in either order. This does not enable an extended
   desktop or move windows within the output.
+* `variable-refresh-rate` requests adaptive sync. If unsupported, Nagi warns
+  and continues at fixed refresh.
 
 === DRM cursor
 

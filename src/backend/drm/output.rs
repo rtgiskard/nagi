@@ -8,7 +8,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime, VrrSupport,
             compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
         },
@@ -52,22 +52,29 @@ pub(super) struct Scanout {
 enum Submission {
     Frame(RenderElementStates, bool),
     RetrySoftwareCursor(DrmError),
+    RetryFixedRefresh(DrmError),
 }
 
-fn configuration_rejected(error: &std::io::Error) -> bool {
+fn configuration_rejected(error: &DrmError) -> bool {
+    matches!(error, DrmError::Access(error) if configuration_errno(&error.source))
+}
+
+fn configuration_errno(error: &std::io::Error) -> bool {
     matches!(
         Errno::from_io_error(error),
         Some(Errno::INVAL | Errno::RANGE | Errno::NOSPC | Errno::NOTSUP)
     )
 }
 
+// Smithay discards the ioctl errno in TestFailed. Only probe a fixed-rate
+// alternative during initial VRR setup, never downgrade a running cursor.
+fn vrr_rejected(error: &DrmError) -> bool {
+    matches!(error, DrmError::TestFailed(_)) || configuration_rejected(error)
+}
+
 fn rejected_submission(error: DrmError, auto_cursor: bool) -> Result<Submission> {
-    // Smithay discards the ioctl errno in TestFailed, including ENODEV.
-    let rejected = match &error {
-        DrmError::UnsupportedPlaneConfiguration(_) => true,
-        DrmError::Access(error) => configuration_rejected(&error.source),
-        _ => false,
-    };
+    let rejected = matches!(error, DrmError::UnsupportedPlaneConfiguration(_))
+        || configuration_rejected(&error);
     if rejected && auto_cursor {
         Ok(Submission::RetrySoftwareCursor(error))
     } else {
@@ -104,7 +111,7 @@ impl Scanout {
         );
         let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
             .ok_or("GLES cannot render to dma-buf")?;
-        let compositor = match DrmCompositor::new(
+        let mut compositor = match DrmCompositor::new(
             &monitor.output,
             surface,
             None,
@@ -141,13 +148,38 @@ impl Scanout {
                 retry(Fourcc::Argb8888).or_else(|_| retry(Fourcc::Abgr8888))?
             }
         };
+        // Direct::reset disables the CRTC. Stage VRR in the initial modeset
+        // so even connectors requiring a modeset need no separate update.
+        if target.variable_refresh_rate {
+            let name = &target.name;
+            match compositor.vrr_supported(target.connector) {
+                Ok(VrrSupport::NotSupported) => {
+                    eprintln!("nagi: {name}: variable refresh rate is not supported");
+                }
+                Err(err) => {
+                    eprintln!("nagi: {name}: cannot query variable refresh rate: {err}");
+                }
+                Ok(_) => match compositor.use_vrr(true) {
+                    Ok(()) => {}
+                    Err(FrameError::DrmError(err)) if vrr_rejected(&err) => {
+                        eprintln!("nagi: {name}: variable refresh rate rejected: {err}");
+                    }
+                    Err(err) => return Err(err.into()),
+                },
+            }
+        }
         // Smithay tests cursor planes without ALLOW_MODESET. Only a new
         // scanout can need a modeset; try the cursor after its first flip.
         let defer_cursor =
             cursor_mode != CursorMode::Software && compositor.surface().commit_pending();
         let rate = Mode::from(target.mode).refresh;
         let refresh = if rate > 0 {
-            Refresh::fixed(Duration::from_secs_f64(1000.0 / rate as f64))
+            let interval = Duration::from_secs_f64(1000.0 / rate as f64);
+            if compositor.vrr_enabled() {
+                Refresh::variable(interval)
+            } else {
+                Refresh::fixed(interval)
+            }
         } else {
             Refresh::Unknown
         };
@@ -170,6 +202,33 @@ impl Scanout {
     }
 
     fn submit(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[render::FrameElement],
+        cursor_count: usize,
+    ) -> Result<(RenderElementStates, bool)> {
+        loop {
+            match self.try_submit(renderer, elements, cursor_count)? {
+                Submission::Frame(states, submitted) => return Ok((states, submitted)),
+                Submission::RetryFixedRefresh(err) => {
+                    eprintln!("nagi: VRR modeset failed: {err}; retrying at fixed refresh");
+                    self.compositor.use_vrr(false)?;
+                    if let Refresh::Variable(interval) = self.refresh {
+                        self.refresh = Refresh::fixed(interval);
+                    }
+                }
+                Submission::RetrySoftwareCursor(err) => {
+                    eprintln!(
+                        "nagi: hardware cursor submission failed: {err}; retrying with software cursor"
+                    );
+                    self.cursor_mode = CursorMode::Software;
+                }
+            }
+            self.compositor.reset_buffer_ages();
+        }
+    }
+
+    fn try_submit(
         &mut self,
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
@@ -208,6 +267,14 @@ impl Scanout {
         }
         match self.compositor.queue_frame(()) {
             Ok(()) => Ok(Submission::Frame(frame.states, true)),
+            // use_vrr tested a temporary buffer, not our GBM framebuffer.
+            Err(FrameError::DrmError(error))
+                if self.compositor.surface().commit_pending()
+                    && self.compositor.vrr_enabled()
+                    && vrr_rejected(&error) =>
+            {
+                Ok(Submission::RetryFixedRefresh(error))
+            }
             Err(FrameError::DrmError(error)) => rejected_submission(
                 error,
                 self.cursor_mode == CursorMode::Auto && frame.cursor_element.is_some(),
@@ -256,18 +323,8 @@ impl Active {
         }
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
-        let (states, submitted) = loop {
-            match scanout.submit(&mut self.renderer, &self.elements, cursor_count)? {
-                Submission::Frame(states, submitted) => break (states, submitted),
-                Submission::RetrySoftwareCursor(err) => {
-                    eprintln!(
-                        "nagi: hardware cursor submission failed: {err}; retrying with software cursor"
-                    );
-                    scanout.cursor_mode = CursorMode::Software;
-                    scanout.compositor.reset_buffer_ages();
-                }
-            }
-        };
+        let (states, submitted) =
+            scanout.submit(&mut self.renderer, &self.elements, cursor_count)?;
         self.elements.clear();
         scanout.defer_cursor = false;
         scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
@@ -309,12 +366,22 @@ mod tests {
     }
 
     #[test]
-    fn only_configuration_errors_allow_software_cursor_fallback() {
+    fn initial_vrr_rejection_is_distinct_from_a_plane_or_device_failure() {
+        let handle = std::num::NonZeroU32::MIN;
+        assert!(vrr_rejected(&DrmError::TestFailed(handle.into())));
+        assert!(!vrr_rejected(&DrmError::UnsupportedPlaneConfiguration(
+            handle.into()
+        )));
+        assert!(!vrr_rejected(&DrmError::DeviceInactive));
+    }
+
+    #[test]
+    fn only_configuration_errors_allow_fixed_refresh_fallback() {
         for errno in [Errno::NODEV, Errno::ACCESS, Errno::BUSY, Errno::IO] {
-            assert!(!configuration_rejected(&errno.into()));
+            assert!(!configuration_errno(&errno.into()));
         }
         for errno in [Errno::INVAL, Errno::RANGE, Errno::NOSPC, Errno::NOTSUP] {
-            assert!(configuration_rejected(&errno.into()));
+            assert!(configuration_errno(&errno.into()));
         }
     }
 }

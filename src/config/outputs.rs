@@ -65,6 +65,7 @@ pub(crate) struct Rule {
     scale: Option<f64>,
     pub transform: OutputTransform,
     pub position: Position,
+    pub variable_refresh_rate: bool,
 }
 
 impl Rule {
@@ -88,6 +89,7 @@ impl Rule {
                     rule.transform = OutputTransform(setting.choice(OutputTransform::VALUES)?)
                 }
                 "position" => rule.position = Position::decode(setting)?,
+                "variable-refresh-rate" => rule.variable_refresh_rate = setting.flag()?,
                 _ => return Err(setting.unknown()),
             }
             other.get_or_insert(setting.span());
@@ -218,6 +220,7 @@ mod tests {
                     scale 1.333
                     transform "flipped-90"
                     position x=-1200 y=400
+                    variable-refresh-rate
                 }
                 output "DP-2" { mode "1920x1080"; scale 2; }
                 output "eDP-1" { off; }
@@ -233,6 +236,7 @@ mod tests {
         assert_eq!(first.scale(), 160.0 / 120.0);
         assert_eq!(first.transform.0, Transform::Flipped90);
         assert_eq!(first.position, Position { x: -1200, y: 400 });
+        assert!(first.variable_refresh_rate);
         assert_eq!(rules[1].mode.unwrap().refresh_mhz, None);
         assert_eq!(rules[1].scale(), 2.0);
         assert!(rules[2].off);
@@ -279,6 +283,7 @@ mod tests {
             "output DP-1 { scale 1 { ignored; } }",
             "output DP-1 { scale #nan; }",
             "output DP-1 { off #false; }",
+            "output DP-1 { variable-refresh-rate #true; }",
             "output DP-1 unexpected=1",
             "output DP-1 DP-2",
             "output DP-1 { unknown; }",

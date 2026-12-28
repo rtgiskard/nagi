@@ -433,7 +433,7 @@ Use niri's device capabilities as the reference, not its file syntax. `input`
 owns seat-wide keyboard and XKB settings, device-class settings and absolute
 input mappings. Unspecified hardware settings retain libinput defaults.
 `outputs` selects displays by connector or monitor identity and owns mode,
-scale, transform and position. In a single-output session,
+scale, transform, position and adaptive sync. In a single-output session,
 rule order also establishes display preference. Each connector uses the first
 matching rule, not a merge of connector and monitor settings. The advertised
 position is external to the output-local scene and its input coordinates.
@@ -517,7 +517,7 @@ automatically become separate CLI subcommand trees.
 Status: deferred.
 
 Overview, tabs, scratchpads, multiple layout families, complex visual plug-ins,
-HDR, VRR, tearing, virtual outputs, full screen sharing, and broad desktop
+HDR, tearing, virtual outputs, full screen sharing, and broad desktop
 ecosystem integration are not part of the initial contract.
 
 Nagi is intended to work with Noctalia as its desktop shell. The protocols and
