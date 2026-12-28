@@ -68,15 +68,33 @@ fn invalid(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
+fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?)?;
     backend::init(&mut event_loop, &mut state, settings.is_some())?;
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);
     }
-    let mut child = command.map(|mut cmd| spawn(&mut cmd, &state)).transpose()?;
-    let result = event_loop.run(None, &mut state, finish_dispatch);
+    // libseat may activate asynchronously. Only launch after successful
+    // initialization and the initial DRM draw, never again on VT resume.
+    let mut child = None;
+    let mut launch = |state: &Nagi| -> std::io::Result<()> {
+        if let Some(cmd) = &mut command
+            && state.failure.is_none()
+            && !matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
+        {
+            child = Some(spawn(cmd, state)?);
+            command = None;
+        }
+        Ok(())
+    };
+    launch(&state)?;
+    let result = event_loop.run(None, &mut state, |state| {
+        finish_dispatch(state);
+        if let Err(error) = launch(state) {
+            state.fail(error.into());
+        }
+    });
     if let Some(child) = child.as_mut() {
         stop(child)?;
     }

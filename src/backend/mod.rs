@@ -28,10 +28,10 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
+    pub(crate) fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         match self {
-            Self::Winit(backend) => backend.renderer(),
-            Self::Drm(backend) => &mut backend.renderer,
+            Self::Winit(backend) => Some(backend.renderer()),
+            Self::Drm(backend) => backend.active_renderer(),
         }
     }
 }

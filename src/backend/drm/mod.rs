@@ -33,11 +33,25 @@ use crate::{Result, state::Nagi};
 use cursor::Cursor;
 use output::{Monitor, Scanout};
 
-// The original descriptor identifies the libseat lease. KMS and GBM share
-// a duplicate so the lease outlives all scanout resources, including on errors.
+// The original descriptor identifies the libseat lease. Keep the shared
+// master alive through session.close(), even if GBM initialization fails.
 struct Card {
     session: LibSeatSession,
     fd: Option<std::os::fd::OwnedFd>,
+    master: Option<DrmDeviceFd>,
+}
+
+impl Card {
+    fn open(&mut self, path: &std::path::Path) -> Result<DrmDeviceFd> {
+        let fd = self.session.open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        )?;
+        let fd = &*self.fd.insert(fd);
+        fcntl_setfl(fd, fcntl_getfl(fd)? | OFlags::NONBLOCK)?;
+        let master = DrmDeviceFd::new(DeviceFd::from(fd.try_clone()?));
+        Ok(self.master.insert(master).clone())
+    }
 }
 
 impl Drop for Card {
@@ -50,90 +64,99 @@ impl Drop for Card {
     }
 }
 
-pub struct Direct {
+struct Active {
     input: Libinput,
-    buttons: Vec<u32>,
-    events: LoopHandle<'static, Nagi>,
+    input_source: RegistrationToken,
+    udev_source: RegistrationToken,
     drm_source: RegistrationToken,
     monitor: Option<Monitor>,
     scanout: Option<Scanout>,
-    cursor: Cursor,
-    pub(super) renderer: GlesRenderer,
-    // Drop order: restore KMS, return the lease to libseat, then release
-    // GBM's last DrmDeviceFd. Otherwise Smithay drops master before seatd.
+    renderer: GlesRenderer,
     device: DrmDevice,
-    card: Card,
     gbm: GbmDevice<DrmDeviceFd>,
+}
+
+pub struct Direct {
+    buttons: Vec<u32>,
+    events: LoopHandle<'static, Nagi>,
+    cursor: Cursor,
+    // Drop scanout and restore KMS before returning the lease to libseat.
+    active: Option<Active>,
+    card: Card,
 }
 
 impl Drop for Direct {
     fn drop(&mut self) {
-        // Release the notifier's device reference before libseat closes the seat.
-        self.events.remove(self.drm_source);
-        self.input.suspend();
+        if let Some(active) = self.active.as_mut() {
+            self.events.remove(active.input_source);
+            self.events.remove(active.udev_source);
+            self.events.remove(active.drm_source);
+            active.input.suspend();
+        }
     }
 }
 
 pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> Result<()> {
-    let (mut session, notifier) = LibSeatSession::new()?;
+    let (session, notifier) = LibSeatSession::new()?;
     let handle = events.handle();
     handle.insert_source(notifier, |event, _, state| {
-        if state.backend.is_none() {
+        if state.backend.is_none() || state.failure.is_some() {
             return;
         }
         match event {
             Event::PauseSession => {
                 state.cancel_frame_timer();
                 let direct = state.direct();
-                direct.input.suspend();
-                direct.device.pause();
-                direct.scanout = None;
+                if let Some(active) = direct.active.as_mut() {
+                    active.input.suspend();
+                    active.device.pause();
+                    active.scanout = None;
+                }
                 let buttons = std::mem::take(&mut direct.buttons);
                 state.suspend_input(&buttons);
             }
             Event::ActivateSession => {
-                if let Err(error) = state.resume() {
+                if let Err(error) = state.activate_direct() {
                     state.fail(error);
                 }
             }
         }
     })?;
-    // seatd can deliver the initial enable asynchronously.
-    if !session.is_active() {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !session.is_active() {
-            let timeout = deadline
-                .checked_duration_since(std::time::Instant::now())
-                .ok_or("timed out waiting for an active seat")?;
-            events.dispatch(Some(timeout), state)?;
-        }
-    }
-    let seat = session.seat();
-    let udev = UdevBackend::new(&seat)?;
-    let path = primary_gpu(&seat)?.ok_or("no DRM card on this seat")?;
-    let fd = session.open(
-        &path,
-        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-    )?;
     let card = Card {
         session,
-        fd: Some(fd),
+        fd: None,
+        master: None,
     };
-    // libseat chooses its own open flags. Draining old flips must never block.
-    let fd = card.fd.as_ref().expect("open card").try_clone()?;
-    fcntl_setfl(&fd, fcntl_getfl(&fd)? | OFlags::NONBLOCK)?;
-    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-    let gbm = GbmDevice::new(fd.clone())?;
-    // GBM owns the native display and the context is used only on this event loop.
+    state.backend = Some(Backend::Drm(Box::new(Direct {
+        buttons: Vec::new(),
+        events: handle,
+        cursor: Cursor::new(),
+        active: None,
+        card,
+    })));
+    initialize_direct(state)
+}
+
+fn initialize_direct(state: &mut Nagi) -> Result<()> {
+    let direct = state.direct();
+    if !direct.card.session.is_active() {
+        return Ok(());
+    }
+    let seat = direct.card.session.seat();
+    let path = primary_gpu(&seat)?.ok_or("no DRM card on this seat")?;
+    let drm_fd = direct.card.open(&path)?;
+    let session = direct.card.session.clone();
+    let handle = direct.events.clone();
+    let gbm = GbmDevice::new(drm_fd.clone())?;
     let display = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&display)?;
     let mut renderer = unsafe { GlesRenderer::new(context)? };
     super::init_renderer(state, &mut renderer);
-    let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(card.session.clone()));
+    let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session));
     input
         .udev_assign_seat(&seat)
         .map_err(|()| "libinput could not assign seat")?;
-    handle.insert_source(
+    let input_source = handle.insert_source(
         LibinputInputBackend::new(input.clone()),
         |event, _, state| {
             if state.direct().accept_input(&event) {
@@ -141,25 +164,37 @@ pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> R
             }
         },
     )?;
-    let (device, source) = DrmDevice::new(fd, false)?;
+    let (device, drm_notifier) = DrmDevice::new(drm_fd, false)?;
     let id = device.device_id();
-    handle.insert_source(udev, move |event, _, state| match event {
-        UdevEvent::Changed { device_id }
-            if device_id == id && state.direct().device.is_active() =>
-        {
-            if let Err(error) = state.update_monitor() {
-                state.fail(error);
-            }
-        }
-        UdevEvent::Removed { device_id } if device_id == id => {
-            state.direct().device.pause();
-            state.fail("DRM card removed".into());
-        }
-        _ => {}
-    })?;
-    let drm_source = handle.insert_source(source, |event, metadata, state| match event {
+    let udev_source =
+        handle.insert_source(
+            UdevBackend::new(&seat)?,
+            move |event, _, state| match event {
+                UdevEvent::Changed { device_id }
+                    if device_id == id
+                        && state
+                            .direct()
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| a.device.is_active()) =>
+                {
+                    if let Err(error) = state.update_monitor() {
+                        state.fail(error);
+                    }
+                }
+                UdevEvent::Removed { device_id } if device_id == id => {
+                    if let Some(active) = state.direct().active.as_mut() {
+                        active.device.pause();
+                    }
+                    state.fail("DRM card removed".into());
+                }
+                _ => {}
+            },
+        )?;
+    let drm_source = handle.insert_source(drm_notifier, |event, metadata, state| match event {
         DrmEvent::VBlank(crtc) => {
-            if let Some(scanout) = &mut state.direct().scanout
+            if let Some(active) = state.direct().active.as_mut()
+                && let Some(scanout) = &mut active.scanout
                 && scanout.crtc() == crtc
                 && let Err(error) = scanout.complete(*metadata)
             {
@@ -170,27 +205,34 @@ pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> R
             if err.source.kind() == io::ErrorKind::WouldBlock => {}
         DrmEvent::Error(err) => state.fail(err.into()),
     })?;
-    state.backend = Some(Backend::Drm(Box::new(Direct {
-        card,
+    state.direct().active = Some(Active {
         input,
-        buttons: Vec::new(),
-        events: handle,
+        input_source,
+        udev_source,
         drm_source,
         monitor: None,
         scanout: None,
-        cursor: Cursor::new(),
         renderer,
-        gbm,
         device,
-    })));
+        gbm,
+    });
     state.update_monitor()?;
-    if state.direct().monitor.is_none() {
+    if state
+        .direct()
+        .active
+        .as_ref()
+        .is_some_and(|a| a.monitor.is_none())
+    {
         return Err("no connected output on the primary DRM card".into());
     }
     state.draw_direct()
 }
 
 impl Direct {
+    pub(crate) fn has_scanout(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.scanout.is_some())
+    }
+
     fn accept_input(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
         if !self.card.session.is_active() {
             return false;
@@ -208,7 +250,7 @@ impl Direct {
                 }
                 let button = event.button_code();
                 if pressed {
-                    if self.monitor.is_none() {
+                    if self.active.as_ref().is_none_or(|a| a.monitor.is_none()) {
                         return false;
                     }
                     self.buttons.push(button);
@@ -231,8 +273,14 @@ impl Direct {
         }
     }
 
+    pub(crate) fn active_renderer(&mut self) -> Option<&mut GlesRenderer> {
+        self.active.as_mut().map(|active| &mut active.renderer)
+    }
+
     pub(super) fn request_redraw(&mut self) {
-        if let Some(scanout) = &mut self.scanout {
+        if let Some(active) = &mut self.active
+            && let Some(scanout) = &mut active.scanout
+        {
             scanout.dirty = true;
         }
     }
@@ -255,12 +303,16 @@ impl Direct {
     }
 
     fn reset(&mut self) -> Result<()> {
-        self.scanout = None;
+        let active = self
+            .active
+            .as_mut()
+            .ok_or("DRM session is not initialized")?;
+        active.scanout = None;
         // A blocking modeset detaches old buffers. Discard queued events before
         // reusing a CRTC: DRM events carry its id, not a session generation.
-        self.device.reset_state()?;
+        active.device.reset_state()?;
         loop {
-            match self.device.receive_events() {
+            match active.device.receive_events() {
                 Ok(mut events) => {
                     if events.next().is_none() {
                         return Err("DRM device closed".into());
@@ -287,10 +339,14 @@ impl Nagi {
         }
     }
 
-    fn resume(&mut self) -> Result<()> {
+    fn activate_direct(&mut self) -> Result<()> {
+        if self.direct().active.is_none() {
+            return initialize_direct(self);
+        }
         let direct = self.direct();
-        direct.device.activate(false)?;
-        direct
+        let active = direct.active.as_mut().expect("active DRM session");
+        active.device.activate(false)?;
+        active
             .input
             .resume()
             .map_err(|()| "could not resume libinput")?;
@@ -298,22 +354,31 @@ impl Nagi {
     }
 
     fn update_monitor(&mut self) -> Result<()> {
-        let direct = self.direct();
-        let target = output::select(&direct.device, direct.monitor.as_ref())?;
-        let same = direct.monitor.as_ref().map(|m| &m.target) == target.as_ref();
-        if same && direct.scanout.is_some() {
+        let (target, same, has_scanout, has_monitor) = {
+            let direct = self.direct();
+            let Some(active) = direct.active.as_ref() else {
+                return Ok(());
+            };
+            let target = output::select(&active.device, active.monitor.as_ref())?;
+            let same = active.monitor.as_ref().map(|m| &m.target) == target.as_ref();
+            (
+                target,
+                same,
+                active.scanout.is_some(),
+                active.monitor.is_some(),
+            )
+        };
+        if same && has_scanout {
             return Ok(());
         }
-        if direct.monitor.is_some() || target.is_some() {
-            direct.reset()?;
+        if has_monitor || target.is_some() {
+            self.direct().reset()?;
         }
         if !same {
-            if let Some(monitor) = direct.monitor.take() {
+            if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
                 self.remove_output(&monitor.output);
-                // Send wl_surface.leave before clients forget this wl_output.
                 self.display_handle
                     .disable_global::<Self>(monitor.global.clone());
-                // Let binds already in transit finish before freeing the global.
                 self.direct().events.insert_source(
                     Timer::from_duration(Duration::from_secs(5)),
                     move |_, _, state| {
@@ -326,19 +391,26 @@ impl Nagi {
             }
             if let Some(target) = target {
                 let monitor = Monitor::new(target, self);
-                self.direct().monitor = Some(monitor);
+                self.direct()
+                    .active
+                    .as_mut()
+                    .expect("active DRM session")
+                    .monitor = Some(monitor);
             }
             self.sync_pointer_output();
         }
         let direct = self.direct();
-        let Some(monitor) = &direct.monitor else {
+        let Some(active) = direct.active.as_mut() else {
             return Ok(());
         };
-        direct.scanout = Some(Scanout::new(
+        let Some(monitor) = &active.monitor else {
+            return Ok(());
+        };
+        active.scanout = Some(Scanout::new(
             monitor,
-            &mut direct.device,
-            direct.gbm.clone(),
-            &direct.renderer,
+            &mut active.device,
+            active.gbm.clone(),
+            &active.renderer,
         )?);
         Ok(())
     }
@@ -347,7 +419,10 @@ impl Nagi {
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Ok(());
         };
-        let Some(scanout) = &mut direct.scanout else {
+        let Some(active) = direct.active.as_mut() else {
+            return Ok(());
+        };
+        let Some(scanout) = &mut active.scanout else {
             return Ok(());
         };
         if self.failure.is_some() || !scanout.ready() {
@@ -360,9 +435,9 @@ impl Nagi {
             .current_location();
         let started = std::time::Instant::now();
         let advanced = self.scene.advance();
-        let output = &direct.monitor.as_ref().expect("active output").output;
+        let output = &active.monitor.as_ref().expect("active output").output;
         let frame = scanout.draw(
-            &mut direct.renderer,
+            &mut active.renderer,
             &self.scene,
             output,
             &direct.cursor,
