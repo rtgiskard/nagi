@@ -188,6 +188,14 @@ impl Nagi {
     }
 
     pub(super) fn remove_popup(&mut self, surface: &WlSurface) {
+        self.popups.cleanup();
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.release_popup(smithay::utils::SERIAL_COUNTER.next_serial());
+        }
         if let Some(id) = self.scene.windows.owner(surface) {
             self.leave_surface_tree(surface);
             if self.update_window_tree(id) {

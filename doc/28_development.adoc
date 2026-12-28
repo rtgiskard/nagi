@@ -31,7 +31,8 @@ cargo run --locked -- --command foot
 ----
 
 Use the arrow keys to switch columns and Escape to request that the focused
-window close. Check that the pressed window receives the click as it moves,
+window close. While a popup holds the keyboard grab, these keys go to the
+popup instead. Check that the pressed window receives the click as it moves,
 that ordinary typing reaches the focused client at rest, and that unmapping
 restores focus without waiting for the client to disconnect.
 

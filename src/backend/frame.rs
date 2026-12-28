@@ -82,7 +82,6 @@ impl WinitFrame {
                 submitted_at
             });
         state.finish_frame(started, output, &result.states, submitted_at);
-        state.popups.cleanup();
     }
 }
 

@@ -90,7 +90,6 @@ impl Nagi {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
-        self.cancel_dead_touch_drag();
         if self.touch_drag.is_some() {
             return;
         }
@@ -113,9 +112,6 @@ impl Nagi {
             time,
         };
         if first || self.popup_grab.is_some() {
-            if self.popup_grab.is_some() {
-                self.popups.cleanup();
-            }
             let hit = self.scene.hit(location);
             if self.dismiss_popup_on_touch(hit.as_ref().map(|h| &h.surface), event.serial, time) {
                 return;
@@ -143,6 +139,7 @@ impl Nagi {
             .contacts
             .0
             .push((event.clone(), device));
+        self.popup_trigger = Some(event.serial);
         touch.down(self, None, &event);
     }
 
@@ -188,32 +185,59 @@ impl Nagi {
         location: Point<f64, Logical>,
         time: InputTime,
     ) {
-        self.cancel_dead_touch_drag();
-        if !self.direct().devices.contacts.contains(slot) {
+        let Some((contact, _)) = self
+            .direct()
+            .devices
+            .contacts
+            .0
+            .iter_mut()
+            .find(|(contact, _)| contact.slot == Some(slot).into())
+        else {
             return;
-        }
+        };
+        contact.location = location;
+        let slot = contact.slot;
+        self.dispatch_touch_motion(slot, location, time);
+    }
+
+    fn dispatch_touch_motion(
+        &mut self,
+        slot: TouchSlot,
+        location: Point<f64, Logical>,
+        time: InputTime,
+    ) {
         let touch = self.seat.get_touch().expect("active touch");
-        let focus = if let Some(drag) = &self.touch_drag {
+        let focus = self.touch_drag.as_ref().and_then(|drag| {
             self.scene
                 .hit(location)
                 .filter(|h| drag.allows(&h.surface))
                 .map(|h| (h.surface, h.event_offset))
-        } else {
-            None
-        };
+        });
+        self.touch_drag_dirty = false;
         touch.motion(
             self,
             focus,
             &MotionEvent {
-                slot: Some(slot).into(),
+                slot,
                 location,
                 time,
             },
         );
     }
 
+    pub(crate) fn refresh_touch_drag(&mut self) {
+        if self.touch_drag.is_none() || !self.touch_drag_dirty {
+            return;
+        }
+        if let Some((contact, _)) = self.direct().devices.contacts.0.first() {
+            let (slot, location) = (contact.slot, contact.location);
+            self.dispatch_touch_motion(slot, location, InputTime::now());
+        }
+    }
+
     pub(super) fn touch_up(&mut self, slot: u32, time: InputTime) {
         self.cancel_dead_touch_drag();
+        self.refresh_touch_drag();
         let slot = Some(slot).into();
         if self.direct().devices.contacts.release(slot) {
             let touch = self.seat.get_touch().expect("active touch");

@@ -170,6 +170,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                 state.request_redraw();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
+            WinitEvent::Focus(false) => state.suspend_input(),
             WinitEvent::Redraw => frame.draw(state, &output),
             WinitEvent::CloseRequested => state.loop_signal.stop(),
             _ => {}

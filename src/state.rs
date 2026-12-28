@@ -12,11 +12,7 @@ use smithay::{
         selection::data_device::DataDeviceState, shell::xdg::XdgShellState, shm::ShmState,
     },
 };
-use std::{
-    ffi::OsString,
-    sync::{Arc, atomic::AtomicBool},
-    time::Instant,
-};
+use std::{ffi::OsString, time::Instant};
 
 pub struct Nagi {
     pub display_handle: DisplayHandle,
@@ -26,7 +22,6 @@ pub struct Nagi {
     pub loop_signal: LoopSignal,
     pub events: LoopHandle<'static, Self>,
     pub frame_clock: crate::backend::FrameClock,
-    pub lifecycle_dirty: Arc<AtomicBool>,
     pub backend: Option<Backend>,
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
@@ -35,8 +30,10 @@ pub struct Nagi {
     pub pointer_state: PointerState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Self>>,
+    pub popup_trigger: Option<smithay::utils::Serial>,
     pub(crate) pointer_drag: Option<crate::protocol::Drag>,
     pub(crate) touch_drag: Option<crate::protocol::Drag>,
+    pub(crate) touch_drag_dirty: bool,
     pub compositor_state: CompositorState,
     pub fractional_surfaces: std::collections::HashSet<WlSurface>,
     pub xdg_shell_state: XdgShellState,
@@ -54,9 +51,7 @@ impl Nagi {
         keyboard: &crate::config::input::Keyboard,
     ) -> crate::Result<Self> {
         let display_handle = display.handle();
-        let lifecycle_dirty = Arc::new(AtomicBool::new(false));
-        let socket_name =
-            Self::init_wayland_listener(display, event_loop, lifecycle_dirty.clone())?;
+        let socket_name = Self::init_wayland_listener(display, event_loop)?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         seat.add_keyboard(
@@ -80,7 +75,6 @@ impl Nagi {
             loop_signal: event_loop.get_signal(),
             events: event_loop.handle(),
             frame_clock: Default::default(),
-            lifecycle_dirty,
             backend: None,
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
@@ -89,11 +83,13 @@ impl Nagi {
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),
             popup_grab: None,
+            popup_trigger: None,
             pointer_drag: None,
             touch_drag: None,
+            touch_drag_dirty: false,
             compositor_state: CompositorState::new::<Self>(&display_handle),
             fractional_surfaces: Default::default(),
-            xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
+            xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(&display_handle, []),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat_state,

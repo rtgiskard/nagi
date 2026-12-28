@@ -130,6 +130,7 @@ fn finish_dispatch(state: &mut Nagi) {
     }
     state.scene.sync_outputs();
     state.refresh_pointer();
+    state.refresh_touch_drag();
     if let Err(error) = state.display_handle.flush_clients() {
         state.fail(error.into());
     }

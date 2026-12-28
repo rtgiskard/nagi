@@ -52,9 +52,7 @@ impl LayoutState {
     }
 
     pub fn insert_window(&mut self, id: WindowId) {
-        if self.find_window(id).is_some() {
-            return;
-        }
+        debug_assert!(self.find_window(id).is_none(), "window already mapped");
 
         self.workspace.columns.push(Column {
             windows: vec![id],

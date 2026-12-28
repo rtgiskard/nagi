@@ -119,7 +119,15 @@ impl Drag {
 }
 
 impl Nagi {
+    pub(crate) fn cancel_pointer_drag(&mut self) {
+        self.update_pointer_drag(true);
+    }
+
     pub(crate) fn sync_pointer_drag(&mut self) {
+        self.update_pointer_drag(false);
+    }
+
+    fn update_pointer_drag(&mut self, cancel: bool) {
         let Some(drag) = &self.pointer_drag else {
             return;
         };
@@ -129,10 +137,19 @@ impl Nagi {
                 || grab.is::<DnDGrab<Self, WlSurface, WlSurface>>()
         }) == Some(true)
         {
-            if drag.alive() {
+            if !cancel && drag.alive() {
                 return;
             }
-            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+            // unset_grab restores pending focus. Clear it while DnD still
+            // owns motion so synthetic releases cannot reach the drop target.
+            let time = InputTime::now();
+            let motion = smithay::input::pointer::MotionEvent {
+                location: pointer.current_location(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            pointer.motion(self, None, &motion);
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
         // A client-local drag may have suppressed the actual pointer target.
         self.pointer_drag = None;
@@ -184,6 +201,7 @@ impl WaylandDndGrabHandler for Nagi {
                     return;
                 };
                 self.touch_drag = Some(drag);
+                self.touch_drag_dirty = true;
                 let grab = DnDGrab::new_touch(&self.display_handle, start, source, seat);
                 touch.set_grab(self, grab, serial);
             }

@@ -20,6 +20,7 @@ use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit
 pub struct PointerState {
     hit: Option<Hit>,
     valid: bool,
+    buttons: Vec<u32>,
 }
 
 pub(crate) fn clamp_pointer(
@@ -52,6 +53,7 @@ impl ScrollScale {
 impl Nagi {
     pub fn invalidate_pointer(&mut self) {
         self.pointer_state.valid = false;
+        self.touch_drag_dirty = self.touch_drag.is_some();
     }
 
     pub fn refresh_pointer(&mut self) {
@@ -191,6 +193,15 @@ impl Nagi {
                 });
             }
             InputEvent::PointerButton { event, .. } => {
+                let buttons = &mut self.pointer_state.buttons;
+                let button = event.button_code();
+                if event.state() == ButtonState::Pressed {
+                    buttons.push(button);
+                } else if let Some(index) = buttons.iter().position(|&b| b == button) {
+                    buttons.swap_remove(index);
+                } else {
+                    return; // Already released on focus loss or suspend.
+                }
                 let pointer = self.seat.get_pointer().expect("pointer device");
                 self.refresh_pointer();
                 let serial = SERIAL_COUNTER.next_serial();
@@ -216,6 +227,9 @@ impl Nagi {
                         self.focus_input_window(hit.window, serial);
                     }
                 }
+                if event.state() == ButtonState::Pressed && pointer.current_focus().is_some() {
+                    self.popup_trigger = Some(serial);
+                }
                 pointer.button(
                     self,
                     &ButtonEvent {
@@ -233,7 +247,9 @@ impl Nagi {
         }
     }
 
-    pub(crate) fn suspend_input(&mut self, buttons: &[u32]) {
+    pub(crate) fn suspend_input(&mut self) {
+        self.popup_trigger = None;
+        self.cancel_pointer_drag();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let time = InputTime::from_millis(0);
         for code in keyboard.pressed_keys() {
@@ -256,7 +272,7 @@ impl Nagi {
 
         self.consumed_keys.clear();
         let pointer = self.seat.get_pointer().expect("pointer device");
-        for &button in buttons {
+        while let Some(button) = self.pointer_state.buttons.pop() {
             pointer.button(
                 self,
                 &ButtonEvent {
@@ -311,6 +327,14 @@ impl Nagi {
                     state.consumed_keys.push(code);
                     return FilterResult::Intercept(None);
                 }
+                state.popup_trigger = Some(serial);
+                if state
+                    .popup_grab
+                    .as_ref()
+                    .is_some_and(|grab| !grab.has_ended())
+                {
+                    return FilterResult::Forward;
+                }
                 let action = match sym {
                     value if value == keysyms::KEY_Escape.into() => Some(Action::CloseFocused),
                     value if value == keysyms::KEY_Left.into() => {
@@ -328,6 +352,7 @@ impl Nagi {
                     _ => None,
                 };
                 if action.is_some() {
+                    state.popup_trigger = None;
                     state.consumed_keys.push(code);
                     FilterResult::Intercept(action)
                 } else {

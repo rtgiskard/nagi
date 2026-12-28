@@ -320,6 +320,8 @@ impl Nagi {
         if previous == focused {
             return;
         }
+        self.popup_trigger = None;
+        self.release_popup(serial);
         for id in [previous, focused].into_iter().flatten() {
             if let Some(state) = self.scene.windows.windows.get(&id)
                 && matches!(state.mapping, Mapping::Mapped)
@@ -378,25 +380,6 @@ impl Nagi {
             self.mapping_changed(previous);
             self.request_redraw();
         }
-    }
-
-    pub fn sync_window_lifecycle(&mut self) -> bool {
-        let previous = self.scene.layout.focused_window();
-        let dead = self
-            .scene
-            .windows
-            .windows
-            .iter()
-            .filter_map(|(&id, state)| (!state.toplevel().alive()).then_some(id))
-            .collect::<Vec<_>>();
-        let mut changed = false;
-        for id in dead {
-            changed |= self.remove_toplevel(id);
-        }
-        if changed {
-            self.mapping_changed(previous);
-        }
-        changed
     }
 }
 

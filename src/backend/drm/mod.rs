@@ -83,7 +83,6 @@ struct Active {
 }
 
 pub struct Direct {
-    buttons: Vec<u32>,
     events: LoopHandle<'static, Nagi>,
     cursor: Cursor,
     devices: devices::Devices,
@@ -124,8 +123,7 @@ pub(super) fn init(
                     active.device.pause();
                     active.scanout = None;
                 }
-                let buttons = std::mem::take(&mut direct.buttons);
-                state.suspend_input(&buttons);
+                state.suspend_input();
                 state.cancel_absolute_input();
             }
             Event::ActivateSession => {
@@ -142,7 +140,6 @@ pub(super) fn init(
         master: None,
     };
     state.backend = Some(Backend::Drm(Box::new(Direct {
-        buttons: Vec::new(),
         events: handle,
         cursor: Cursor::new(),
         devices: devices::Devices::default(),
@@ -258,22 +255,8 @@ impl Direct {
             }
             InputEvent::PointerButton { event, .. } => {
                 let pressed = event.state() == ButtonState::Pressed;
-                if event.seat_button_count() != u32::from(pressed) {
-                    return false;
-                }
-                let button = event.button_code();
-                if pressed {
-                    if self.active.as_ref().is_none_or(|a| a.monitor.is_none()) {
-                        return false;
-                    }
-                    self.buttons.push(button);
-                } else {
-                    let Some(index) = self.buttons.iter().position(|&b| b == button) else {
-                        return false;
-                    };
-                    self.buttons.swap_remove(index);
-                }
-                true
+                event.seat_button_count() == u32::from(pressed)
+                    && (!pressed || self.active.as_ref().is_some_and(|a| a.monitor.is_some()))
             }
             _ => true,
         }
@@ -485,8 +468,6 @@ impl Nagi {
         if advanced {
             self.invalidate_pointer();
         }
-        self.finish_tick(&output, started, frame)?;
-        self.popups.cleanup();
-        Ok(())
+        self.finish_tick(&output, started, frame)
     }
 }
