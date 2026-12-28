@@ -103,9 +103,18 @@ struct Resize {
 pub(crate) struct ProjectedWindow<'a> {
     pub window: &'a Window,
     pub geometry: WindowGeometry,
-    pub rendered: &'a std::cell::Cell<bool>,
-    pub last_output_epoch: &'a std::cell::Cell<bool>,
-    pub overlap_dirty: &'a std::cell::Cell<bool>,
+    state: &'a WindowState,
+}
+
+impl ProjectedWindow<'_> {
+    pub fn mark_rendered(&self) {
+        self.state.rendered.set(true);
+    }
+
+    pub fn sync_overlap(&self, epoch: bool, all: bool) -> bool {
+        self.state.last_output_epoch.set(epoch);
+        self.state.overlap_dirty.take() || all
+    }
 }
 
 impl WindowState {
@@ -151,9 +160,7 @@ impl WindowRegistry {
         ProjectedWindow {
             window: &state.window,
             geometry: state.geometry.expect("mapped window geometry"),
-            rendered: &state.rendered,
-            last_output_epoch: &state.last_output_epoch,
-            overlap_dirty: &state.overlap_dirty,
+            state,
         }
     }
 
@@ -162,8 +169,12 @@ impl WindowRegistry {
         (state.last_output_epoch.get() != epoch).then_some(&state.window)
     }
 
-    pub(crate) fn rendered(&self, id: WindowId) -> &std::cell::Cell<bool> {
-        &self.windows[&id].rendered
+    pub(crate) fn rendered(&self, id: WindowId) -> bool {
+        self.windows[&id].rendered.get()
+    }
+
+    pub(crate) fn retire(&self, id: WindowId) {
+        self.windows[&id].rendered.set(false);
     }
 
     pub(crate) fn begin_measurement(&mut self) {

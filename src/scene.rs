@@ -333,11 +333,15 @@ impl Scene {
         )
     }
 
+    pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
+        self.projection_dirty || self.windows.rendered(id)
+    }
+
     pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
         self.departed.clear();
         if std::mem::take(&mut self.projection_dirty) {
             for item in self.visible.drain(..) {
-                self.windows.rendered(item.id).set(false);
+                self.windows.retire(item.id);
                 self.departed.push(item.id);
             }
             let view = self.view_x();
@@ -351,11 +355,11 @@ impl Scene {
                     .project(id, rect.loc, view, self.scale, (0.0, width))
                     .filter(|item| bounds.overlaps(item.bounds));
                 if let Some(item) = candidate {
-                    entry.rendered.set(true);
+                    entry.mark_rendered();
                     self.visible.push(item);
                 }
             }
-            self.departed.retain(|&id| !self.windows.rendered(id).get());
+            self.departed.retain(|&id| !self.windows.rendered(id));
         }
         self.visible.iter().map(|item| Placement {
             window: self.windows.get(item.id),
@@ -410,9 +414,8 @@ impl Scene {
         self.output_epoch = !self.output_epoch;
         for (id, rect) in self.layout.placements_in_columns(first, last) {
             let entry = self.windows.projected_window(id);
-            entry.last_output_epoch.set(self.output_epoch);
             self.synced.push(id);
-            if !entry.overlap_dirty.take() && !all {
+            if !entry.sync_overlap(self.output_epoch, all) {
                 continue;
             }
             let root = entry.geometry.root(rect.loc, view);
@@ -451,7 +454,7 @@ impl Scene {
         }
         output.cleanup();
         for item in &self.visible {
-            self.windows.rendered(item.id).set(false);
+            self.windows.retire(item.id);
         }
         self.synced.clear();
         self.visible.clear();

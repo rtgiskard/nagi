@@ -187,6 +187,7 @@ impl Nagi {
             .get_mut(&id)
             .expect("registered surface");
         let was_mapped = matches!(state.mapping, Mapping::Mapped);
+        let previous_root = state.root_surface;
         let callback_output = state.callback_output(surface, settled);
         on_commit_buffer_handler::<Self>(surface);
         state.commit(&self.scene.layout);
@@ -204,7 +205,12 @@ impl Nagi {
             );
         }
         let old = state.geometry;
-        if mapped && state.refresh_geometry(state.root_surface == RootSurface::Tree) {
+        let geometry_changed =
+            mapped && state.refresh_geometry(state.root_surface == RootSurface::Tree);
+        let input_changed = geometry_changed
+            || previous_root != RootSurface::Plain
+            || state.root_surface != RootSurface::Plain;
+        if geometry_changed {
             let geometry = state.geometry;
             self.scene.invalidate_window(old, geometry);
         }
@@ -216,7 +222,7 @@ impl Nagi {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
-        } else if mapped {
+        } else if mapped && input_changed && self.scene.affects_frame(id) {
             self.invalidate_pointer();
         }
         if mapped {
@@ -240,10 +246,13 @@ impl Nagi {
         state.refresh_geometry(true);
         let geometry = state.geometry;
         self.scene.invalidate_window(old, geometry);
-        self.invalidate_pointer();
         if self.benchmark.is_some() {
             self.scene.windows.measure_resize(id);
         }
+        if !self.scene.affects_frame(id) {
+            return false;
+        }
+        self.invalidate_pointer();
         true
     }
 

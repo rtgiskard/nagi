@@ -96,6 +96,7 @@ impl CompositorHandler for Nagi {
             }
             return;
         }
+        let mut redraw = true;
         let window_id = if let Some(id) = self.scene.windows.id_for_surface(surface) {
             match self.commit_window(id, surface) {
                 WindowCommit::Callbacks(output) if self.scene.output() == Some(&output) => {
@@ -107,7 +108,10 @@ impl CompositorHandler for Nagi {
                     }
                     return;
                 }
-                WindowCommit::Mapped | WindowCommit::Callbacks(_) => Some(id),
+                WindowCommit::Mapped | WindowCommit::Callbacks(_) => {
+                    redraw = self.scene.affects_frame(id);
+                    Some(id)
+                }
                 WindowCommit::Unmapped => None,
             }
         } else {
@@ -116,7 +120,7 @@ impl CompositorHandler for Nagi {
                 super::xdg_shell::handle_popup_commit(&mut self.popups, surface);
             }
             if let Some(id) = self.scene.windows.owner(surface) {
-                self.update_window_tree(id);
+                redraw = self.update_window_tree(id);
             }
             None
         };
@@ -128,7 +132,9 @@ impl CompositorHandler for Nagi {
                 metrics.record_client_resize(id, surface, at);
             }
         }
-        self.request_redraw();
+        if redraw {
+            self.request_redraw();
+        }
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
