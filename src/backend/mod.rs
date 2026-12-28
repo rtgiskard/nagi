@@ -133,6 +133,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
             subpixel: Subpixel::Unknown,
             make: "Nagi".into(),
             model: "Winit".into(),
+            serial_number: String::new(),
         },
     );
     let _global = output.create_global::<Nagi>(&state.display_handle);

@@ -10,7 +10,7 @@ use smithay::{
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime,
             compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
-            exporter::gbm::GbmFramebufferExporter,
+            exporter::gbm::{GbmFramebufferExporter, NodeFilter},
         },
         renderer::{
             Bind,
@@ -62,7 +62,7 @@ fn configuration_rejected(error: &std::io::Error) -> bool {
 }
 
 fn rejected_submission(error: DrmError, auto_cursor: bool) -> Result<Submission> {
-    // Smithay 0.7 discards the ioctl errno in TestFailed, including ENODEV.
+    // Smithay discards the ioctl errno in TestFailed, including ENODEV.
     let rejected = match &error {
         DrmError::UnsupportedPlaneConfiguration(_) => true,
         DrmError::Access(error) => configuration_rejected(&error.source),
@@ -109,7 +109,7 @@ impl Scanout {
             surface,
             None,
             allocator,
-            GbmFramebufferExporter::new(gbm.clone(), None),
+            GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
             [Fourcc::Argb8888, Fourcc::Abgr8888],
             formats.iter().copied(),
             device.cursor_size(),
@@ -131,7 +131,7 @@ impl Scanout {
                             gbm.clone(),
                             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
                         ),
-                        GbmFramebufferExporter::new(gbm.clone(), None),
+                        GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
                         format,
                         [Modifier::Invalid],
                         device.cursor_size(),

@@ -1,24 +1,20 @@
-use std::time::Instant;
+use std::{any::Any, time::Instant};
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     desktop::utils::with_surfaces_surface_tree,
     reexports::wayland_server::{
-        Client, DataInit, Dispatch, DisplayHandle, Resource,
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         backend::ClientId,
-        delegate_dispatch, delegate_global_dispatch,
-        protocol::{
-            wl_buffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_region::WlRegion,
-            wl_subcompositor::WlSubcompositor, wl_subsurface, wl_subsurface::WlSubsurface,
-            wl_surface::WlSurface,
-        },
+        protocol::{wl_buffer, wl_surface::WlSurface},
     },
     wayland::{
+        Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, RegionUserData,
-            SUBSURFACE_ROLE, SubsurfaceUserData, SurfaceUserData, add_destruction_hook, get_parent,
-            get_role, is_sync_subsurface, with_states,
+            CompositorClientState, CompositorHandler, CompositorState, SUBSURFACE_ROLE,
+            SubsurfaceUserData, add_destruction_hook, get_parent, get_role, is_sync_subsurface,
+            with_states,
         },
         shell::xdg::XDG_POPUP_ROLE,
         shm::{ShmHandler, ShmState},
@@ -31,38 +27,46 @@ use crate::{
     window::{SubsurfaceCount, WindowCommit, tree_root},
 };
 
-// Delegate everything except wl_subsurface: Smithay has no role-destruction hook.
-delegate_global_dispatch!(Nagi: [WlCompositor: ()] => CompositorState);
-delegate_global_dispatch!(Nagi: [WlSubcompositor: ()] => CompositorState);
-delegate_dispatch!(Nagi: [WlCompositor: ()] => CompositorState);
-delegate_dispatch!(Nagi: [WlSubcompositor: ()] => CompositorState);
-delegate_dispatch!(Nagi: [WlSurface: SurfaceUserData] => CompositorState);
-delegate_dispatch!(Nagi: [WlRegion: RegionUserData] => CompositorState);
-delegate_dispatch!(Nagi: [WlCallback: ()] => CompositorState);
+// As delegate_dispatch2!, except for the missing subsurface unlink notification.
+impl<I: Resource, U: GlobalDispatch2<I, Self>> GlobalDispatch<I, U> for Nagi {
+    fn bind(
+        state: &mut Self,
+        handle: &DisplayHandle,
+        client: &Client,
+        resource: New<I>,
+        data: &U,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        data.bind(state, handle, client, resource, init);
+    }
 
-impl Dispatch<WlSubsurface, SubsurfaceUserData> for Nagi {
+    fn can_view(client: Client, data: &U) -> bool {
+        data.can_view(&client)
+    }
+}
+
+impl<I: Resource, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
     fn request(
         state: &mut Self,
         client: &Client,
-        role: &WlSubsurface,
-        request: wl_subsurface::Request,
-        data: &SubsurfaceUserData,
+        resource: &I,
+        request: I::Request,
+        data: &U,
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        CompositorState::request(state, client, role, request, data, handle, init);
+        data.request(state, client, resource, request, handle, init);
     }
 
-    fn destroyed(
-        state: &mut Self,
-        client: ClientId,
-        role: &WlSubsurface,
-        data: &SubsurfaceUserData,
-    ) {
-        let child = data.surface();
-        let parent = get_parent(child);
-        CompositorState::destroyed(state, client, role, data);
-        if let Some(parent) = parent {
+    fn destroyed(state: &mut Self, client: ClientId, resource: &I, data: &U) {
+        let removed = (data as &dyn Any)
+            .downcast_ref::<SubsurfaceUserData>()
+            .and_then(|data| {
+                let child = data.surface();
+                get_parent(child).map(|parent| (child, parent))
+            });
+        data.destroyed(state, client, resource);
+        if let Some((child, parent)) = removed {
             state.leave_surface_tree(child);
             state.subsurface_removed(&parent);
         }

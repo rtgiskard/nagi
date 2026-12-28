@@ -101,7 +101,7 @@ impl Nagi {
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 if let Some(position) = self.direct().project(&event, None) {
-                    self.pointer_absolute(event.time_msec(), position);
+                    self.pointer_absolute(event.time(), position);
                 }
             }
             other => self.process_input_event(other),

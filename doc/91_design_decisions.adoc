@@ -115,7 +115,7 @@ Status: retained.
 
 The long-term module boundaries are:
 
-* `protocol` owns Wayland protocol bookkeeping and surface lifecycle;
+* `protocol` connects Wayland resource lifetimes to Nagi's window and input state;
 * `window` owns what a window is and its policy-relevant state;
 * `layout` owns where windows are placed in logical coordinates;
 * `input` converts device input into user intent;
@@ -132,6 +132,17 @@ possible without a Wayland server, GPU, or physical output.
 
 <<DEC-017>> proposes how these responsibilities fit together when the view
 moves independently of the windows and input arrives between frames.
+
+==== What to keep upstream
+
+Prefer Smithay for protocol resources, event delivery, transfer negotiation
+and device operations. Keep desktop policy in Nagi. For example, Nagi
+resolves the drop target and restricts a drag without a data source to the
+originating client. Smithay negotiates the transfer.
+
+Use the narrowest hook that preserves the interaction. Isolate workarounds at
+the integration boundary and remove them when upstream covers both success
+and failure paths.
 
 [[DEC-017]]
 === DEC-017: Project the workspace once for rendering and input

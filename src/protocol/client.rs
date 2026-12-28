@@ -39,6 +39,7 @@ impl Nagi {
             |_, display, state| {
                 // Dispatch does not replace or close the registered display fd.
                 unsafe { display.get_mut().dispatch_clients(state)? };
+                state.sync_pointer_drag();
                 if state.lifecycle_dirty.swap(false, Ordering::AcqRel)
                     && state.sync_window_lifecycle()
                 {

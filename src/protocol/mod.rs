@@ -3,23 +3,29 @@ mod compositor;
 pub(crate) mod presentation;
 mod xdg_shell;
 
-use std::os::unix::io::OwnedFd;
+use std::any::Any;
 
 use smithay::{
-    backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
-    delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_output,
-    delegate_presentation, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
-    input::{Seat, SeatHandler, SeatState},
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    backend::{allocator::dmabuf::Dmabuf, input::InputTime, renderer::ImportDma},
+    input::{
+        Seat, SeatHandler, SeatState,
+        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        pointer::Focus,
+    },
+    reexports::wayland_server::{
+        Resource,
+        protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+    },
+    utils::{IsAlive, SERIAL_COUNTER, Serial},
     wayland::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
+        pointer_constraints::PointerConstraintsHandler,
         selection::{
             SelectionHandler,
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                set_data_device_focus,
+                DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
             },
         },
     },
@@ -50,6 +56,8 @@ impl SeatHandler for Nagi {
     }
 }
 
+impl PointerConstraintsHandler for Nagi {}
+
 impl OutputHandler for Nagi {}
 
 impl FractionalScaleHandler for Nagi {
@@ -69,13 +77,100 @@ pub(crate) fn set_surface_scale(surface: &WlSurface, scale: f64) {
 impl SelectionHandler for Nagi {
     type SelectionUserData = ();
 }
-impl ClientDndGrabHandler for Nagi {}
-impl ServerDndGrabHandler for Nagi {
-    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
+
+// Smithay owns negotiation. Nagi only tracks the resources that bound the
+// lifetime and scope of a drag. A null source means a client-local transfer.
+pub(crate) struct Drag {
+    origin: WlSurface,
+    source: Option<WlDataSource>,
 }
+
+impl Drag {
+    fn new(origin: WlSurface, source: &dyn Any) -> Option<Self> {
+        let source = if let Some(resource) = source.downcast_ref::<WlDataSource>() {
+            if !resource.id().same_client_as(&origin.id()) {
+                return None;
+            }
+            Some(resource.clone())
+        } else {
+            if source.downcast_ref::<WlSurface>()? != &origin {
+                return None;
+            }
+            None
+        };
+        Some(Self { origin, source })
+    }
+
+    pub(crate) fn allows(&self, target: &WlSurface) -> bool {
+        self.source.is_some() || self.origin.id().same_client_as(&target.id())
+    }
+
+    pub(crate) fn alive(&self) -> bool {
+        self.origin.alive() && self.source.as_ref().is_none_or(IsAlive::alive)
+    }
+}
+
+impl Nagi {
+    pub(crate) fn sync_pointer_drag(&mut self) {
+        let Some(drag) = &self.pointer_drag else {
+            return;
+        };
+        let pointer = self.seat.get_pointer().expect("pointer device");
+        if pointer.with_grab(|_, grab| {
+            grab.is::<DnDGrab<Self, WlDataSource, WlSurface>>()
+                || grab.is::<DnDGrab<Self, WlSurface, WlSurface>>()
+        }) == Some(true)
+        {
+            if drag.alive() {
+                return;
+            }
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+        }
+        // A client-local drag may have suppressed the actual pointer target.
+        self.pointer_drag = None;
+        self.invalidate_pointer();
+    }
+}
+
+impl DndGrabHandler for Nagi {}
+
+impl WaylandDndGrabHandler for Nagi {
+    fn dnd_requested<S: Source>(
+        &mut self,
+        source: S,
+        _icon: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        kind: GrabType,
+    ) {
+        match kind {
+            GrabType::Pointer => {
+                let pointer = seat.get_pointer().expect("validated pointer grab");
+                let start = pointer.grab_start_data().unwrap();
+                let Some(drag) = start
+                    .focus
+                    .as_ref()
+                    .and_then(|(origin, _)| Drag::new(origin.clone(), &source))
+                else {
+                    source.cancel();
+                    return;
+                };
+                if self.pointer_drag.is_some() {
+                    source.cancel();
+                    return;
+                }
+                self.pointer_drag = Some(drag);
+                let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
+                pointer.set_grab(self, grab, serial, Focus::Clear);
+            }
+            GrabType::Touch => source.cancel(),
+        }
+    }
+}
+
 impl DataDeviceHandler for Nagi {
-    fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device_state
     }
 }
 
@@ -102,13 +197,3 @@ impl DmabufHandler for Nagi {
         }
     }
 }
-
-delegate_data_device!(Nagi);
-delegate_dmabuf!(Nagi);
-delegate_output!(Nagi);
-delegate_fractional_scale!(Nagi);
-delegate_viewporter!(Nagi);
-delegate_presentation!(Nagi);
-delegate_seat!(Nagi);
-delegate_shm!(Nagi);
-delegate_xdg_shell!(Nagi);

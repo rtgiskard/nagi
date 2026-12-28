@@ -24,7 +24,12 @@ wayland-client = "0.31.15"
 wayland-protocols = "0.32.13"
 kdl = { version = "6.7.1", default-features = false, features = ["span"] }
 miette = { version = "7.6.0", default-features = false }
-smithay = { version = "0.7.1", default-features = false, features = [
+
+[dependencies.smithay]
+git = "https://github.com/Smithay/smithay.git"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
+features = [
     "backend_drm",
     "backend_gbm",
     "backend_libinput",
@@ -35,4 +40,4 @@ smithay = { version = "0.7.1", default-features = false, features = [
     "renderer_gl",
     "use_system_lib",
     "wayland_frontend",
-] }
+]

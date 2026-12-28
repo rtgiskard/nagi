@@ -4,13 +4,14 @@ use press::Press;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, keysyms},
         pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent},
     },
-    utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, SERIAL_COUNTER, Size},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 
 use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit, state::Nagi};
@@ -62,13 +63,12 @@ impl Nagi {
     }
 
     pub(crate) fn sync_pointer_output(&mut self) {
-        let time = Clock::<Monotonic>::new().now().as_millis();
-        self.pointer_motion(time, None, |current, _| current);
+        self.pointer_motion(InputTime::now(), None, |current, _| current);
     }
 
     fn pointer_motion(
         &mut self,
-        time: u32,
+        time: InputTime,
         relative: Option<RelativeMotionEvent>,
         position: impl FnOnce(Point<f64, Logical>, Rectangle<i32, Logical>) -> Point<f64, Logical>,
     ) {
@@ -96,7 +96,7 @@ impl Nagi {
         &mut self,
         pointer: &smithay::input::pointer::PointerHandle<Self>,
         location: Point<f64, Logical>,
-        time: Option<u32>,
+        time: Option<InputTime>,
         relative: Option<RelativeMotionEvent>,
     ) {
         // Smithay discards dead grabs *inside* motion. Supply a fresh target
@@ -128,11 +128,16 @@ impl Nagi {
             .pointer_state
             .hit
             .as_ref()
+            .filter(|h| {
+                self.pointer_drag
+                    .as_ref()
+                    .is_none_or(|drag| drag.allows(&h.surface))
+            })
             .map(|h| (h.surface.clone(), h.event_offset));
         let motion = MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
-            time: time.unwrap_or_else(|| Clock::<Monotonic>::new().now().as_millis()),
+            time: time.unwrap_or_else(InputTime::now),
         };
         if let Some(relative) = relative {
             pointer.motion(self, target.clone(), &motion);
@@ -153,7 +158,7 @@ impl Nagi {
         });
     }
 
-    pub(crate) fn pointer_absolute(&mut self, time: u32, position: Point<f64, Logical>) {
+    pub(crate) fn pointer_absolute(&mut self, time: InputTime, position: Point<f64, Logical>) {
         self.pointer_motion(time, None, |_, _| position);
     }
 
@@ -169,18 +174,19 @@ impl Nagi {
             InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),
             InputEvent::PointerMotion { event, .. } => {
                 let delta = event.delta();
+                let time = event.time();
                 self.pointer_motion(
-                    event.time_msec(),
+                    time,
                     Some(RelativeMotionEvent {
                         delta,
                         delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
+                        time,
                     }),
                     |current, _| current + delta,
                 );
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                self.pointer_motion(event.time_msec(), None, |_, bounds| {
+                self.pointer_motion(event.time(), None, |_, bounds| {
                     event.position_transformed(bounds.size) + bounds.loc.to_f64()
                 });
             }
@@ -216,9 +222,10 @@ impl Nagi {
                         button: event.button_code(),
                         state: event.state(),
                         serial,
-                        time: Event::time_msec(&event),
+                        time: event.time(),
                     },
                 );
+                self.sync_pointer_drag();
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => self.send_axis(axis_frame::<I>(&event, None)),
@@ -228,15 +235,23 @@ impl Nagi {
 
     pub(crate) fn suspend_input(&mut self, buttons: &[u32]) {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
+        let time = InputTime::from_millis(0);
         for code in keyboard.pressed_keys() {
             let serial = SERIAL_COUNTER.next_serial();
-            keyboard.input(self, code, KeyState::Released, serial, 0, |state, _, _| {
-                if state.consumed_keys.contains(&code) {
-                    FilterResult::Intercept(())
-                } else {
-                    FilterResult::Forward
-                }
-            });
+            keyboard.input(
+                self,
+                code,
+                KeyState::Released,
+                serial,
+                time,
+                |state, _, _| {
+                    if state.consumed_keys.contains(&code) {
+                        FilterResult::Intercept(())
+                    } else {
+                        FilterResult::Forward
+                    }
+                },
+            );
         }
 
         self.consumed_keys.clear();
@@ -248,10 +263,11 @@ impl Nagi {
                     button,
                     state: ButtonState::Released,
                     serial: SERIAL_COUNTER.next_serial(),
-                    time: 0,
+                    time,
                 },
             );
         }
+        self.sync_pointer_drag();
         pointer.frame(self);
     }
 
@@ -262,7 +278,7 @@ impl Nagi {
         let code = event.key_code();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time_msec(&event);
+        let time = event.time();
         let pressed = event.state() == KeyState::Pressed;
         let direct = self.direct_session();
         let action = keyboard.input(
@@ -331,7 +347,7 @@ pub(crate) fn axis_frame<I: InputBackend>(
 ) -> AxisFrame {
     let source = event.source();
     let factor = scale.as_ref().map_or(1.0, |s| s.factor);
-    let mut frame = AxisFrame::new(event.time_msec()).source(source);
+    let mut frame = AxisFrame::new(event.time()).source(source);
     for (index, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
         frame = frame.relative_direction(axis, event.relative_direction(axis));
         let steps = event.amount_v120(axis);

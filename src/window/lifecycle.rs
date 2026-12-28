@@ -2,12 +2,15 @@ use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     desktop::utils::surface_primary_scanout_output,
     output::Output,
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_surface,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, SERIAL_COUNTER, Serial, Size},
     wayland::{
         compositor::{SurfaceAttributes, with_states},
         presentation::PresentationFeedbackCachedState,
-        shell::xdg::XdgToplevelSurfaceData,
+        shell::xdg::XdgShellSurfaceUserData,
         viewporter::ViewportCachedState,
     },
 };
@@ -126,6 +129,8 @@ impl WindowState {
         let surface = toplevel.wl_surface();
         let buffered =
             with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false);
+        let committed_serial =
+            || toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
                 toplevel.with_pending_state(|state| {
@@ -140,16 +145,7 @@ impl WindowState {
                 };
                 // Only a committed acknowledgement releases the size request.
                 // A client may choose a different size or skip earlier serials.
-                let committed = with_states(surface, |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .expect("xdg toplevel data")
-                        .lock()
-                        .expect("xdg toplevel state")
-                        .current_serial
-                });
-                if committed.is_some_and(|serial| serial >= resize.serial) {
+                if committed_serial().is_some_and(|serial| serial >= resize.serial) {
                     let latest = resize.latest;
                     self.resize = None;
                     self.resize_to(latest);
@@ -157,31 +153,24 @@ impl WindowState {
             }
             (Mapping::Mapped, false) => {
                 self.window.set_activated(false);
-                toplevel.reset_initial_configure_sent();
                 self.mapping = Mapping::AwaitingCommit;
                 self.rendered.set(false);
                 self.resize = None;
                 self.measured_size = None;
             }
             (_, true) => {
-                // Smithay retains the last ack across null-buffer commits. A previous
-                // mapping's ack cannot authorize a buffer in this sequence.
-                let ack = with_states(surface, |states| {
-                    let mut role = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .expect("xdg toplevel data")
-                        .lock()
-                        .expect("xdg toplevel state");
-                    if !self.mapping.accepts_buffer(role.current_serial) {
-                        role.configured = false;
-                    }
-                    role.configured
-                });
-                if ack {
+                // A pending configure may outlive a null-buffer commit.
+                if self.mapping.accepts_buffer(committed_serial()) {
                     self.mapping = Mapping::Mapped;
                 } else {
-                    toplevel.ensure_configured();
+                    let role = toplevel
+                        .xdg_toplevel()
+                        .data::<XdgShellSurfaceUserData>()
+                        .expect("xdg toplevel data");
+                    role.xdg_surface().post_error(
+                        xdg_surface::Error::UnconfiguredBuffer,
+                        "missing initial configure acknowledgement for this mapping",
+                    );
                 }
             }
         }

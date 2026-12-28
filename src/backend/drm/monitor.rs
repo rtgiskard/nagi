@@ -45,6 +45,7 @@ fn matches_output(connector: &str, identity: Option<&Identity>, name: &str) -> b
 struct Identity {
     make: String,
     model: String,
+    serial: String,
     name: String,
 }
 
@@ -101,7 +102,12 @@ impl Identity {
                 }
             });
         let name = format!("{make} {model} {serial}");
-        Some(Self { make, model, name })
+        Some(Self {
+            make,
+            model,
+            serial,
+            name,
+        })
     }
 }
 
@@ -242,6 +248,7 @@ impl Monitor {
                 subpixel: target.subpixel.into(),
                 make: id.map_or_else(|| "Unknown".into(), |id| id.make.clone()),
                 model: id.map_or_else(|| target.name.clone(), |id| id.model.clone()),
+                serial_number: id.map_or_else(|| "Unknown".into(), |id| id.serial.clone()),
             },
         );
         output.change_current_state(

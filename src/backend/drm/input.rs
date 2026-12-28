@@ -1,5 +1,5 @@
 use smithay::reexports::input::{
-    self, Device, DeviceCapability, ScrollButtonLockState, SendEventsMode,
+    self, Device, DeviceCapability, DragLockState, ScrollButtonLockState, SendEventsMode,
 };
 
 use crate::config::input::{AccelProfile, ClickMethod, Input, ScrollMethod, TapButtonMap};
@@ -35,7 +35,15 @@ pub(super) fn configure(device: &mut Device, config: &Input) -> f64 {
         let pad = &config.touchpad;
         set!("tap", config_tap_set_enabled, pad.tap);
         set!("drag", config_tap_set_drag_enabled, pad.drag);
-        set!("drag-lock", config_tap_set_drag_lock_enabled, pad.drag_lock);
+        set!(
+            "drag-lock",
+            config_tap_set_drag_lock_enabled,
+            pad.drag_lock.map(|lock| if lock {
+                DragLockState::EnabledTimeout
+            } else {
+                DragLockState::Disabled
+            }),
+        );
         set!("dwt", config_dwt_set_enabled, pad.dwt);
         set!(
             "tap-button-map",

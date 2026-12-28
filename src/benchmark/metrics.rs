@@ -264,6 +264,7 @@ mod tests {
         states.states.insert(
             (&surface).into(),
             RenderElementState {
+                needs_capture: false,
                 visible_area: 0,
                 presentation_state: RenderElementPresentationState::Skipped,
             },
@@ -273,6 +274,7 @@ mod tests {
         states.states.insert(
             (&surface).into(),
             RenderElementState {
+                needs_capture: false,
                 visible_area: 1,
                 presentation_state: RenderElementPresentationState::Rendering { reason: None },
             },

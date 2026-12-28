@@ -86,6 +86,7 @@ pub(crate) fn collect_feedback(
                 surface,
                 output,
                 states,
+                None,
                 render_states,
                 // Only one output can present here. A retired global may
                 // still keep the previous output alive for late binds.
@@ -108,7 +109,9 @@ pub(crate) fn collect_feedback(
         window.take_presentation_feedback(
             &mut feedback,
             surface_primary_scanout_output,
-            |surface, _| surface_presentation_feedback_flags_from_states(surface, render_states),
+            |surface, _| {
+                surface_presentation_feedback_flags_from_states(surface, None, render_states)
+            },
         );
     }
     (feedback, pending)
