@@ -57,6 +57,26 @@ stops submissions until one returns; removing the card ends the session.
   Record the backend, output scale and hardware when they affect the result.
   Never take over a running desktop or its seat without explicit permission.
 
+=== Smithay commit semantics to recheck on upgrade
+
+These cases reproduce with Smithay `907cdaa` on nested Winit using SHM.
+Keep the fixes upstream: each concerns when double-buffered state becomes
+current, before Nagi projects the scene. Check the displayed pixels and the
+protocol events separately.
+
+* *Presentation feedback*: request feedback for buffer A, then commit buffer B
+  without feedback in the same dispatch, before A is drawn. Only B appears,
+  but A receives `presented` instead of `discarded`. A callback-only commit
+  without a replacement buffer must not discard pending feedback.
+* *Buffer interpretation*: attach a 240×120 buffer. Without reattaching it,
+  commit `set_buffer_scale(2)`, then commit `set_buffer_transform(90°)`.
+  The image stays 240×120 instead of becoming 120×60 and then 60×120.
+* *Subsurface placement*: map a desynchronized child above an opaque parent.
+  Set the child position to (100, 50) and commit only the parent. The child
+  stays at (0, 0). Then request `place_below(parent)` and repaint only the
+  child. It disappears before the parent commits. Position and stacking must
+  both take effect on the parent commit, regardless of child synchronization.
+
 == Nested performance benchmark
 
 Build with `make release` and run inside Wayland or X11. Compare repeated
