@@ -28,7 +28,7 @@ use smithay::{
 use crate::{
     protocol::client::ClientState,
     state::Nagi,
-    window::{SubsurfaceCount, tree_root},
+    window::{SubsurfaceCount, WindowCommit, tree_root},
 };
 
 // Delegate everything except wl_subsurface: Smithay has no role-destruction hook.
@@ -96,10 +96,22 @@ impl CompositorHandler for Nagi {
             }
             return;
         }
-        on_commit_buffer_handler::<Self>(surface);
         let window_id = if let Some(id) = self.scene.windows.id_for_surface(surface) {
-            self.commit_window(id).then_some(id)
+            match self.commit_window(id, surface) {
+                WindowCommit::Callbacks(output) if self.scene.output() == Some(&output) => {
+                    if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
+                        metrics.record_commit(Some(id), surface, at);
+                    }
+                    if let Err(error) = self.schedule_callbacks(&output) {
+                        self.fail(error);
+                    }
+                    return;
+                }
+                WindowCommit::Mapped | WindowCommit::Callbacks(_) => Some(id),
+                WindowCommit::Unmapped => None,
+            }
         } else {
+            on_commit_buffer_handler::<Self>(surface);
             if get_role(surface) == Some(XDG_POPUP_ROLE) {
                 super::xdg_shell::handle_popup_commit(&mut self.popups, surface);
             }

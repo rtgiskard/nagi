@@ -1,4 +1,5 @@
 mod lifecycle;
+pub(crate) use lifecycle::WindowCommit;
 
 use std::{borrow::Cow, collections::HashMap};
 
@@ -69,9 +70,17 @@ impl Mapping {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootSurface {
+    Plain,
+    Single,
+    Tree,
+}
+
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    root_surface: RootSurface,
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
     rendered: std::cell::Cell<bool>,
@@ -127,6 +136,7 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                root_surface: RootSurface::Single,
                 geometry: None,
                 overlap_dirty: Default::default(),
                 rendered: Default::default(),

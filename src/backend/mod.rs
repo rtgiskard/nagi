@@ -38,6 +38,7 @@ impl Backend {
 
 impl Nagi {
     pub fn request_redraw(&mut self) {
+        self.frame_clock.settled = false;
         match &mut self.backend {
             Some(Backend::Winit(backend)) => backend.window().request_redraw(),
             Some(Backend::Drm(backend)) => backend.request_redraw(),

@@ -16,6 +16,8 @@ pub(crate) struct FrameClock {
     next_callback: Option<Instant>,
     callback_due: Option<Instant>,
     redraw_due: Option<Instant>,
+    // A pause, output removal or pending redraw invalidates scanout evidence.
+    pub(super) settled: bool,
 }
 
 impl FrameClock {
@@ -34,6 +36,7 @@ impl FrameClock {
         scrolling: bool,
         flip: bool,
     ) {
+        self.settled = !scrolling;
         // A DRM flip supplies the next opportunity without an animation timer.
         self.redraw_due = (scrolling && !flip).then(|| started + period);
     }
@@ -60,6 +63,19 @@ impl Nagi {
         self.send_callbacks(output);
         self.frame_clock.callback_due = None;
         self.frame_clock.next_callback = Some(now + self.scene.period());
+    }
+
+    pub(crate) fn schedule_callbacks(&mut self, output: &Output) -> crate::Result<()> {
+        if self.frame_clock.callback_due.is_some() {
+            return Ok(());
+        }
+        self.frame_clock
+            .wait_for_callback(Instant::now(), self.scene.period());
+        self.schedule_tick(output)
+    }
+
+    pub(crate) fn scanout_settled(&self) -> bool {
+        self.frame_clock.settled
     }
 
     pub(crate) fn finish_tick(
@@ -144,8 +160,10 @@ mod tests {
         assert_eq!(clock.deadline(), Some(next_draw + period));
         clock.sample_animation(next_draw, period, true, true);
         assert_eq!(clock.deadline(), None);
+        assert!(!clock.settled);
         clock.sample_animation(next_draw, period, true, false);
         clock.sample_animation(next_draw, period, false, false);
         assert_eq!(clock.deadline(), None);
+        assert!(clock.settled);
     }
 }

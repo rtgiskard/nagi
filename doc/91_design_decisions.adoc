@@ -245,6 +245,15 @@ actually needs a submission.
   output removal, cancel pending ticks and retire in-flight feedback. Resume
   with fresh output state and a full repaint, not the old buffer history.
 
+The current fast path reuses the last render result for a visible toplevel
+when only frame callbacks need service. It requires unchanged visual geometry,
+default regions, buffer scale and transform, and no viewport crop or destination
+on either commit. Buffer assignment, offset, damage or presentation requests
+require the normal path, as do subsurfaces: a parent commit can apply
+synchronized child state without a new parent buffer. Pending redraws,
+animation, suspension and a change of output also prevent reuse. Both paths
+process committed configure acknowledgements.
+
 ==== Replacing the window space
 
 Repeatedly mapping each window to scroll the view makes Smithay search,

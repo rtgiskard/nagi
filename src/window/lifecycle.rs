@@ -1,13 +1,52 @@
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state,
+    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    desktop::utils::surface_primary_scanout_output,
     output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, SERIAL_COUNTER, Serial, Size},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+    wayland::{
+        compositor::{SurfaceAttributes, with_states},
+        presentation::PresentationFeedbackCachedState,
+        shell::xdg::XdgToplevelSurfaceData,
+        viewporter::ViewportCachedState,
+    },
 };
 
-use super::{Mapping, Resize, SubsurfaceCount, WindowGeometry, WindowId, WindowState};
+use super::{Mapping, Resize, RootSurface, SubsurfaceCount, WindowGeometry, WindowId, WindowState};
 use crate::state::Nagi;
+
+pub(crate) enum WindowCommit {
+    Unmapped,
+    Mapped,
+    Callbacks(Output),
+}
+
+impl RootSurface {
+    // Only consecutive plain commits can skip redraw. In particular, destroying
+    // a wp_viewport resets the *current* state to default on the next commit.
+    fn update(
+        &mut self,
+        attrs: &SurfaceAttributes,
+        viewport: &ViewportCachedState,
+        has_children: bool,
+    ) -> bool {
+        let next = if has_children {
+            Self::Tree
+        } else if attrs.input_region.is_none()
+            && attrs.opaque_region.is_none()
+            && attrs.buffer_scale == 1
+            && attrs.buffer_transform
+                == smithay::reexports::wayland_server::protocol::wl_output::Transform::Normal
+            && viewport.src.is_none()
+            && viewport.dst.is_none()
+        {
+            Self::Plain
+        } else {
+            Self::Single
+        };
+        std::mem::replace(self, next) == Self::Plain && next == Self::Plain
+    }
+}
 
 impl WindowState {
     fn resize_to(&mut self, size: Option<Size<i32, Logical>>) {
@@ -23,6 +62,42 @@ impl WindowState {
                 latest: size,
             });
         }
+    }
+
+    // Inspect the applied commit before Smithay takes its buffer assignment.
+    // Compare both sides of a region/transform change without copying regions.
+    fn callback_output(&mut self, surface: &WlSurface, settled: bool) -> Option<Output> {
+        let output = with_states(surface, |states| {
+            let mut guard = states.cached_state.get::<SurfaceAttributes>();
+            let attrs = guard.current();
+            let callbacks_only = self.root_surface.update(
+                attrs,
+                states.cached_state.get::<ViewportCachedState>().current(),
+                states
+                    .data_map
+                    .get::<SubsurfaceCount>()
+                    .is_some_and(|count| count.0.get() != 0),
+            );
+            if !settled
+                || !callbacks_only
+                || !self.rendered.get()
+                || attrs.buffer.is_some()
+                || attrs.buffer_delta.is_some()
+                || !attrs.damage.is_empty()
+                || attrs.frame_callbacks.is_empty()
+                || !states
+                    .cached_state
+                    .get::<PresentationFeedbackCachedState>()
+                    .current()
+                    .callbacks
+                    .is_empty()
+            {
+                return None;
+            }
+            surface_primary_scanout_output(surface, states)
+        })?;
+        // Window::geometry accesses surface state, so query outside with_states.
+        (self.geometry?.visual == self.window.geometry()).then_some(output)
     }
 
     // Content, opacity, sampling and input can change without moving the root.
@@ -115,7 +190,8 @@ impl WindowState {
 }
 
 impl Nagi {
-    pub(crate) fn commit_window(&mut self, id: WindowId) -> bool {
+    pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) -> WindowCommit {
+        let settled = self.scanout_settled();
         let state = self
             .scene
             .windows
@@ -123,7 +199,12 @@ impl Nagi {
             .get_mut(&id)
             .expect("registered surface");
         let was_mapped = matches!(state.mapping, Mapping::Mapped);
+        let callback_output = state.callback_output(surface, settled);
+        on_commit_buffer_handler::<Self>(surface);
         state.commit(&self.scene.layout);
+        if let Some(output) = callback_output {
+            return WindowCommit::Callbacks(output);
+        }
         let mapped = matches!(state.mapping, Mapping::Mapped);
         if mapped && !was_mapped {
             // The output may have changed since the initial configure.
@@ -134,16 +215,8 @@ impl Nagi {
                     .map(|s| s.to_i32_round()),
             );
         }
-        if mapped {
-            let tree = with_states(state.toplevel().wl_surface(), |states| {
-                states
-                    .data_map
-                    .get::<SubsurfaceCount>()
-                    .is_some_and(|count| count.0.get() != 0)
-            });
-            if state.refresh_geometry(tree) {
-                self.scene.invalidate_window();
-            }
+        if mapped && state.refresh_geometry(state.root_surface == RootSurface::Tree) {
+            self.scene.invalidate_window();
         }
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
@@ -156,7 +229,11 @@ impl Nagi {
         } else if mapped {
             self.invalidate_pointer();
         }
-        mapped
+        if mapped {
+            WindowCommit::Mapped
+        } else {
+            WindowCommit::Unmapped
+        }
     }
 
     pub(crate) fn update_window_tree(&mut self, id: WindowId) -> bool {
@@ -305,5 +382,65 @@ impl Nagi {
             self.mapping_changed(previous);
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::{reexports::wayland_server::protocol::wl_output::Transform, utils::Rectangle};
+
+    #[test]
+    fn cropping_scaling_and_unsetting_a_viewport_require_redraw() {
+        let attrs = SurfaceAttributes::default();
+        let unset = ViewportCachedState::default();
+        let src = Rectangle::new((0.5, 1.0).into(), (40.0, 30.0).into());
+        let dst = (80, 60).into();
+        for viewport in [
+            ViewportCachedState {
+                src: Some(src),
+                dst: None,
+            },
+            ViewportCachedState {
+                src: None,
+                dst: Some(dst),
+            },
+            ViewportCachedState {
+                src: Some(src),
+                dst: Some(dst),
+            },
+        ] {
+            let mut root = RootSurface::Plain;
+            assert!(!root.update(&attrs, &viewport, false));
+            assert!(!root.update(&attrs, &unset, false));
+            assert!(root.update(&attrs, &unset, false));
+        }
+    }
+
+    #[test]
+    fn complex_content_does_not_imply_a_changing_surface_tree() {
+        let mut attrs = SurfaceAttributes::default();
+        let viewport = ViewportCachedState::default();
+        let mut root = RootSurface::Plain;
+        let mut content = |attrs: &SurfaceAttributes, viewport: &ViewportCachedState| {
+            assert!(!root.update(attrs, viewport, false));
+            assert!(root != RootSurface::Tree);
+        };
+        attrs.opaque_region = Some(Default::default());
+        content(&attrs, &viewport);
+        attrs.opaque_region = None;
+        attrs.buffer_scale = 2;
+        content(&attrs, &viewport);
+        attrs.buffer_scale = 1;
+        attrs.buffer_transform = Transform::_90;
+        content(&attrs, &viewport);
+        attrs.buffer_transform = Transform::Normal;
+        let mut scaled = viewport;
+        scaled.dst = Some((200, 100).into());
+        content(&attrs, &scaled);
+        assert!(!root.update(&attrs, &viewport, true));
+        assert!(root == RootSurface::Tree);
+        assert!(!root.update(&attrs, &viewport, false));
+        assert!(root.update(&attrs, &viewport, false));
     }
 }
