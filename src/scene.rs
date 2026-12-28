@@ -59,6 +59,10 @@ pub(crate) struct Scene {
     // client buffers. Both vectors are bounded by the peak number in view.
     visible: Vec<Projection>,
     departed: Vec<WindowId>,
+    // Output membership can change between draws while a flip is pending.
+    synced: Vec<WindowId>,
+    output_epoch: bool,
+    reach: std::cell::Cell<Option<Reach>>,
     scroll: Option<Scroll>,
 }
 
@@ -95,7 +99,53 @@ impl Projection {
     }
 }
 
-impl WindowGeometry {
+// Horizontal extent relative to a column anchor, not the requested tile size.
+// A popup or an unacknowledged resize can extend past either edge.
+#[derive(Clone, Copy, Default)]
+struct Reach {
+    left: f64,
+    right: f64,
+}
+
+impl Reach {
+    fn extent(geometry: WindowGeometry) -> Self {
+        let x = f64::from(geometry.bounds.loc.x) - f64::from(geometry.visual.loc.x);
+        Self {
+            left: -x,
+            right: x + f64::from(geometry.bounds.size.w),
+        }
+    }
+
+    fn include(&mut self, geometry: WindowGeometry) {
+        let extent = Self::extent(geometry);
+        self.left = self.left.max(extent.left);
+        self.right = self.right.max(extent.right);
+    }
+
+    // Only shrinking a previous maximum can require finding a new owner.
+    fn updated(mut self, old: Option<WindowGeometry>, new: Option<WindowGeometry>) -> Option<Self> {
+        let next = new.map(Self::extent).unwrap_or_default();
+        if let Some(old) = old {
+            let old = Self::extent(old);
+            if (old.left == self.left && next.left < self.left)
+                || (old.right == self.right && next.right < self.right)
+            {
+                return None;
+            }
+        }
+        self.left = self.left.max(next.left);
+        self.right = self.right.max(next.right);
+        Some(self)
+    }
+
+    fn columns(self, layout: &LayoutState, scale: f64, min: f64, max: f64) -> (usize, usize) {
+        // Root alignment, popup alignment and final surface edge rounding.
+        let slack = 1.5 / scale;
+        layout.horizontal_column_range(min - self.right - slack, max + self.left + slack)
+    }
+}
+
+impl crate::window::WindowGeometry {
     fn root(&self, anchor: Point<f64, Logical>, view: f64) -> Point<f64, Logical> {
         anchor - Point::from((view, 0.0)) - self.visual.loc.to_f64()
     }
@@ -175,8 +225,12 @@ impl Scene {
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
         self.local_changes = true;
         // Internal movement affects grabs and output membership even if the
-        // cached root projection is still valid.
-        self.projection_dirty |= old != new;
+        // cached root projection and column search range are still valid.
+        if old != new {
+            self.projection_dirty = true;
+            self.reach
+                .set(self.reach.get().and_then(|r| r.updated(old, new)));
+        }
     }
 
     pub fn period(&self) -> Duration {
@@ -240,6 +294,18 @@ impl Scene {
             .map(|id| self.windows.get(id))
     }
 
+    fn columns(&self, min: f64, max: f64) -> (usize, usize) {
+        let reach = self.reach.get().unwrap_or_else(|| {
+            let mut reach = Reach::default();
+            for id in self.layout.ids() {
+                reach.include(self.windows.projected_window(id).geometry);
+            }
+            self.reach.set(Some(reach));
+            reach
+        });
+        reach.columns(&self.layout, self.scale, min, max)
+    }
+
     // An implicit grab keeps its original recipient even after it scrolls
     // out of view. Only fall back to layout when no current projection exists.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
@@ -277,7 +343,8 @@ impl Scene {
             let view = self.view_x();
             let bounds = self.bounds.expect("configured output");
             let width = f64::from(bounds.size.w) / self.scale;
-            for (id, rect) in self.layout.placements() {
+            let (first, last) = self.columns(view, view + width);
+            for (id, rect) in self.layout.placements_in_columns(first, last) {
                 let entry = self.windows.projected_window(id);
                 let candidate = entry
                     .geometry
@@ -313,13 +380,17 @@ impl Scene {
         // Input can precede the next render. Query the new positions lazily
         // without changing the previous frame's callback eligibility.
         let view = self.view_x();
-        self.layout.placements().find_map(|(id, rect)| {
-            let entry = self.windows.projected_window(id);
-            entry
-                .geometry
-                .project(id, rect.loc, view, self.scale, (position.x, position.x))?
-                .hit(entry.window, position, self.scale)
-        })
+        let point = view + position.x;
+        let (first, last) = self.columns(point, point);
+        self.layout
+            .placements_in_columns(first, last)
+            .find_map(|(id, rect)| {
+                let entry = self.windows.projected_window(id);
+                entry
+                    .geometry
+                    .project(id, rect.loc, view, self.scale, (position.x, position.x))?
+                    .hit(entry.window, position, self.scale)
+            })
     }
 
     pub fn sync_outputs(&mut self) {
@@ -332,11 +403,18 @@ impl Scene {
             return;
         };
         let view = self.view_x();
-        for (id, rect) in self.layout.placements() {
-            if !self.windows.take_overlap(id) && !all {
+        let (first, last) = self.columns(view, view + f64::from(bounds.size.w) / self.scale);
+        let previous = self.synced.len();
+        // Only compare against the immediately preceding set. One bit is
+        // enough to distinguish survivors without a pass to clear marks.
+        self.output_epoch = !self.output_epoch;
+        for (id, rect) in self.layout.placements_in_columns(first, last) {
+            let entry = self.windows.projected_window(id);
+            entry.last_output_epoch.set(self.output_epoch);
+            self.synced.push(id);
+            if !entry.overlap_dirty.take() && !all {
                 continue;
             }
-            let entry = self.windows.projected_window(id);
             let root = entry.geometry.root(rect.loc, view);
             surfaces::sync(
                 entry.window,
@@ -346,12 +424,18 @@ impl Scene {
                 output,
             );
         }
+        for id in self.synced.drain(..previous) {
+            if let Some(window) = self.windows.departed_candidate(id, self.output_epoch) {
+                window.with_surfaces(|surface, _| output.leave(surface));
+            }
+        }
         if all {
             output.cleanup();
         }
     }
 
     pub fn leave(&mut self, id: WindowId) {
+        self.synced.retain(|&item| item != id);
         self.visible.retain(|item| item.id != id);
         self.departed.retain(|departed| *departed != id);
         if let Some(output) = &self.output {
@@ -369,6 +453,7 @@ impl Scene {
         for item in &self.visible {
             self.windows.rendered(item.id).set(false);
         }
+        self.synced.clear();
         self.visible.clear();
         self.departed.clear();
         self.output = None;
@@ -382,6 +467,65 @@ impl Scene {
 mod tests {
     use super::*;
 
+    #[test]
+    fn internal_motion_invalidates_grabs_without_moving_the_root() {
+        let mut scene = Scene::default();
+        let geometry = WindowGeometry {
+            visual: Rectangle::from_size((300, 200).into()),
+            bounds: Rectangle::new((-50, 0).into(), (400, 200).into()),
+        };
+        scene.reach.set(Some(Reach::extent(geometry)));
+        let epoch = scene.geometry_epoch();
+        scene.invalidate_window(Some(geometry), Some(geometry));
+        assert_ne!(scene.geometry_epoch(), epoch);
+        assert!(scene.local_changes && !scene.projection_dirty);
+        let mut wider = geometry;
+        wider.bounds.size.w += 200;
+        scene.invalidate_window(Some(geometry), Some(wider));
+        assert_eq!(scene.reach.get().unwrap().right, 550.);
+        scene.invalidate_window(Some(wider), Some(geometry));
+        assert!(scene.reach.get().is_none());
+    }
+
+    #[test]
+    fn distant_surface_extents_survive_viewport_and_point_culling() {
+        let mut layout = LayoutState::default();
+        layout.set_viewport((1200.0, 800.0).into());
+        for id in 1..=12 {
+            layout.insert_window(WindowId::from_raw(id));
+        }
+        layout.focus_window(WindowId::from_raw(6));
+        let view = layout.view_x();
+        let mut reach = Reach::default();
+        reach.include(crate::window::WindowGeometry {
+            visual: Rectangle::new((20, 0).into(), (600, 400).into()),
+            bounds: Rectangle::new((-1380, 0).into(), (3400, 400).into()),
+        });
+        // Column anchors 3 strides away are outside the viewport, but their
+        // right and left overhangs respectively cover the queried points.
+        for (id, x) in [(3, 400.), (9, 800.)] {
+            for (min, max) in [(view, view + 1200.), (view + x, view + x)] {
+                let (first, last) = reach.columns(&layout, 1.25, min, max);
+                let mut items = layout.placements_in_columns(first, last);
+                assert_eq!(items.next().unwrap().0, WindowId::from_raw(6));
+                assert!(items.any(|(key, _)| key == WindowId::from_raw(id)));
+                assert!(first > 0 && last < 12);
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_alignment_can_move_a_surface_across_the_query_edge() {
+        let mut layout = LayoutState::default();
+        layout.set_viewport((1200., 800.).into());
+        layout.insert_window(WindowId::from_raw(1));
+        let reach = Reach {
+            left: 0.,
+            right: 600.,
+        };
+        assert_eq!(reach.columns(&layout, 1.25, 600.2, 600.2), (0, 1));
+        assert_eq!(reach.columns(&layout, 1.25, -0.2, -0.2), (0, 1));
+    }
     #[test]
     fn interrupted_scroll_starts_at_last_sample_and_lands_exactly() {
         let start = Instant::now();

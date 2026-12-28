@@ -157,25 +157,47 @@ impl LayoutState {
         Rectangle::new((x, y).into(), (size.w, height).into())
     }
 
-    pub fn placements(&self) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+    pub fn placements_in_columns(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
         let size = self.new_window_size();
         let focused = self.focused_window();
         let columns = &self.workspace.columns;
         let active = self.workspace.focused_column;
+        let first = first.min(columns.len());
+        let last = last.min(columns.len()).max(first);
         let positions = move |index: usize, row: usize| {
             (columns[index].windows[row], self.tile(index, row, size))
         };
-        let front = focused.map(|_| positions(active, columns[active].focused));
+        let front = (first..last)
+            .contains(&active)
+            .then(|| positions(active, columns[active].focused));
         front
             .into_iter()
-            .chain(columns.iter().enumerate().rev().flat_map(move |(i, col)| {
-                col.windows
+            .chain((first..last).rev().flat_map(move |i| {
+                columns[i]
+                    .windows
                     .iter()
                     .enumerate()
                     .rev()
                     .filter(move |(_, id)| Some(**id) != focused)
                     .map(move |(row, _)| positions(i, row))
             }))
+    }
+
+    pub fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
+        let Some(size) = self.new_window_size() else {
+            return (0, 0);
+        };
+        let stride = size.w + self.gap;
+        if max_x < 0.0 {
+            return (0, 0);
+        }
+        let first = (min_x / stride).ceil() as usize;
+        let last = ((max_x / stride).floor() as usize + 1).min(self.workspace.columns.len());
+        (first.min(last), last)
     }
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
@@ -234,10 +256,9 @@ mod tests {
         let tile = layout.geometry(lower).unwrap();
         assert_eq!(tile.loc, (616., 408.).into());
         assert_eq!(tile.size, (600., 368.).into());
-        assert!(
-            layout
-                .placements()
-                .any(|(id, rect)| id == lower && rect == tile)
+        assert_eq!(
+            layout.placements_in_columns(1, 2).next(),
+            Some((lower, tile))
         );
     }
 
@@ -248,9 +269,11 @@ mod tests {
             layout.set_viewport((120., height).into());
             let tile = layout.geometry(layout.focused_window().unwrap()).unwrap();
             assert!(tile.size.h > 0. && tile.loc.y + tile.size.h <= height);
+            let (first, last) =
+                layout.horizontal_column_range(layout.view_x(), layout.view_x() + 120.);
             assert!(
                 layout
-                    .placements()
+                    .placements_in_columns(first, last)
                     .any(|(id, _)| Some(id) == layout.focused_window())
             );
         }
@@ -279,7 +302,7 @@ mod tests {
         let center = original.loc.x - layout.view_x();
         let left = layout.focus_direction(FocusDirection::Left).unwrap();
         assert_eq!(layout.geometry(last), Some(original));
-        assert_eq!(layout.placements().next().unwrap().0, left);
+        assert_eq!(layout.placements_in_columns(0, 3).next().unwrap().0, left);
         assert_eq!(
             layout.geometry(left).unwrap().loc.x - layout.view_x(),
             center

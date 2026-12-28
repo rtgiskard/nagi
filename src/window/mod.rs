@@ -84,6 +84,7 @@ struct WindowState {
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
     rendered: std::cell::Cell<bool>,
+    last_output_epoch: std::cell::Cell<bool>,
     resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
 }
@@ -103,6 +104,8 @@ pub(crate) struct ProjectedWindow<'a> {
     pub window: &'a Window,
     pub geometry: WindowGeometry,
     pub rendered: &'a std::cell::Cell<bool>,
+    pub last_output_epoch: &'a std::cell::Cell<bool>,
+    pub overlap_dirty: &'a std::cell::Cell<bool>,
 }
 
 impl WindowState {
@@ -132,6 +135,7 @@ impl WindowRegistry {
                 geometry: None,
                 overlap_dirty: Default::default(),
                 rendered: Default::default(),
+                last_output_epoch: Default::default(),
                 resize: None,
                 measured_size: None,
             },
@@ -148,11 +152,14 @@ impl WindowRegistry {
             window: &state.window,
             geometry: state.geometry.expect("mapped window geometry"),
             rendered: &state.rendered,
+            last_output_epoch: &state.last_output_epoch,
+            overlap_dirty: &state.overlap_dirty,
         }
     }
 
-    pub(crate) fn take_overlap(&self, id: WindowId) -> bool {
-        self.windows[&id].overlap_dirty.take()
+    pub(crate) fn departed_candidate(&self, id: WindowId, epoch: bool) -> Option<&Window> {
+        let state = &self.windows[&id];
+        (state.last_output_epoch.get() != epoch).then_some(&state.window)
     }
 
     pub(crate) fn rendered(&self, id: WindowId) -> &std::cell::Cell<bool> {
