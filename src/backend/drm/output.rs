@@ -3,17 +3,21 @@ use std::time::Duration;
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Fourcc, Modifier,
             dmabuf::Dmabuf,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
-        drm::{DrmDevice, DrmDeviceFd, DrmEventMetadata, DrmEventTime, GbmBufferedSurface},
-        renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmEventMetadata, DrmEventTime,
+            compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
+            exporter::gbm::GbmFramebufferExporter,
+        },
+        renderer::{Bind, element::AsRenderElements, gles::GlesRenderer},
     },
     desktop::utils::OutputPresentationFeedback,
     output::{Mode, Output, PhysicalProperties},
     reexports::{
-        drm::control::{self, Device, ModeTypeFlags, connector, crtc},
+        drm::control::{self, Device, ModeFlags, ModeTypeFlags, connector, crtc},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
         wayland_server::backend::GlobalId,
     },
@@ -53,8 +57,17 @@ pub(super) fn select(device: &DrmDevice, current: Option<&Monitor>) -> Result<Op
         let Some(&mode) = info
             .modes()
             .iter()
+            .filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE))
             .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| info.modes().first())
+            .or_else(|| {
+                info.modes()
+                    .iter()
+                    .filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE))
+                    .max_by_key(|mode| {
+                        let (width, height) = mode.size();
+                        (u32::from(width) * u32::from(height), mode.vrefresh())
+                    })
+            })
         else {
             continue;
         };
@@ -121,10 +134,13 @@ impl Monitor {
 }
 
 pub(super) struct Scanout {
-    surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, OutputPresentationFeedback>,
-    damage: OutputDamageTracker,
+    compositor: DrmCompositor<
+        GbmAllocator<DrmDeviceFd>,
+        GbmFramebufferExporter<DrmDeviceFd>,
+        OutputPresentationFeedback,
+        DrmDeviceFd,
+    >,
     elements: Vec<render::FrameElement>,
-    damage_clips: bool,
     refresh: Refresh,
     flip_pending: bool,
     pub dirty: bool,
@@ -139,25 +155,49 @@ impl Scanout {
     ) -> Result<Self> {
         let target = &monitor.target;
         let surface = device.create_surface(target.crtc, target.mode, &[target.connector])?;
-        // GBM builds a property blob for every supplied damage list, even if
-        // the plane cannot use it. Probe once per scanout, not once per frame.
-        let damage_clips = device.is_atomic()
-            && device.get_properties(surface.plane()).is_ok_and(|props| {
-                props.iter().any(|(&id, _)| {
-                    device
-                        .get_property(id)
-                        .is_ok_and(|p| p.name() == c"FB_DAMAGE_CLIPS")
-                })
-            });
-        let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let allocator = GbmAllocator::new(
+            gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
         let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
             .ok_or("GLES cannot render to dma-buf")?;
-        let surface = GbmBufferedSurface::new(
+        let compositor = match DrmCompositor::new(
+            &monitor.output,
             surface,
+            None,
             allocator,
-            &[Fourcc::Argb8888, Fourcc::Abgr8888],
+            GbmFramebufferExporter::new(gbm.clone(), None),
+            [Fourcc::Argb8888, Fourcc::Abgr8888],
             formats.iter().copied(),
-        )?;
+            device.cursor_size(),
+            Some(gbm.clone()),
+        ) {
+            Ok(compositor) => compositor,
+            Err(_) => {
+                // Some drivers advertise render modifiers that cannot be
+                // scanned out on the selected primary plane. Retry with the
+                // linear/invalid modifier path before rejecting the output.
+                let mut retry = |format| -> Result<_> {
+                    let surface =
+                        device.create_surface(target.crtc, target.mode, &[target.connector])?;
+                    Ok(DrmCompositor::with_format(
+                        &monitor.output,
+                        surface,
+                        None,
+                        GbmAllocator::new(
+                            gbm.clone(),
+                            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                        ),
+                        GbmFramebufferExporter::new(gbm.clone(), None),
+                        format,
+                        [Modifier::Invalid],
+                        device.cursor_size(),
+                        Some(gbm.clone()),
+                    )?)
+                };
+                retry(Fourcc::Argb8888).or_else(|_| retry(Fourcc::Abgr8888))?
+            }
+        };
         let rate = Mode::from(target.mode).refresh;
         let refresh = if rate > 0 {
             Refresh::fixed(Duration::from_secs_f64(1000.0 / rate as f64))
@@ -165,10 +205,8 @@ impl Scanout {
             Refresh::Unknown
         };
         Ok(Self {
-            surface,
-            damage: OutputDamageTracker::from_output(&monitor.output),
+            compositor,
             elements: Vec::new(),
-            damage_clips,
             refresh,
             flip_pending: false,
             dirty: true,
@@ -176,7 +214,7 @@ impl Scanout {
     }
 
     pub fn crtc(&self) -> crtc::Handle {
-        self.surface.crtc()
+        self.compositor.crtc()
     }
 
     pub fn ready(&self) -> bool {
@@ -192,25 +230,33 @@ impl Scanout {
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> Result<crate::backend::FrameOutcome> {
         self.dirty = false;
+        self.elements.clear();
         cursor.prepare(renderer, position, &mut self.elements)?;
-        let (mut buffer, age) = self.surface.next_buffer()?;
-        let mut framebuffer = renderer.bind(&mut buffer)?;
-        let frame = render::compose(
-            output,
-            scene,
+        let scale = output.current_scale().fractional_scale().into();
+        for item in scene.render_candidates() {
+            self.elements
+                .extend(item.window.render_elements::<render::FrameElement>(
+                    renderer,
+                    item.origin,
+                    scale,
+                    1.0,
+                ));
+        }
+        let frame = self.compositor.render_frame(
             renderer,
-            &mut framebuffer,
-            age.into(),
-            &mut self.damage,
-            &mut self.elements,
+            &self.elements,
+            [0.06, 0.07, 0.12, 1.0],
+            FrameFlags::DEFAULT,
         )?;
         let (mut feedback, pending) = collect_feedback(scene, output, &frame.states, &cursor.image);
         cursor.finish_frame(output, &frame.states, &mut feedback);
-        // Smithay discards unpresented callbacks on drop, including on pause.
-        if let Some(damage) = frame.damage.filter(|d| !d.is_empty()) {
-            let clips = self.damage_clips.then(|| damage.clone());
-            self.surface
-                .queue_buffer(Some(frame.sync), clips, feedback)?;
+        if !frame.is_empty {
+            if frame.needs_sync()
+                && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+            {
+                primary.sync.wait()?;
+            }
+            self.compositor.queue_frame(feedback)?;
             self.flip_pending = true;
         }
         Ok(crate::backend::FrameOutcome {
@@ -220,7 +266,7 @@ impl Scanout {
     }
 
     pub fn complete(&mut self, metadata: Option<DrmEventMetadata>) -> Result<()> {
-        let Some(mut feedback) = self.surface.frame_submitted()? else {
+        let Some(mut feedback) = self.compositor.frame_submitted()? else {
             return Ok(());
         };
         self.flip_pending = false;
