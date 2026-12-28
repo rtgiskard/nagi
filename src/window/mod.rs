@@ -72,13 +72,36 @@ impl Mapping {
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    geometry: Option<WindowGeometry>,
+    overlap_dirty: std::cell::Cell<bool>,
+    rendered: std::cell::Cell<bool>,
+    previous: std::cell::Cell<bool>,
     resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct WindowGeometry {
+    pub visual: smithay::utils::Rectangle<i32, Logical>,
+    pub bounds: smithay::utils::Rectangle<i32, Logical>,
 }
 
 struct Resize {
     serial: Serial,
     latest: Option<Size<i32, Logical>>,
+}
+
+pub(crate) struct ProjectedWindow<'a> {
+    pub window: &'a Window,
+    pub geometry: WindowGeometry,
+    rendered: &'a std::cell::Cell<bool>,
+    previous: &'a std::cell::Cell<bool>,
+}
+
+impl ProjectedWindow<'_> {
+    pub fn mark_candidate(&self, visible: bool) {
+        self.previous.set(self.rendered.replace(visible));
+    }
 }
 
 impl WindowState {
@@ -104,6 +127,10 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                geometry: None,
+                overlap_dirty: Default::default(),
+                rendered: Default::default(),
+                previous: Default::default(),
                 resize: None,
                 measured_size: None,
             },
@@ -112,6 +139,26 @@ impl WindowRegistry {
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {
         &self.windows[&id].window
+    }
+
+    pub(crate) fn projected_window(&self, id: WindowId) -> ProjectedWindow<'_> {
+        let state = &self.windows[&id];
+        ProjectedWindow {
+            window: &state.window,
+            geometry: state.geometry.expect("mapped window geometry"),
+            rendered: &state.rendered,
+            previous: &state.previous,
+        }
+    }
+
+    pub(crate) fn take_overlap(&self, id: WindowId) -> bool {
+        self.windows[&id].overlap_dirty.take()
+    }
+
+    pub(crate) fn feedback_window(&self, id: WindowId, include_departed: bool) -> Option<&Window> {
+        let state = &self.windows[&id];
+        (state.rendered.get() || (include_departed && state.previous.get()))
+            .then_some(&state.window)
     }
 
     pub(crate) fn begin_measurement(&mut self) {

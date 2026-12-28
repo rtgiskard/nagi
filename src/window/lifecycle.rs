@@ -6,7 +6,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use super::{Mapping, Resize, WindowId, WindowState};
+use super::{Mapping, Resize, SubsurfaceCount, WindowGeometry, WindowId, WindowState};
 use crate::state::Nagi;
 
 impl WindowState {
@@ -23,6 +23,27 @@ impl WindowState {
                 latest: size,
             });
         }
+    }
+
+    // Content, opacity, sampling and input can change without moving the root.
+    // Popups have their own invalidation; child positions cannot be inferred
+    // from the root's bounds even when the overall box stays the same.
+    fn refresh_geometry(&mut self, tree: bool) -> bool {
+        let previous_bounds = (!tree).then(|| self.window.bbox());
+        self.window.on_commit();
+        let visual = self.window.geometry();
+        if let Some(bounds) = previous_bounds
+            && bounds == self.window.bbox()
+            && self.geometry.is_some_and(|old| old.visual == visual)
+        {
+            return false;
+        }
+        self.geometry = Some(WindowGeometry {
+            visual,
+            bounds: self.window.bbox_with_popups(),
+        });
+        self.overlap_dirty.set(true);
+        true
     }
 
     fn commit(&mut self, layout: &crate::layout::LayoutState) {
@@ -63,6 +84,8 @@ impl WindowState {
                 self.window.set_activated(false);
                 toplevel.reset_initial_configure_sent();
                 self.mapping = Mapping::AwaitingCommit;
+                self.rendered.set(false);
+                self.previous.set(false);
                 self.resize = None;
                 self.measured_size = None;
             }
@@ -102,37 +125,53 @@ impl Nagi {
         let was_mapped = matches!(state.mapping, Mapping::Mapped);
         state.commit(&self.scene.layout);
         let mapped = matches!(state.mapping, Mapping::Mapped);
+        if mapped && !was_mapped {
+            // The output may have changed since the initial configure.
+            state.resize_to(
+                self.scene
+                    .layout
+                    .new_window_size()
+                    .map(|s| s.to_i32_round()),
+            );
+        }
         if mapped {
-            state.window.on_commit();
+            let tree = with_states(state.toplevel().wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<SubsurfaceCount>()
+                    .is_some_and(|count| count.0.get() != 0)
+            });
+            if state.refresh_geometry(tree) {
+                self.scene.invalidate_window();
+            }
         }
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
             if mapped {
                 self.scene.layout.insert_window(id);
-                // The output may have changed since the initial configure.
-                state.resize_to(
-                    self.scene
-                        .layout
-                        .new_window_size()
-                        .map(|s| s.to_i32_round()),
-                );
             } else {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
         } else if mapped {
-            self.invalidate_scene();
+            self.invalidate_pointer();
         }
         mapped
     }
 
     pub(crate) fn update_window_tree(&mut self, id: WindowId) -> bool {
-        let state = &self.scene.windows.windows[&id];
+        let state = self
+            .scene
+            .windows
+            .windows
+            .get_mut(&id)
+            .expect("registered window");
         if !matches!(state.mapping, Mapping::Mapped) {
             return false;
         }
-        state.window.on_commit();
-        self.invalidate_scene();
+        state.refresh_geometry(true);
+        self.scene.invalidate_window();
+        self.invalidate_pointer();
         if self.benchmark.is_some() {
             self.scene.windows.measure_resize(id);
         }
@@ -217,6 +256,7 @@ impl Nagi {
     }
 
     fn unmap_window(&mut self, id: WindowId) {
+        self.scene.windows.windows.get_mut(&id).unwrap().geometry = None;
         self.scene.leave(id);
         self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {

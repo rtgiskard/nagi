@@ -26,7 +26,7 @@ pub fn compose<'a>(
     elements: &mut Vec<FrameElement>,
 ) -> crate::Result<RenderOutputResult<'a>> {
     let scale = output.current_scale().fractional_scale().into();
-    for item in scene.visible() {
+    for item in scene.render_candidates() {
         elements.extend(item.window.render_elements::<FrameElement>(
             renderer,
             item.origin,
