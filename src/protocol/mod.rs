@@ -13,11 +13,12 @@ use smithay::{
         pointer::Focus,
     },
     reexports::wayland_server::{
-        Resource,
+        Client, Resource,
         protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
     },
     utils::{IsAlive, SERIAL_COUNTER, Serial},
     wayland::{
+        compositor::CompositorClientState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
@@ -32,6 +33,13 @@ use smithay::{
 };
 
 use crate::state::Nagi;
+
+pub(crate) fn client_compositor_state(client: &Client) -> &CompositorClientState {
+    &client
+        .get_data::<client::ClientState>()
+        .expect("client state")
+        .compositor_state
+}
 
 impl SeatHandler for Nagi {
     type KeyboardFocus = WlSurface;

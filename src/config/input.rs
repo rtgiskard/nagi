@@ -14,6 +14,7 @@ pub(crate) struct Input {
     pub trackpoint: Pointer,
     pub trackball: Pointer,
     pub touch: Absolute,
+    pub tablet: Tablet,
 }
 
 impl Group for Input {
@@ -25,6 +26,7 @@ impl Group for Input {
             "trackpoint" => decoder.group(setting, &mut self.trackpoint),
             "trackball" => decoder.group(setting, &mut self.trackball),
             "touch" => decoder.group(setting, &mut self.touch),
+            "tablet" => decoder.group(setting, &mut self.tablet),
             _ => Err(setting.unknown()),
         }
     }
@@ -250,6 +252,23 @@ impl Group for Absolute {
     }
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Tablet {
+    pub absolute: Absolute,
+    pub left_handed: Option<bool>,
+}
+
+impl Group for Tablet {
+    fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+        if setting.name() == "left-handed" {
+            self.left_handed = Some(setting.switch()?);
+            Ok(())
+        } else {
+            self.absolute.set(decoder, setting)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Input, ScrollMethod};
@@ -302,9 +321,17 @@ mod tests {
 
     #[test]
     fn calibration_preserves_coefficient_order_and_output_targets() {
-        let input =
-            parse(r#"touch { map-to-output "DP-1"; calibration-matrix 0 -1 1 0.5 0 0; }"#).unwrap();
+        let input = parse(
+            r#"touch { map-to-output "DP-1"; calibration-matrix 0 -1 1 0.5 0 0; }
+               tablet { map-to-output "eDP-1"; left-handed; }"#,
+        )
+        .unwrap();
         assert_eq!(input.touch.map_to_output.as_deref(), Some("DP-1"));
+        assert_eq!(
+            input.tablet.absolute.map_to_output.as_deref(),
+            Some("eDP-1")
+        );
+        assert_eq!(input.tablet.left_handed, Some(true));
         assert_eq!(
             input.touch.calibration_matrix.unwrap(),
             [0.0, -1.0, 1.0, 0.5, 0.0, 0.0]
@@ -367,7 +394,7 @@ mod tests {
             "keyboard { xkb { options us; options de; } }",
             "touch { left-handed; }",
             "touch { calibration-matrix 1 0 0 0 1; }",
-            "touch { calibration-matrix 1 0 0 0 1 0 0; }",
+            "tablet { calibration-matrix 1 0 0 0 1 0 0; }",
         ] {
             assert!(parse(source).is_err(), "{source}");
         }

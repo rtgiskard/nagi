@@ -16,8 +16,15 @@ pub(super) fn configure(device: &mut Device, config: &Input) -> f64 {
         };
     }
 
-    if device.has_capability(DeviceCapability::Touch) {
-        let absolute = &config.touch;
+    let is_tablet = device.has_capability(DeviceCapability::TabletTool);
+    if is_tablet || device.has_capability(DeviceCapability::Touch) {
+        let absolute = if is_tablet {
+            let tablet = &config.tablet;
+            set!("left-handed", config_left_handed_set, tablet.left_handed);
+            &tablet.absolute
+        } else {
+            &config.touch
+        };
         set!(
             "off",
             config_send_events_set_mode,
@@ -30,9 +37,7 @@ pub(super) fn configure(device: &mut Device, config: &Input) -> f64 {
         );
         return 1.0;
     }
-    if device.has_capability(DeviceCapability::TabletTool)
-        || !device.has_capability(DeviceCapability::Pointer)
-    {
+    if !device.has_capability(DeviceCapability::Pointer) {
         return 1.0;
     }
 

@@ -1,16 +1,25 @@
 use smithay::{
     backend::{
-        input::{AbsolutePositionEvent, Event, InputEvent},
+        input::{
+            AbsolutePositionEvent, Event, InputEvent, ProximityState, TabletToolButtonEvent,
+            TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+        },
         libinput::LibinputInputBackend as Libinput,
     },
     reexports::{
-        input::{Device, DeviceCapability, SendEventsMode, event::touch::TouchEventSlot},
+        input::{
+            Device, DeviceCapability, SendEventsMode,
+            event::{tablet_tool::TabletToolEventTrait, touch::TouchEventSlot},
+        },
         wayland_server::Client,
     },
-    utils::{Logical, Point, Size, Transform},
+    utils::{Logical, Point, SERIAL_COUNTER, Size, Transform},
 };
 
-use super::{Direct, input};
+use super::{
+    Direct, input,
+    tablet::{Change, Motion, Tablets},
+};
 use crate::{
     input::{ScrollScale, axis_frame},
     state::Nagi,
@@ -18,12 +27,15 @@ use crate::{
 
 mod touch;
 
+// Keep only devices which need state after configuration. In particular, never
+// query udev for a tablet descriptor or a pointer class on the motion path.
 #[derive(Default)]
 pub(super) struct Devices {
     scroll: Vec<(Device, ScrollScale)>,
     touch: Vec<Device>,
     contacts: touch::Contacts<Device>,
     completed_touches: Vec<Client>,
+    pub tablets: Tablets,
 }
 
 impl Direct {
@@ -89,7 +101,10 @@ impl Nagi {
             if self.direct().devices.touch.is_empty() {
                 self.seat.add_touch();
             }
-            self.direct().devices.touch.push(device);
+            self.direct().devices.touch.push(device.clone());
+        }
+        if device.has_capability(DeviceCapability::TabletTool) {
+            self.direct().devices.tablets.add(device);
         }
     }
 
@@ -107,6 +122,13 @@ impl Nagi {
                 self.seat.remove_touch();
             }
         }
+        self.direct()
+            .update_tablets(|tablets, _| tablets.remove(&device));
+    }
+
+    pub(super) fn cancel_absolute_input(&mut self) {
+        self.cancel_touch();
+        self.direct().update_tablets(|tablets, _| tablets.cancel());
     }
 
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
@@ -153,8 +175,52 @@ impl Nagi {
                 }
             }
             InputEvent::TouchFrame { .. } => self.finish_touch_frame(),
+            InputEvent::TabletToolProximity { event } => {
+                if event.state() == ProximityState::In {
+                    self.tablet_motion(&event, Change::Motion);
+                } else {
+                    self.direct()
+                        .update_tablets(|tablets, _| tablets.leave(&event));
+                }
+            }
+            InputEvent::TabletToolAxis { event } => self.tablet_motion(&event, Change::Motion),
+            InputEvent::TabletToolTip { event } => {
+                self.tablet_motion(&event, Change::Tip(TabletToolTipEvent::tip_state(&event)));
+            }
+            InputEvent::TabletToolButton { event } => self.tablet_motion(
+                &event,
+                Change::Button(event.button(), TabletToolButtonEvent::button_state(&event)),
+            ),
             other => self.process_input_event(other),
         }
+    }
+
+    fn tablet_motion(
+        &mut self,
+        event: &(impl TabletToolEvent<Libinput> + TabletToolEventTrait),
+        change: Change,
+    ) {
+        let direct = self.direct();
+        let Some(position) = direct.project(
+            event,
+            direct.config.input.tablet.absolute.map_to_output.as_deref(),
+        ) else {
+            return;
+        };
+        let target = self.scene.hit(position).map(|hit| {
+            if matches!(change, Change::Tip(TabletToolTipState::Down)) {
+                self.focus_input_window(hit.window, SERIAL_COUNTER.next_serial());
+            }
+            (hit.surface, position - hit.event_offset)
+        });
+        let motion = Motion {
+            position,
+            target,
+            change,
+            time: Event::time(event).millis(),
+        };
+        self.direct()
+            .update_tablets(|tablets, cursor| tablets.motion(event, cursor, motion));
     }
 }
 

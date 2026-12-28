@@ -142,6 +142,7 @@ mod tests {
             for source in [
                 format!(r#"outputs {{ output "{name}"; }}"#),
                 format!(r#"input {{ touch {{ map-to-output "{name}"; }} }}"#),
+                format!(r#"input {{ tablet {{ map-to-output "{name}"; }} }}"#),
             ] {
                 let err = Config::parse(source).unwrap_err().render();
                 assert!(err.contains("connector or monitor name"), "{err}");

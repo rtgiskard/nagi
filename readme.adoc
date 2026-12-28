@@ -102,11 +102,12 @@ warning without preventing other devices from working.
 * `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
   typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
   or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
-* `touch` accepts `off`, `calibration-matrix` (six numbers, e.g.
+* `touch` and `tablet` accept `off`, `calibration-matrix` (six numbers, e.g.
   `calibration-matrix 1 0 0 0 1 0` for identity) and `map-to-output`.
-  By default touch input follows the active display. With an explicit mapping
-  it works only while that display is active. `map-to-output` uses the same
+  By default they follow the active display. With an explicit mapping they
+  only send input while that display is active. `map-to-output` uses the same
   names as output rules; the display need not be connected or listed in `outputs`.
+  `tablet` also accepts `left-handed`.
 
 === Outputs
 

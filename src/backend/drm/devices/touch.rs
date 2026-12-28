@@ -229,7 +229,7 @@ impl Nagi {
         }
     }
 
-    pub(in crate::backend::drm) fn cancel_touch(&mut self) {
+    pub(super) fn cancel_touch(&mut self) {
         if self.direct().devices.contacts.0.is_empty() {
             return;
         }

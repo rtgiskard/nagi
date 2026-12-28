@@ -14,10 +14,22 @@ use smithay::{
     desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+    reexports::{
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_server::{Resource, backend::ObjectId},
+    },
     utils::{Logical, Point, Transform},
     wayland::compositor::with_states,
 };
+
+// During tablet input the pointer itself is stationary. A hidden pen still
+// covers it, but has neither a visible position nor a visible tool identity.
+#[derive(PartialEq)]
+pub(super) enum Presentation {
+    Hidden,
+    Pointer,
+    Pen(Point<f64, Logical>, Option<ObjectId>),
+}
 
 pub(super) struct Cursor {
     pub image: CursorImageStatus,
@@ -52,6 +64,25 @@ impl Cursor {
                 Transform::Normal,
                 None,
             ),
+        }
+    }
+
+    pub fn presentation(&self, pen: Option<&super::tablet::Pen>) -> Presentation {
+        match pen {
+            Some(pen) => match &pen.cursor.image {
+                CursorImageStatus::Hidden => Presentation::Hidden,
+                CursorImageStatus::Named(_) => Presentation::Pen(pen.position, None),
+                CursorImageStatus::Surface(s) => Presentation::Pen(pen.position, Some(s.id())),
+            },
+            None if matches!(self.image, CursorImageStatus::Hidden) => Presentation::Hidden,
+            None => Presentation::Pointer,
+        }
+    }
+
+    pub fn for_tool(&self) -> Self {
+        Self {
+            image: CursorImageStatus::default_named(),
+            arrow: self.arrow.clone(),
         }
     }
 

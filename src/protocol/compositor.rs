@@ -22,7 +22,6 @@ use smithay::{
 };
 
 use crate::{
-    protocol::client::ClientState,
     state::Nagi,
     window::{SubsurfaceCount, WindowCommit, tree_root},
 };
@@ -79,10 +78,7 @@ impl CompositorHandler for Nagi {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client
-            .get_data::<ClientState>()
-            .expect("client state")
-            .compositor_state
+        super::client_compositor_state(client)
     }
 
     fn new_subsurface(&mut self, _surface: &WlSurface, parent: &WlSurface) {
@@ -137,8 +133,10 @@ impl CompositorHandler for Nagi {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.fractional_surfaces.remove(surface);
-        if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend {
-            direct.cursor_destroyed(surface);
+        if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend
+            && direct.cursor_destroyed(surface)
+        {
+            self.request_redraw();
         }
         match get_role(surface) {
             Some(SUBSURFACE_ROLE) => {

@@ -3,6 +3,7 @@ mod devices;
 mod input;
 mod monitor;
 mod output;
+mod tablet;
 
 use std::{io, time::Duration};
 
@@ -125,7 +126,7 @@ pub(super) fn init(
                 }
                 let buttons = std::mem::take(&mut direct.buttons);
                 state.suspend_input(&buttons);
-                state.cancel_touch();
+                state.cancel_absolute_input();
             }
             Event::ActivateSession => {
                 if let Err(error) = state.activate_direct() {
@@ -134,6 +135,7 @@ pub(super) fn init(
             }
         }
     })?;
+    tablet::register(&state.display_handle);
     let card = Card {
         session,
         fd: None,
@@ -278,7 +280,12 @@ impl Direct {
     }
 
     pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {
-        match &self.cursor.image {
+        let cursor = self
+            .devices
+            .tablets
+            .pen()
+            .map_or(&self.cursor, |pen| &pen.cursor);
+        match &cursor.image {
             CursorImageStatus::Surface(surface) => Some(surface),
             _ => None,
         }
@@ -296,21 +303,39 @@ impl Direct {
         }
     }
 
-    pub(crate) fn cursor_moved(&mut self) {
-        if !matches!(self.cursor.image, CursorImageStatus::Hidden) {
+    fn update_tablets(&mut self, update: impl FnOnce(&mut tablet::Tablets, &Cursor)) {
+        let tablets = &mut self.devices.tablets;
+        let before = self.cursor.presentation(tablets.pen());
+        update(tablets, &self.cursor);
+        if before != self.cursor.presentation(tablets.pen()) {
             self.request_redraw();
         }
     }
 
-    pub(crate) fn cursor_destroyed(&mut self, surface: &WlSurface) {
-        if matches!(&self.cursor.image, CursorImageStatus::Surface(cursor) if cursor == surface) {
-            self.set_cursor(CursorImageStatus::default_named());
+    pub(crate) fn cursor_moved(&mut self) {
+        if self.devices.tablets.pen().is_none()
+            && !matches!(self.cursor.image, CursorImageStatus::Hidden)
+        {
+            self.request_redraw();
         }
     }
 
+    pub(crate) fn cursor_destroyed(&mut self, surface: &WlSurface) -> bool {
+        let changed = self.devices.tablets.surface_destroyed(surface);
+        if matches!(&self.cursor.image, CursorImageStatus::Surface(cursor) if cursor == surface) {
+            self.cursor.image = CursorImageStatus::default_named();
+            return changed || self.devices.tablets.pen().is_none();
+        }
+        changed
+    }
+
     pub(crate) fn set_cursor(&mut self, image: CursorImageStatus) {
+        // Smithay may have changed the hotspot of the same surface.
+        let changed = image != self.cursor.image || matches!(image, CursorImageStatus::Surface(_));
         self.cursor.image = image;
-        self.request_redraw();
+        if changed && self.devices.tablets.pen().is_none() {
+            self.request_redraw();
+        }
     }
 
     fn reset(&mut self) -> Result<()> {
@@ -391,7 +416,7 @@ impl Nagi {
         }
         if !same {
             if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
-                self.cancel_touch();
+                self.cancel_absolute_input();
                 self.remove_output(&monitor.output);
                 self.display_handle
                     .disable_global::<Self>(monitor.global.clone());
@@ -442,14 +467,19 @@ impl Nagi {
         if self.failure.is_some() || !active.scanout.as_ref().is_some_and(Scanout::ready) {
             return Ok(());
         }
-        let position = self
-            .seat
-            .get_pointer()
-            .expect("seat pointer")
-            .current_location();
+        let (cursor, position) = match direct.devices.tablets.pen() {
+            Some(pen) => (&pen.cursor, pen.position),
+            None => (
+                &direct.cursor,
+                self.seat
+                    .get_pointer()
+                    .expect("seat pointer")
+                    .current_location(),
+            ),
+        };
         let started = std::time::Instant::now();
         let advanced = self.scene.advance();
-        let (output, frame) = active.draw(&mut self.scene, &direct.cursor, position)?;
+        let (output, frame) = active.draw(&mut self.scene, cursor, position)?;
         if advanced {
             self.invalidate_pointer();
         }
