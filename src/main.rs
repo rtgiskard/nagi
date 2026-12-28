@@ -10,7 +10,11 @@ mod scene;
 mod state;
 mod window;
 
-use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use smithay::reexports::{
+    calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
+    rustix::process::{Pid, PidfdFlags, pidfd_open},
+    wayland_server::Display,
+};
 use state::Nagi;
 use std::{
     env,
@@ -79,29 +83,45 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     }
     // libseat may activate asynchronously. Only launch after successful
     // initialization and the initial DRM draw, never again on VT resume.
-    let mut child = None;
-    let mut launch = |state: &Nagi| -> std::io::Result<()> {
+    let handle = event_loop.handle();
+    let mut launch = |state: &Nagi| -> Result<()> {
         if let Some(cmd) = &mut command
             && state.failure.is_none()
             && !matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
         {
-            child = Some(spawn(cmd, state)?);
+            let mut child = StartupChild(spawn(cmd, state)?);
+            let pid = Pid::from_child(&child.0);
+            let fd = pidfd_open(pid, PidfdFlags::empty())?;
+            handle.insert_source(
+                Generic::new(fd, Interest::READ, Mode::Level),
+                move |_, _, _| {
+                    child.0.wait()?;
+                    Ok(PostAction::Remove)
+                },
+            )?;
             command = None;
         }
         Ok(())
     };
     launch(&state)?;
-    let result = event_loop.run(None, &mut state, |state| {
+    event_loop.run(None, &mut state, |state| {
         finish_dispatch(state);
         if let Err(error) = launch(state) {
-            state.fail(error.into());
+            state.fail(error);
         }
-    });
-    if let Some(child) = child.as_mut() {
-        stop(child)?;
-    }
-    result?;
+    })?;
     state.failure.take().map_or(Ok(()), Err)
+}
+
+// The event source owns the child, including during registration and shutdown.
+struct StartupChild(std::process::Child);
+
+impl Drop for StartupChild {
+    fn drop(&mut self) {
+        if let Err(error) = stop(&mut self.0) {
+            eprintln!("nagi: stopping startup command: {error}");
+        }
+    }
 }
 
 fn finish_dispatch(state: &mut Nagi) {
