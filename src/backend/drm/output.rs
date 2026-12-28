@@ -224,7 +224,7 @@ impl Scanout {
     pub fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
-        scene: &crate::scene::Scene,
+        scene: &mut crate::scene::Scene,
         output: &Output,
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,

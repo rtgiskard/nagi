@@ -84,7 +84,6 @@ struct WindowState {
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
     rendered: std::cell::Cell<bool>,
-    previous: std::cell::Cell<bool>,
     resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
 }
@@ -103,14 +102,7 @@ struct Resize {
 pub(crate) struct ProjectedWindow<'a> {
     pub window: &'a Window,
     pub geometry: WindowGeometry,
-    rendered: &'a std::cell::Cell<bool>,
-    previous: &'a std::cell::Cell<bool>,
-}
-
-impl ProjectedWindow<'_> {
-    pub fn mark_candidate(&self, visible: bool) {
-        self.previous.set(self.rendered.replace(visible));
-    }
+    pub rendered: &'a std::cell::Cell<bool>,
 }
 
 impl WindowState {
@@ -140,7 +132,6 @@ impl WindowRegistry {
                 geometry: None,
                 overlap_dirty: Default::default(),
                 rendered: Default::default(),
-                previous: Default::default(),
                 resize: None,
                 measured_size: None,
             },
@@ -157,7 +148,6 @@ impl WindowRegistry {
             window: &state.window,
             geometry: state.geometry.expect("mapped window geometry"),
             rendered: &state.rendered,
-            previous: &state.previous,
         }
     }
 
@@ -165,10 +155,8 @@ impl WindowRegistry {
         self.windows[&id].overlap_dirty.take()
     }
 
-    pub(crate) fn feedback_window(&self, id: WindowId, include_departed: bool) -> Option<&Window> {
-        let state = &self.windows[&id];
-        (state.rendered.get() || (include_departed && state.previous.get()))
-            .then_some(&state.window)
+    pub(crate) fn rendered(&self, id: WindowId) -> &std::cell::Cell<bool> {
+        &self.windows[&id].rendered
     }
 
     pub(crate) fn begin_measurement(&mut self) {

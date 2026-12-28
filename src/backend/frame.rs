@@ -60,7 +60,7 @@ impl WinitFrame {
             let (renderer, mut framebuffer) = backend.bind().expect("bind Winit framebuffer");
             crate::render::compose(
                 output,
-                &state.scene,
+                &mut state.scene,
                 renderer,
                 &mut framebuffer,
                 age,
@@ -77,7 +77,7 @@ impl WinitFrame {
                 let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
                 let submitted_at = Clock::<Monotonic>::new().now();
                 if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
-                    metrics.record_submission(at, &result.states);
+                    metrics.record_submission(at, &result.states, state.scene.visible_ids());
                 }
                 submitted_at
             });

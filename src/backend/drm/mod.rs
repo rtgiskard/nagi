@@ -438,7 +438,7 @@ impl Nagi {
         let output = &active.monitor.as_ref().expect("active output").output;
         let frame = scanout.draw(
             &mut active.renderer,
-            &self.scene,
+            &mut self.scene,
             output,
             &direct.cursor,
             position,

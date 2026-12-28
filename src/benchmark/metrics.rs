@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    time::Instant,
+};
 
 use smithay::{
     backend::renderer::element::RenderElementStates,
@@ -109,12 +112,24 @@ impl BenchmarkMetrics {
         self.redraw_events += 1;
     }
 
-    pub fn record_submission(&mut self, at: Instant, render_states: &RenderElementStates) {
+    pub fn record_submission(
+        &mut self,
+        at: Instant,
+        render_states: &RenderElementStates,
+        visible: impl IntoIterator<Item = WindowId>,
+    ) {
         self.submit_success += 1;
-        self.pending_windows.retain(|_, window| {
-            if !render_states.element_was_presented(&window.surface) {
-                return true;
+        for id in visible {
+            if self.pending_windows.is_empty() {
+                break;
             }
+            let Entry::Occupied(entry) = self.pending_windows.entry(id) else {
+                continue;
+            };
+            if !render_states.element_was_presented(&entry.get().surface) {
+                continue;
+            }
+            let mut window = entry.remove();
             self.pending_count -= window.len();
             record_timestamps(
                 &mut window.commits,
@@ -128,8 +143,7 @@ impl BenchmarkMetrics {
                 at,
                 &mut self.dropped_samples,
             );
-            false
-        });
+        }
         self.pending_count -= self.pending_output_resizes.len();
         record_timestamps(
             &mut self.pending_output_resizes,
@@ -210,7 +224,10 @@ fn percentile(samples: &[u64], percent: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smithay::reexports::wayland_server::{Display, Resource, backend::ObjectId};
+    use smithay::{
+        backend::renderer::element::{RenderElementPresentationState, RenderElementState},
+        reexports::wayland_server::{Display, Resource, backend::ObjectId},
+    };
     use std::time::{Duration, Instant};
 
     #[test]
@@ -227,9 +244,42 @@ mod tests {
         let mut metrics = BenchmarkMetrics::new(at);
         metrics.record_output_resize(at);
         metrics.record_output_resize(at + Duration::from_micros(10));
-        metrics.record_submission(at + Duration::from_micros(30), &Default::default());
-        metrics.record_submission(at + Duration::from_micros(50), &Default::default());
+        metrics.record_submission(at + Duration::from_micros(30), &Default::default(), []);
+        metrics.record_submission(at + Duration::from_micros(50), &Default::default(), []);
         assert_eq!(metrics.output_resize_to_submit_us, [30, 20]);
+        assert_eq!(metrics.pending_count, 0);
+    }
+
+    #[test]
+    fn offscreen_and_skipped_commits_wait_for_actual_presentation() {
+        let display = Display::<()>::new().unwrap();
+        let surface = WlSurface::from_id(&display.handle(), ObjectId::null()).unwrap();
+        let id = WindowId::from_raw(1);
+        let at = Instant::now();
+        let mut metrics = BenchmarkMetrics::new(at);
+        metrics.record_commit(Some(id), &surface, at);
+        metrics.record_client_resize(id, &surface, at);
+        metrics.record_submission(at, &Default::default(), []);
+        let mut states = RenderElementStates::default();
+        states.states.insert(
+            (&surface).into(),
+            RenderElementState {
+                visible_area: 0,
+                presentation_state: RenderElementPresentationState::Skipped,
+            },
+        );
+        metrics.record_submission(at, &states, [id]);
+        metrics.record_commit(Some(id), &surface, at + Duration::from_micros(5));
+        states.states.insert(
+            (&surface).into(),
+            RenderElementState {
+                visible_area: 1,
+                presentation_state: RenderElementPresentationState::Rendering { reason: None },
+            },
+        );
+        metrics.record_submission(at + Duration::from_micros(20), &states, [id]);
+        assert_eq!(metrics.commit_to_submit_us, [20, 15]);
+        assert_eq!(metrics.client_resize_to_submit_us, [20]);
         assert_eq!(metrics.pending_count, 0);
     }
 
@@ -255,7 +305,7 @@ mod tests {
         metrics.record_client_resize(second, &surface, at);
         metrics.record_output_resize(at);
         assert_eq!(metrics.pending_count, MAX_PENDING_SAMPLES);
-        metrics.record_submission(at, &Default::default());
+        metrics.record_submission(at, &Default::default(), [second]);
         let report = metrics.report(at);
         assert!(report.contains(
             "pending_commits=1 pending_client_resizes=1 pending_output_resizes=0 dropped_samples=4"

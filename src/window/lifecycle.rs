@@ -160,7 +160,6 @@ impl WindowState {
                 toplevel.reset_initial_configure_sent();
                 self.mapping = Mapping::AwaitingCommit;
                 self.rendered.set(false);
-                self.previous.set(false);
                 self.resize = None;
                 self.measured_size = None;
             }
@@ -215,8 +214,10 @@ impl Nagi {
                     .map(|s| s.to_i32_round()),
             );
         }
+        let old = state.geometry;
         if mapped && state.refresh_geometry(state.root_surface == RootSurface::Tree) {
-            self.scene.invalidate_window();
+            let geometry = state.geometry;
+            self.scene.invalidate_window(old, geometry);
         }
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
@@ -246,8 +247,10 @@ impl Nagi {
         if !matches!(state.mapping, Mapping::Mapped) {
             return false;
         }
+        let old = state.geometry;
         state.refresh_geometry(true);
-        self.scene.invalidate_window();
+        let geometry = state.geometry;
+        self.scene.invalidate_window(old, geometry);
         self.invalidate_pointer();
         if self.benchmark.is_some() {
             self.scene.windows.measure_resize(id);
@@ -333,7 +336,15 @@ impl Nagi {
     }
 
     fn unmap_window(&mut self, id: WindowId) {
-        self.scene.windows.windows.get_mut(&id).unwrap().geometry = None;
+        let old = self
+            .scene
+            .windows
+            .windows
+            .get_mut(&id)
+            .unwrap()
+            .geometry
+            .take();
+        self.scene.invalidate_window(old, None);
         self.scene.leave(id);
         self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {

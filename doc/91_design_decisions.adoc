@@ -194,6 +194,14 @@ and effects that extend beyond the window. A closing snapshot or shadow can
 be drawn without intercepting input; a transparent surface can still accept
 input.
 
+The single-output scene keeps IDs, aligned origins and bounds only for the
+last frame's candidates, plus departing IDs for one scanout update. Stable
+content updates can reuse this list. Layout, view or geometry changes require
+a fresh projection at the next draw. Input arriving sooner queries the new
+positions directly without changing callback eligibility. Unmapping evicts
+the ID immediately; removing an output clears both lists. No client buffers
+are retained by the projection.
+
 Project into output-local logical coordinates before applying output scale.
 Round shared physical edges once and derive widths from their difference.
 Use the resulting placement for both rendering and hit testing. Account for
@@ -272,8 +280,9 @@ withdrawing an output global. Do not keep a second set of window positions in
 
 Check that scrolling does not remap windows,
 that a popup beyond its parent remains reachable, and that a callback-only
-client makes progress without a busy loop. Revisit geometry caching only if
-measurements show repeated projection or surface queries dominate the work.
+client makes progress without a busy loop. Use the `windows` workload in
+link:28_development.adoc[the nested benchmark] to vary the number of off-screen
+windows without increasing foreground damage.
 
 == Core user behavior
 

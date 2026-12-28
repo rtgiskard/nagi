@@ -53,7 +53,12 @@ pub(crate) struct Scene {
     period: Duration,
     overlap_dirty: bool,
     local_changes: bool,
+    projection_dirty: bool,
     geometry_epoch: u64,
+    // Last composition, front to back. Store only IDs and coordinates, never
+    // client buffers. Both vectors are bounded by the peak number in view.
+    visible: Vec<Projection>,
+    departed: Vec<WindowId>,
     scroll: Option<Scroll>,
 }
 
@@ -163,11 +168,15 @@ impl Scene {
     pub fn invalidate_layout(&mut self) {
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
         self.overlap_dirty = true;
+        self.projection_dirty = true;
     }
 
-    pub fn invalidate_window(&mut self) {
+    pub fn invalidate_window(&mut self, old: Option<WindowGeometry>, new: Option<WindowGeometry>) {
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
         self.local_changes = true;
+        // Internal movement affects grabs and output membership even if the
+        // cached root projection is still valid.
+        self.projection_dirty |= old != new;
     }
 
     pub fn period(&self) -> Duration {
@@ -212,48 +221,79 @@ impl Scene {
         Some(self.bounds?.size)
     }
 
+    pub fn visible_ids(&self) -> impl Iterator<Item = WindowId> {
+        self.visible.iter().map(|p| p.id)
+    }
+
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
         self.layout.ids().map(|id| self.windows.get(id))
     }
 
     pub fn feedback_windows(&self, include_departed: bool) -> impl Iterator<Item = &Window> {
-        self.layout
-            .ids()
-            .filter_map(move |id| self.windows.feedback_window(id, include_departed))
+        let departed = if include_departed {
+            self.departed.as_slice()
+        } else {
+            &[]
+        };
+        self.visible_ids()
+            .chain(departed.iter().copied())
+            .map(|id| self.windows.get(id))
     }
 
-    pub fn render_candidates(&self) -> impl Iterator<Item = Placement<'_>> {
-        let view = self.view_x();
-        let bounds = self.bounds.expect("configured output");
-        let width = f64::from(bounds.size.w) / self.scale;
-        self.layout.placements().filter_map(move |(id, rect)| {
-            let entry = self.windows.projected_window(id);
-            let candidate = entry
-                .geometry
-                .project(id, rect.loc, view, self.scale, (0.0, width))
-                .filter(|item| bounds.overlaps(item.bounds));
-            entry.mark_candidate(candidate.is_some());
-            Some(Placement {
-                window: entry.window,
-                origin: candidate?.origin,
-            })
-        })
-    }
-
+    // An implicit grab keeps its original recipient even after it scrolls
+    // out of view. Only fall back to layout when no current projection exists.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
         self.output.as_ref()?;
         let id = self.windows.owner(surface)?;
-        let anchor = self.layout.geometry(id)?.loc;
-        let geometry = self.windows.projected_window(id).geometry;
-        let origin = geometry
-            .root(anchor, self.view_x())
-            .to_physical_precise_round(self.scale);
+        let cached = (!self.projection_dirty)
+            .then(|| self.visible.iter().find(|p| p.id == id))
+            .flatten();
+        let origin = match cached {
+            Some(p) => p.origin,
+            None => {
+                let anchor = self.layout.geometry(id)?.loc;
+                self.windows
+                    .projected_window(id)
+                    .geometry
+                    .root(anchor, self.view_x())
+                    .to_physical_precise_round(self.scale)
+            }
+        };
         surfaces::find(
             self.windows.get(id),
             origin,
             self.scale,
             |s, _, area, dst| (s == surface).then(|| SurfaceMapping::new(area, dst, self.scale)),
         )
+    }
+
+    pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
+        self.departed.clear();
+        if std::mem::take(&mut self.projection_dirty) {
+            for item in self.visible.drain(..) {
+                self.windows.rendered(item.id).set(false);
+                self.departed.push(item.id);
+            }
+            let view = self.view_x();
+            let bounds = self.bounds.expect("configured output");
+            let width = f64::from(bounds.size.w) / self.scale;
+            for (id, rect) in self.layout.placements() {
+                let entry = self.windows.projected_window(id);
+                let candidate = entry
+                    .geometry
+                    .project(id, rect.loc, view, self.scale, (0.0, width))
+                    .filter(|item| bounds.overlaps(item.bounds));
+                if let Some(item) = candidate {
+                    entry.rendered.set(true);
+                    self.visible.push(item);
+                }
+            }
+            self.departed.retain(|&id| !self.windows.rendered(id).get());
+        }
+        self.visible.iter().map(|item| Placement {
+            window: self.windows.get(item.id),
+            origin: item.origin,
+        })
     }
 
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
@@ -264,6 +304,14 @@ impl Scene {
         {
             return None;
         }
+        if !self.projection_dirty {
+            return self
+                .visible
+                .iter()
+                .find_map(|item| item.hit(self.windows.get(item.id), position, self.scale));
+        }
+        // Input can precede the next render. Query the new positions lazily
+        // without changing the previous frame's callback eligibility.
         let view = self.view_x();
         self.layout.placements().find_map(|(id, rect)| {
             let entry = self.windows.projected_window(id);
@@ -303,7 +351,9 @@ impl Scene {
         }
     }
 
-    pub fn leave(&self, id: WindowId) {
+    pub fn leave(&mut self, id: WindowId) {
+        self.visible.retain(|item| item.id != id);
+        self.departed.retain(|departed| *departed != id);
         if let Some(output) = &self.output {
             self.windows
                 .get(id)
@@ -316,6 +366,11 @@ impl Scene {
             window.with_surfaces(|surface, _| output.leave(surface));
         }
         output.cleanup();
+        for item in &self.visible {
+            self.windows.rendered(item.id).set(false);
+        }
+        self.visible.clear();
+        self.departed.clear();
         self.output = None;
         self.scroll = None;
         self.bounds = None;

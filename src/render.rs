@@ -18,7 +18,7 @@ render_elements! {
 
 pub fn compose<'a>(
     output: &Output,
-    scene: &crate::scene::Scene,
+    scene: &mut crate::scene::Scene,
     renderer: &mut GlesRenderer,
     framebuffer: &mut GlesTarget<'_>,
     buffer_age: usize,
