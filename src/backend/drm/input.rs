@@ -16,8 +16,21 @@ pub(super) fn configure(device: &mut Device, config: &Input) -> f64 {
         };
     }
 
+    if device.has_capability(DeviceCapability::Touch) {
+        let absolute = &config.touch;
+        set!(
+            "off",
+            config_send_events_set_mode,
+            send_events(absolute.off, None)
+        );
+        set!(
+            "calibration-matrix",
+            config_calibration_set_matrix,
+            absolute.calibration_matrix
+        );
+        return 1.0;
+    }
     if device.has_capability(DeviceCapability::TabletTool)
-        || device.has_capability(DeviceCapability::Touch)
         || !device.has_capability(DeviceCapability::Pointer)
     {
         return 1.0;

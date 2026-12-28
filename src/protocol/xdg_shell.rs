@@ -80,6 +80,7 @@ impl XdgShellHandler for Nagi {
             if let Some(pointer) = self.seat.get_pointer() {
                 pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
             }
+            self.popup_grab = Some(grab);
             self.invalidate_pointer();
         }
     }

@@ -137,6 +137,26 @@ mod tests {
     }
 
     #[test]
+    fn validates_output_names_without_requiring_a_matching_rule() {
+        for name in ["", " DP-1", "DP-1 "] {
+            for source in [
+                format!(r#"outputs {{ output "{name}"; }}"#),
+                format!(r#"input {{ touch {{ map-to-output "{name}"; }} }}"#),
+            ] {
+                let err = Config::parse(source).unwrap_err().render();
+                assert!(err.contains("connector or monitor name"), "{err}");
+            }
+        }
+        let config =
+            Config::parse(r#"input { touch { map-to-output "DEL Wide Panel 42"; } }"#.into())
+                .unwrap();
+        assert_eq!(
+            config.input.touch.map_to_output.as_deref(),
+            Some("DEL Wide Panel 42")
+        );
+    }
+
+    #[test]
     fn rejects_unconsumed_entries_and_duplicate_domains() {
         for source in [
             "input {}; input {}",

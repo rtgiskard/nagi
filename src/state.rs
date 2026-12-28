@@ -1,6 +1,6 @@
 use crate::{backend::Backend, input::PointerState, scene::Scene};
 use smithay::{
-    desktop::PopupManager,
+    desktop::{PopupGrab, PopupManager},
     input::{Seat, SeatState},
     reexports::{
         calloop::{EventLoop, LoopHandle, LoopSignal},
@@ -34,7 +34,9 @@ pub struct Nagi {
     pub scene: Scene,
     pub pointer_state: PointerState,
     pub popups: PopupManager,
+    pub popup_grab: Option<PopupGrab<Self>>,
     pub(crate) pointer_drag: Option<crate::protocol::Drag>,
+    pub(crate) touch_drag: Option<crate::protocol::Drag>,
     pub compositor_state: CompositorState,
     pub fractional_surfaces: std::collections::HashSet<WlSurface>,
     pub xdg_shell_state: XdgShellState,
@@ -86,7 +88,9 @@ impl Nagi {
             scene: Scene::default(),
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),
+            popup_grab: None,
             pointer_drag: None,
+            touch_drag: None,
             compositor_state: CompositorState::new::<Self>(&display_handle),
             fractional_surfaces: Default::default(),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),

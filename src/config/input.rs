@@ -1,7 +1,10 @@
 use miette::Result;
 use smithay::input::keyboard::XkbConfig;
 
-use super::decode::{Decoder, Group, Setting};
+use super::{
+    decode::{Decoder, Group, Setting},
+    outputs::output_name,
+};
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Input {
@@ -10,6 +13,7 @@ pub(crate) struct Input {
     pub touchpad: Touchpad,
     pub trackpoint: Pointer,
     pub trackball: Pointer,
+    pub touch: Absolute,
 }
 
 impl Group for Input {
@@ -20,6 +24,7 @@ impl Group for Input {
             "touchpad" => decoder.group(setting, &mut self.touchpad),
             "trackpoint" => decoder.group(setting, &mut self.trackpoint),
             "trackball" => decoder.group(setting, &mut self.trackball),
+            "touch" => decoder.group(setting, &mut self.touch),
             _ => Err(setting.unknown()),
         }
     }
@@ -214,6 +219,37 @@ impl ClickMethod {
     ];
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Absolute {
+    pub off: Option<bool>,
+    pub map_to_output: Option<String>,
+    pub calibration_matrix: Option<[f32; 6]>,
+}
+
+impl Group for Absolute {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+        match setting.name() {
+            "off" => self.off = Some(setting.switch()?),
+            "map-to-output" => {
+                self.map_to_output = Some(
+                    output_name(setting.text()?)
+                        .map_err(|msg| setting.invalid(msg))?
+                        .to_owned(),
+                )
+            }
+            "calibration-matrix" => {
+                self.calibration_matrix = Some(
+                    setting
+                        .numbers(f64::from(i32::MIN)..=f64::from(i32::MAX))?
+                        .map(|coefficient| coefficient as f32),
+                );
+            }
+            _ => return Err(setting.unknown()),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Input, ScrollMethod};
@@ -262,6 +298,17 @@ mod tests {
             Some(ScrollMethod::OnButtonDown)
         );
         assert_eq!(input.trackball.off, Some(true));
+    }
+
+    #[test]
+    fn calibration_preserves_coefficient_order_and_output_targets() {
+        let input =
+            parse(r#"touch { map-to-output "DP-1"; calibration-matrix 0 -1 1 0.5 0 0; }"#).unwrap();
+        assert_eq!(input.touch.map_to_output.as_deref(), Some("DP-1"));
+        assert_eq!(
+            input.touch.calibration_matrix.unwrap(),
+            [0.0, -1.0, 1.0, 0.5, 0.0, 0.0]
+        );
     }
 
     #[test]
@@ -318,6 +365,9 @@ mod tests {
             "keyboard { repeat-rate 256; }",
             "keyboard { repeat-delay 1.5; }",
             "keyboard { xkb { options us; options de; } }",
+            "touch { left-handed; }",
+            "touch { calibration-matrix 1 0 0 0 1; }",
+            "touch { calibration-matrix 1 0 0 0 1 0 0; }",
         ] {
             assert!(parse(source).is_err(), "{source}");
         }

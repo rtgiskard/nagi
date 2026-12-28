@@ -163,7 +163,22 @@ impl WaylandDndGrabHandler for Nagi {
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Clear);
             }
-            GrabType::Touch => source.cancel(),
+            GrabType::Touch => {
+                let touch = seat.get_touch().expect("validated touch grab");
+                let mut start = touch.grab_start_data().unwrap();
+                // Keep the origin here so cancellation also clears the contact.
+                let Some(drag) = start
+                    .focus
+                    .take()
+                    .and_then(|(origin, _)| Drag::new(origin, &source))
+                else {
+                    source.cancel();
+                    return;
+                };
+                self.touch_drag = Some(drag);
+                let grab = DnDGrab::new_touch(&self.display_handle, start, source, seat);
+                touch.set_grab(self, grab, serial);
+            }
         }
     }
 }

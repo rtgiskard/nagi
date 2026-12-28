@@ -3,7 +3,10 @@ use smithay::{
         input::{AbsolutePositionEvent, Event, InputEvent},
         libinput::LibinputInputBackend as Libinput,
     },
-    reexports::input::{Device, SendEventsMode},
+    reexports::{
+        input::{Device, DeviceCapability, SendEventsMode, event::touch::TouchEventSlot},
+        wayland_server::Client,
+    },
     utils::{Logical, Point, Size, Transform},
 };
 
@@ -13,9 +16,14 @@ use crate::{
     state::Nagi,
 };
 
+mod touch;
+
 #[derive(Default)]
 pub(super) struct Devices {
     scroll: Vec<(Device, ScrollScale)>,
+    touch: Vec<Device>,
+    contacts: touch::Contacts<Device>,
+    completed_touches: Vec<Client>,
 }
 
 impl Direct {
@@ -36,6 +44,13 @@ impl Direct {
             target.transform,
             target.scale,
         ))
+    }
+
+    fn touch_position(
+        &self,
+        event: &impl AbsolutePositionEvent<Libinput>,
+    ) -> Option<Point<f64, Logical>> {
+        self.project(event, self.config.input.touch.map_to_output.as_deref())
     }
 }
 
@@ -63,18 +78,35 @@ impl Nagi {
         }
         if factor != 1.0 {
             self.direct().devices.scroll.push((
-                device,
+                device.clone(),
                 ScrollScale {
                     factor,
                     remainder: [0.; 2],
                 },
             ));
         }
+        if device.has_capability(DeviceCapability::Touch) {
+            if self.direct().devices.touch.is_empty() {
+                self.seat.add_touch();
+            }
+            self.direct().devices.touch.push(device);
+        }
     }
 
     fn remove_device(&mut self, device: Device) {
         let devices = &mut self.direct().devices;
         devices.scroll.retain(|(d, _)| *d != device);
+        if let Some(i) = devices.touch.iter().position(|d| *d == device) {
+            devices.touch.swap_remove(i);
+            let last = devices.touch.is_empty();
+            if devices.contacts.uses(&device) {
+                self.cancel_touch();
+            }
+            if last {
+                self.finish_touch_frame();
+                self.seat.remove_touch();
+            }
+        }
     }
 
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
@@ -104,6 +136,23 @@ impl Nagi {
                     self.pointer_absolute(event.time(), position);
                 }
             }
+            InputEvent::TouchDown { event } => {
+                if let Some(location) = self.direct().touch_position(&event) {
+                    self.touch_down(event.device(), event.seat_slot(), location, event.time());
+                }
+            }
+            InputEvent::TouchMotion { event } => {
+                if let Some(location) = self.direct().touch_position(&event) {
+                    self.touch_motion(event.seat_slot(), location, event.time());
+                }
+            }
+            InputEvent::TouchUp { event } => self.touch_up(event.seat_slot(), event.time()),
+            InputEvent::TouchCancel { event } => {
+                if self.direct().devices.contacts.contains(event.seat_slot()) {
+                    self.cancel_touch();
+                }
+            }
+            InputEvent::TouchFrame { .. } => self.finish_touch_frame(),
             other => self.process_input_event(other),
         }
     }

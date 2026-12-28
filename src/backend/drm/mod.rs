@@ -125,6 +125,7 @@ pub(super) fn init(
                 }
                 let buttons = std::mem::take(&mut direct.buttons);
                 state.suspend_input(&buttons);
+                state.cancel_touch();
             }
             Event::ActivateSession => {
                 if let Err(error) = state.activate_direct() {
@@ -390,6 +391,7 @@ impl Nagi {
         }
         if !same {
             if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
+                self.cancel_touch();
                 self.remove_output(&monitor.output);
                 self.display_handle
                     .disable_global::<Self>(monitor.global.clone());

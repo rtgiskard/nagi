@@ -136,9 +136,10 @@ moves independently of the windows and input arrives between frames.
 ==== What to keep upstream
 
 Prefer Smithay for protocol resources, event delivery, transfer negotiation
-and device operations. Keep desktop policy in Nagi. For example, Nagi
-resolves the drop target and restricts a drag without a data source to the
-originating client. Smithay negotiates the transfer.
+and device operations. Keep desktop policy in Nagi. During a scroll, for
+example, an ordinary touch keeps its original recipient while a drop target
+can move away from a stationary finger. Nagi resolves the target; Smithay
+negotiates the transfer.
 
 Use the narrowest hook that preserves the interaction. Isolate workarounds at
 the integration boundary and remove them when upstream covers both success
@@ -429,8 +430,8 @@ debug { ... }
 ----
 
 Use niri's device capabilities as the reference, not its file syntax. `input`
-owns seat-wide keyboard and XKB settings and pointer device classes.
-Unspecified hardware settings retain libinput defaults.
+owns seat-wide keyboard and XKB settings, device-class settings and absolute
+input mappings. Unspecified hardware settings retain libinput defaults.
 `outputs` selects displays by connector or monitor identity and owns mode,
 scale, transform and position. In a single-output session,
 rule order also establishes display preference. Each connector uses the first

@@ -293,6 +293,15 @@ impl<'a> Setting<'a> {
         Ok(value)
     }
 
+    pub fn numbers<const N: usize>(self, range: RangeInclusive<f64>) -> Result<[f64; N]> {
+        self.leaf()?;
+        let mut values = [0.; N];
+        for (value, entry) in values.iter_mut().zip(self.arguments::<N>()?) {
+            *value = self.checked_number(entry, &range)?;
+        }
+        Ok(values)
+    }
+
     pub fn properties(
         self,
         mut apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
