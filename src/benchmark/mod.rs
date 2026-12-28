@@ -19,12 +19,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const HELP: &str = "Usage: nagi benchmark {resize|callbacks} [--warmup TIME] [--duration TIME]
+pub const HELP: &str =
+    "Usage: nagi benchmark {resize|callbacks|windows COUNT} [--warmup TIME] [--duration TIME]
        nagi benchmark [--warmup TIME] [--duration TIME] [-- COMMAND ...]
-       nagi benchmark client [resize|callbacks]
+       nagi benchmark client [resize|callbacks|windows COUNT]
 
 TIME is an integer with ms or s suffix. Default: 0s warmup, 5s measurement.
-For resize and callbacks, duration is a timeout. Client connects to the current Wayland display.";
+For built-in workloads, duration is a timeout. COUNT is 1 to 256, including the active window.
+Client connects to the current Wayland display.";
 
 pub enum Mode {
     Help,
@@ -41,19 +43,29 @@ pub struct Settings {
 pub enum Builtin {
     Resize,
     Callbacks,
+    Windows(u16),
 }
 
 impl Builtin {
-    fn parse(name: &std::ffi::OsStr) -> Option<Self> {
-        [Self::Resize, Self::Callbacks]
-            .into_iter()
-            .find(|kind| name == kind.name())
+    fn parse(name: &std::ffi::OsStr, args: &mut env::ArgsOs) -> Result<Self, &'static str> {
+        match name.to_str() {
+            Some("resize") => Ok(Self::Resize),
+            Some("callbacks") => Ok(Self::Callbacks),
+            Some("windows") => args
+                .next()
+                .and_then(|arg| arg.to_str()?.parse().ok())
+                .filter(|count| (1..=256).contains(count))
+                .map(Self::Windows)
+                .ok_or("windows requires a count from 1 to 256"),
+            _ => Err("unknown benchmark workload"),
+        }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Resize => "resize",
             Self::Callbacks => "callbacks",
+            Self::Windows(_) => "windows",
         }
     }
 }
@@ -87,9 +99,7 @@ pub fn parse(mut args: env::ArgsOs) -> Result<Mode, &'static str> {
             Some("client") if first => {
                 let client = match args.next() {
                     None => Builtin::Resize,
-                    Some(name) => {
-                        Builtin::parse(&name).ok_or("unknown benchmark client workload")?
-                    }
+                    Some(name) => Builtin::parse(&name, &mut args)?,
                 };
                 if args.next().is_some() {
                     return Err("unexpected benchmark client arguments");
@@ -109,10 +119,7 @@ pub fn parse(mut args: env::ArgsOs) -> Result<Mode, &'static str> {
                     Workload::External(args.next().ok_or("missing benchmark command")?, args);
                 break;
             }
-            _ if first => {
-                settings.workload =
-                    Workload::Builtin(Builtin::parse(&arg).ok_or("unknown benchmark workload")?)
-            }
+            _ if first => settings.workload = Workload::Builtin(Builtin::parse(&arg, &mut args)?),
             _ => return Err("invalid benchmark arguments; try 'nagi benchmark --help'"),
         }
         first = false;
@@ -201,12 +208,12 @@ fn run_workload(
     state.scene.windows.begin_measurement();
     state.benchmark = Some(metrics::BenchmarkMetrics::new(Instant::now()));
     let output = if let Some(workload) = builtin {
-        let process = crate::spawn(
-            Command::new(env::current_exe()?)
-                .args(["benchmark", "client", workload.name()])
-                .stdout(Stdio::piped()),
-            state,
-        )?;
+        let mut command = Command::new(env::current_exe()?);
+        command.args(["benchmark", "client", workload.name()]);
+        if let Builtin::Windows(count) = workload {
+            command.arg(count.to_string());
+        }
+        let process = crate::spawn(command.stdout(Stdio::piped()), state)?;
         let pipe = child
             .insert(process)
             .stdout

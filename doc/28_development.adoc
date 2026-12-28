@@ -148,6 +148,15 @@ runs on the same host. The server counts startup and teardown too. Callback
 commits do not require presentation; they can remain pending or be counted as
 dropped latency samples when the window closes.
 
+Use `.cache/target/release/nagi benchmark windows 32` to vary the number of
+mapped windows (1 to 256, including the active one). After mapping the static
+windows, the client waits for the foreground buffer's presentation, then
+submits 24 full-damage updates at a fixed 640 by 240 size, one per presentation.
+Compare `windows_presented` across runs with the same host size and `on_output`
+count. It counts distinct surfaces on at least one output, not unoccluded
+windows. The client waits for late output bindings before counting, outside
+the update timings. As for `resize`, `--duration` limits the whole run.
+
 The report uses microseconds for latency values:
 
 [cols="1,3",options="header"]

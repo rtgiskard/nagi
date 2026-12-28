@@ -1,14 +1,19 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs::{File, OpenOptions, remove_file},
     os::fd::AsFd,
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop,
+    Connection, Dispatch, Proxy, QueueHandle,
+    backend::ObjectId,
+    delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool,
+        wl_surface,
     },
 };
 use wayland_protocols::{
@@ -17,6 +22,8 @@ use wayland_protocols::{
 };
 
 const INITIAL_SIZE: (i32, i32) = (320, 240);
+const UPDATES: usize = 24;
+const WINDOW_SIZE: (i32, i32) = (640, 240);
 const RESIZES: [(i32, i32); 8] = [
     (480, 320),
     (512, 344),
@@ -36,14 +43,40 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
     let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
     let wm_base: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=1, ())?;
     let presentation: wp_presentation::WpPresentation = globals.bind(&qh, 1..=1, ())?;
-    let surface = compositor.create_surface(&qh, ());
-    let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
-    let toplevel = xdg_surface.get_toplevel(&qh, ());
-    toplevel.set_title(format!("Nagi {} benchmark", workload.name()));
-    surface.commit();
-
+    let create_window = || {
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, AtomicBool::new(false));
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_title(format!("Nagi {} benchmark", workload.name()));
+        surface.commit();
+        (surface, xdg_surface, toplevel)
+    };
     let mut state = ClientState::default();
-    while !state.configured {
+    let count = if let super::Builtin::Windows(count) = workload {
+        // wl_surface.enter/leave are only sent for bound outputs.
+        let outputs = globals.contents().with_list(|list| {
+            list.iter()
+                .filter(|global| global.interface == wl_output::WlOutput::interface().name)
+                .map(|global| {
+                    let output =
+                        globals
+                            .registry()
+                            .bind(global.name, global.version.min(3), &qh, ());
+                    (global.name, output)
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        if outputs.is_empty() {
+            return Err("windows benchmark requires a wl_output".into());
+        }
+        state.outputs = Some(outputs);
+        count
+    } else {
+        1
+    };
+    let backgrounds: Vec<_> = (1..count).map(|_| create_window()).collect();
+    let (surface, xdg_surface, _toplevel) = create_window();
+    while state.configured < count {
         queue.blocking_dispatch(&mut state)?;
         if let Some(error) = state.error {
             return Err(error.into());
@@ -51,27 +84,33 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
     }
 
     // All frames read the same zero-filled pixels; the client never writes to the pool.
-    let resizes = match workload {
-        super::Builtin::Resize => RESIZES.as_slice(),
-        super::Builtin::Callbacks => &[],
+    let (initial, updates) = match workload {
+        super::Builtin::Resize => (INITIAL_SIZE, RESIZES.as_slice()),
+        super::Builtin::Callbacks => (INITIAL_SIZE, &[][..]),
+        super::Builtin::Windows(_) => (WINDOW_SIZE, &[WINDOW_SIZE; UPDATES][..]),
     };
-    let sizes = std::iter::once(INITIAL_SIZE).chain(resizes.iter().copied());
+    let sizes = std::iter::once(initial).chain(updates.iter().copied());
     let length = sizes.clone().map(|(w, h)| w * h * 4).max().unwrap();
     let file = create_shm_file(length as u64)?;
     let pool = shm.create_pool(file.as_fd(), length, &qh, ());
     drop(file);
-    let mut latencies = [0; RESIZES.len()];
-    let mut timestamps = [0; RESIZES.len() + 1];
+    let format = if matches!(workload, super::Builtin::Windows(_)) {
+        wl_shm::Format::Xrgb8888
+    } else {
+        wl_shm::Format::Argb8888
+    };
+    let make_buffer =
+        |(width, height)| pool.create_buffer(0, width, height, width * 4, format, &qh, ());
+    for (background, _, _) in &backgrounds {
+        let buffer = make_buffer(initial);
+        background.attach(Some(&buffer), 0, 0);
+        background.damage(0, 0, initial.0, initial.1);
+        background.commit();
+    }
+    let mut latencies = [0; UPDATES];
+    let mut timestamps = [0; UPDATES + 1];
     for (index, (width, height)) in sizes.enumerate() {
-        let buffer = pool.create_buffer(
-            0,
-            width,
-            height,
-            width * 4,
-            wl_shm::Format::Argb8888,
-            &qh,
-            (),
-        );
+        let buffer = make_buffer((width, height));
         xdg_surface.set_window_geometry(0, 0, width, height);
         presentation.feedback(&surface, &qh, Instant::now());
         surface.attach(Some(&buffer), 0, 0);
@@ -95,9 +134,8 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
     pool.destroy();
     if matches!(workload, super::Builtin::Callbacks) {
         // Start after presentation so the initial buffer cannot satisfy a sample.
-        const COUNT: usize = 24;
         let start = Instant::now();
-        for _ in 0..COUNT {
+        for _ in 0..UPDATES {
             surface.frame(&qh, ());
             surface.commit();
             while !std::mem::take(&mut state.frame_done) {
@@ -108,22 +146,31 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
             }
         }
         println!(
-            "NAGI_CLIENT_BENCHMARK callbacks count={COUNT} elapsed_us={}",
+            "NAGI_CLIENT_BENCHMARK callbacks count={UPDATES} elapsed_us={}",
             start.elapsed().as_micros()
         );
         return Ok(());
     }
+    if let super::Builtin::Windows(total) = workload {
+        let on_output = state.on_output(|state| {
+            queue.roundtrip(state)?;
+            Ok(())
+        })?;
+        println!("NAGI_CLIENT_BENCHMARK windows total={total} on_output={on_output}");
+    }
+    let count = updates.len();
+    let latencies = &mut latencies[..count];
     latencies.sort_unstable();
-    let count = latencies.len();
     println!(
-        "NAGI_CLIENT_BENCHMARK resize_presented count={count} min_us={} p50_us={} max_us={}",
+        "NAGI_CLIENT_BENCHMARK {}_presented count={count} min_us={} p50_us={} max_us={}",
+        workload.name(),
         latencies[0],
         latencies[(count - 1) / 2],
         latencies[count - 1],
     );
     println!(
         "NAGI_CLIENT_BENCHMARK presentation_timestamp_ns count={} first={} last={}",
-        timestamps.len(),
+        count + 1,
         timestamps[0],
         timestamps[count],
     );
@@ -132,10 +179,34 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
 
 #[derive(Default)]
 struct ClientState {
-    configured: bool,
+    configured: u16,
+    outputs: Option<HashMap<u32, wl_output::WlOutput>>,
+    output_bind_pending: bool,
+    memberships: HashSet<(ObjectId, ObjectId)>,
     frame_done: bool,
     presented: Option<(u128, u128)>,
     error: Option<&'static str>,
+}
+
+impl ClientState {
+    fn on_output(
+        &mut self,
+        mut roundtrip: impl FnMut(&mut Self) -> crate::Result<()>,
+    ) -> crate::Result<usize> {
+        // A global can arrive with the last presentation or during the sync itself.
+        while std::mem::take(&mut self.output_bind_pending) {
+            roundtrip(self)?;
+            if let Some(error) = self.error {
+                return Err(error.into());
+            }
+        }
+        Ok(self
+            .memberships
+            .iter()
+            .map(|(surface, _)| surface)
+            .collect::<HashSet<_>>()
+            .len())
+    }
 }
 
 fn create_shm_file(length: u64) -> std::io::Result<File> {
@@ -154,8 +225,29 @@ delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
-delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: ignore wp_presentation::WpPresentation);
+
+impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { output } => {
+                state.memberships.insert((surface.id(), output.id()));
+            }
+            wl_surface::Event::Leave { output } => {
+                state.memberships.remove(&(surface.id(), output.id()));
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
     fn event(
@@ -172,13 +264,36 @@ impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ClientState {
     fn event(
-        _: &mut Self,
-        _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
+        let Some(outputs) = &mut state.outputs else {
+            return;
+        };
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == wl_output::WlOutput::interface().name => {
+                outputs.insert(name, registry.bind(name, version.min(3), qh, ()));
+                state.output_bind_pending = true;
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(output) = outputs.remove(&name) {
+                    let id = output.id();
+                    state.memberships.retain(|(_, output)| *output != id);
+                    if output.version() >= 3 {
+                        output.release();
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -197,18 +312,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
     }
 }
 
-impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
+impl Dispatch<xdg_surface::XdgSurface, AtomicBool> for ClientState {
     fn event(
         state: &mut Self,
         xdg_surface: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
-        _: &(),
+        configured: &AtomicBool,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             xdg_surface.ack_configure(serial);
-            state.configured = true;
+            // A second configure for one window cannot authorize another's first buffer.
+            if !configured.swap(true, Ordering::Relaxed) {
+                state.configured += 1;
+            }
         }
     }
 }
@@ -255,5 +373,35 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, Instant> for Cli
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_count_includes_enters_from_binds_during_final_sync() {
+        let mut state = ClientState {
+            output_bind_pending: true,
+            ..ClientState::default()
+        };
+        let mut syncs = 0;
+        let count = state
+            .on_output(|state| {
+                syncs += 1;
+                match syncs {
+                    1 => state.output_bind_pending = true,
+                    2 => {
+                        state
+                            .memberships
+                            .insert((ObjectId::null(), ObjectId::null()));
+                    }
+                    _ => panic!("unexpected sync without a new bind"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, 1);
     }
 }
