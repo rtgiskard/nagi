@@ -2,6 +2,7 @@
 name = "nagi"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 description = "a wayland compositor, maybe a simpler niri"
 repository = "https://github.com/rtgiskard/nagi"
 readme = "readme.adoc"
@@ -21,6 +22,8 @@ strip = "symbols"
 [dependencies]
 wayland-client = "0.31.15"
 wayland-protocols = "0.32.13"
+kdl = { version = "6.7.1", default-features = false, features = ["span"] }
+miette = { version = "7.6.0", default-features = false }
 smithay = { version = "0.7.1", default-features = false, features = [
     "backend_drm",
     "backend_gbm",

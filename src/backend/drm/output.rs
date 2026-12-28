@@ -8,16 +8,22 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEventMetadata, DrmEventTime,
-            compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
+            DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime,
+            compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
         },
-        renderer::{Bind, element::AsRenderElements, gles::GlesRenderer},
+        renderer::{
+            Bind,
+            element::{Element, RenderElementStates},
+            gles::GlesRenderer,
+        },
     },
     desktop::utils::OutputPresentationFeedback,
+    input::pointer::CursorImageStatus,
     output::{Mode, Output, PhysicalProperties},
     reexports::{
         drm::control::{self, Device, ModeFlags, ModeTypeFlags, connector, crtc},
+        rustix::io::Errno,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
         wayland_server::backend::GlobalId,
     },
@@ -25,8 +31,11 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use super::cursor::Cursor;
-use crate::{Result, protocol::presentation::collect_feedback, render, state::Nagi};
+use super::{Active, cursor::Cursor};
+use crate::{
+    Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
+    render, state::Nagi,
+};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Target {
@@ -137,13 +146,40 @@ pub(super) struct Scanout {
     compositor: DrmCompositor<
         GbmAllocator<DrmDeviceFd>,
         GbmFramebufferExporter<DrmDeviceFd>,
-        OutputPresentationFeedback,
+        (),
         DrmDeviceFd,
     >,
-    elements: Vec<render::FrameElement>,
     refresh: Refresh,
-    flip_pending: bool,
+    cursor_mode: CursorMode,
+    defer_cursor: bool,
+    pending: Option<OutputPresentationFeedback>,
     pub dirty: bool,
+}
+
+enum Submission {
+    Frame(RenderElementStates, bool),
+    RetrySoftwareCursor(DrmError),
+}
+
+fn configuration_rejected(error: &std::io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(error),
+        Some(Errno::INVAL | Errno::RANGE | Errno::NOSPC | Errno::NOTSUP)
+    )
+}
+
+fn rejected_submission(error: DrmError, auto_cursor: bool) -> Result<Submission> {
+    // Smithay 0.7 discards the ioctl errno in TestFailed, including ENODEV.
+    let rejected = match &error {
+        DrmError::UnsupportedPlaneConfiguration(_) => true,
+        DrmError::Access(error) => configuration_rejected(&error.source),
+        _ => false,
+    };
+    if rejected && auto_cursor {
+        Ok(Submission::RetrySoftwareCursor(error))
+    } else {
+        Err(error.into())
+    }
 }
 
 impl Scanout {
@@ -152,9 +188,23 @@ impl Scanout {
         device: &mut DrmDevice,
         gbm: GbmDevice<DrmDeviceFd>,
         renderer: &GlesRenderer,
+        cursor_mode: CursorMode,
     ) -> Result<Self> {
         let target = &monitor.target;
         let surface = device.create_surface(target.crtc, target.mode, &[target.connector])?;
+        let cursor_mode = match cursor_mode {
+            CursorMode::Software => CursorMode::Software,
+            mode if !surface.is_legacy() && !surface.planes().cursor.is_empty() => mode,
+            CursorMode::Hardware => {
+                return Err(format!(
+                    "{}: drm.cursor requires a hardware cursor plane, but none is available",
+                    target.name
+                )
+                .into());
+            }
+            CursorMode::Auto => CursorMode::Software,
+        };
+        let cursor_gbm = || (cursor_mode != CursorMode::Software).then(|| gbm.clone());
         let allocator = GbmAllocator::new(
             gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
@@ -170,7 +220,7 @@ impl Scanout {
             [Fourcc::Argb8888, Fourcc::Abgr8888],
             formats.iter().copied(),
             device.cursor_size(),
-            Some(gbm.clone()),
+            cursor_gbm(),
         ) {
             Ok(compositor) => compositor,
             Err(_) => {
@@ -192,12 +242,16 @@ impl Scanout {
                         format,
                         [Modifier::Invalid],
                         device.cursor_size(),
-                        Some(gbm.clone()),
+                        cursor_gbm(),
                     )?)
                 };
                 retry(Fourcc::Argb8888).or_else(|_| retry(Fourcc::Abgr8888))?
             }
         };
+        // Smithay tests cursor planes without ALLOW_MODESET. Only a new
+        // scanout can need a modeset; try the cursor after its first flip.
+        let defer_cursor =
+            cursor_mode != CursorMode::Software && compositor.surface().commit_pending();
         let rate = Mode::from(target.mode).refresh;
         let refresh = if rate > 0 {
             Refresh::fixed(Duration::from_secs_f64(1000.0 / rate as f64))
@@ -206,9 +260,10 @@ impl Scanout {
         };
         Ok(Self {
             compositor,
-            elements: Vec::new(),
             refresh,
-            flip_pending: false,
+            cursor_mode,
+            defer_cursor,
+            pending: None,
             dirty: true,
         })
     }
@@ -218,58 +273,61 @@ impl Scanout {
     }
 
     pub fn ready(&self) -> bool {
-        self.dirty && !self.flip_pending
+        self.dirty && self.pending.is_none()
     }
 
-    pub fn draw(
+    fn submit(
         &mut self,
         renderer: &mut GlesRenderer,
-        scene: &mut crate::scene::Scene,
-        output: &Output,
-        cursor: &Cursor,
-        position: smithay::utils::Point<f64, smithay::utils::Logical>,
-    ) -> Result<crate::backend::FrameOutcome> {
-        self.dirty = false;
-        self.elements.clear();
-        cursor.prepare(renderer, position, &mut self.elements)?;
-        let scale = output.current_scale().fractional_scale().into();
-        for item in scene.render_candidates() {
-            self.elements
-                .extend(item.window.render_elements::<render::FrameElement>(
-                    renderer,
-                    item.origin,
-                    scale,
-                    1.0,
-                ));
+        elements: &[render::FrameElement],
+        cursor_count: usize,
+    ) -> Result<Submission> {
+        // Keep a cursor tree together: Smithay can put only one element on
+        // the cursor plane. Do not promote its other surfaces to overlays.
+        let flags = if cursor_count == 0 {
+            FrameFlags::DEFAULT - FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+        } else if self.cursor_mode == CursorMode::Software || cursor_count > 1 {
+            FrameFlags::empty()
+        } else {
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+        };
+        let frame = self
+            .compositor
+            .render_frame(renderer, elements, render::BACKGROUND, flags)?;
+        if self.cursor_mode == CursorMode::Hardware
+            && frame.cursor_element.is_none()
+            && elements[..cursor_count]
+                .iter()
+                .any(|e| frame.states.element_was_presented(e.id().clone()))
+        {
+            return Err(
+                "drm.cursor requires hardware, but the visible cursor cannot use the cursor plane"
+                    .into(),
+            );
         }
-        let frame = self.compositor.render_frame(
-            renderer,
-            &self.elements,
-            [0.06, 0.07, 0.12, 1.0],
-            FrameFlags::DEFAULT,
-        )?;
-        let (mut feedback, pending) = collect_feedback(scene, output, &frame.states, &cursor.image);
-        cursor.finish_frame(output, &frame.states, &mut feedback);
-        if !frame.is_empty {
-            if frame.needs_sync()
-                && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
-            {
-                primary.sync.wait()?;
-            }
-            self.compositor.queue_frame(feedback)?;
-            self.flip_pending = true;
+        if frame.is_empty {
+            return Ok(Submission::Frame(frame.states, false));
         }
-        Ok(crate::backend::FrameOutcome {
-            submitted: self.flip_pending,
-            callbacks_pending: pending,
-        })
+        if frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+        {
+            primary.sync.wait()?;
+        }
+        match self.compositor.queue_frame(()) {
+            Ok(()) => Ok(Submission::Frame(frame.states, true)),
+            Err(FrameError::DrmError(error)) => rejected_submission(
+                error,
+                self.cursor_mode == CursorMode::Auto && frame.cursor_element.is_some(),
+            ),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn complete(&mut self, metadata: Option<DrmEventMetadata>) -> Result<()> {
-        let Some(mut feedback) = self.compositor.frame_submitted()? else {
+        if self.compositor.frame_submitted()?.is_none() {
             return Ok(());
-        };
-        self.flip_pending = false;
+        }
+        let mut feedback = self.pending.take().expect("feedback for queued DRM frame");
         let mut flags = Kind::Vsync | Kind::HwCompletion;
         let time = match metadata.map(|m| m.time) {
             Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => {
@@ -281,5 +339,84 @@ impl Scanout {
         let sequence = metadata.map_or(0, |m| u64::from(m.sequence));
         feedback.presented::<_, Monotonic>(time, self.refresh, sequence, flags);
         Ok(())
+    }
+}
+
+impl Active {
+    pub(super) fn draw(
+        &mut self,
+        scene: &mut crate::scene::Scene,
+        cursor: &Cursor,
+        position: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Result<(Output, FrameOutcome)> {
+        let monitor = self.monitor.as_ref().expect("active output");
+        let output = &monitor.output;
+        let scanout = self.scanout.as_mut().expect("active scanout");
+        let defer = scanout.defer_cursor;
+        if !defer {
+            cursor.prepare(&mut self.renderer, position, &mut self.elements)?;
+        }
+        let cursor_count = self.elements.len();
+        render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
+        let (states, submitted) = loop {
+            match scanout.submit(&mut self.renderer, &self.elements, cursor_count)? {
+                Submission::Frame(states, submitted) => break (states, submitted),
+                Submission::RetrySoftwareCursor(err) => {
+                    eprintln!(
+                        "nagi: hardware cursor submission failed: {err}; retrying with software cursor"
+                    );
+                    scanout.cursor_mode = CursorMode::Software;
+                    scanout.compositor.reset_buffer_ages();
+                }
+            }
+        };
+        self.elements.clear();
+        scanout.defer_cursor = false;
+        scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
+
+        // Consume one-shot feedback only for the final plane configuration.
+        let image = if defer {
+            &CursorImageStatus::Hidden
+        } else {
+            &cursor.image
+        };
+        let (mut feedback, callbacks_pending) = collect_feedback(scene, output, &states, image);
+        if !defer {
+            cursor.finish_frame(output, &states, &mut feedback);
+        }
+        scanout.pending = submitted.then_some(feedback);
+        let frame = FrameOutcome {
+            submitted,
+            callbacks_pending,
+        };
+        Ok((output.clone(), frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_modeset_failures_do_not_disable_hardware() {
+        let handle = std::num::NonZeroU32::MIN;
+        assert!(rejected_submission(DrmError::TestFailed(handle.into()), true).is_err());
+        assert!(rejected_submission(DrmError::DeviceInactive, true).is_err());
+        let rejected = || DrmError::UnsupportedPlaneConfiguration(handle.into());
+        assert!(rejected_submission(rejected(), false).is_err());
+        assert!(matches!(
+            rejected_submission(rejected(), true),
+            Ok(Submission::RetrySoftwareCursor(_))
+        ));
+    }
+
+    #[test]
+    fn only_configuration_errors_allow_software_cursor_fallback() {
+        for errno in [Errno::NODEV, Errno::ACCESS, Errno::BUSY, Errno::IO] {
+            assert!(!configuration_rejected(&errno.into()));
+        }
+        for errno in [Errno::INVAL, Errno::RANGE, Errno::NOSPC, Errno::NOTSUP] {
+            assert!(configuration_rejected(&errno.into()));
+        }
     }
 }

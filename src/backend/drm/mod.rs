@@ -29,7 +29,7 @@ use smithay::{
 };
 
 use super::Backend;
-use crate::{Result, state::Nagi};
+use crate::{Result, config::Config, state::Nagi};
 use cursor::Cursor;
 use output::{Monitor, Scanout};
 
@@ -71,6 +71,7 @@ struct Active {
     drm_source: RegistrationToken,
     monitor: Option<Monitor>,
     scanout: Option<Scanout>,
+    elements: Vec<crate::render::FrameElement>,
     renderer: GlesRenderer,
     device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
@@ -80,6 +81,7 @@ pub struct Direct {
     buttons: Vec<u32>,
     events: LoopHandle<'static, Nagi>,
     cursor: Cursor,
+    config: Config,
     // Drop scanout and restore KMS before returning the lease to libseat.
     active: Option<Active>,
     card: Card,
@@ -96,7 +98,11 @@ impl Drop for Direct {
     }
 }
 
-pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> Result<()> {
+pub(super) fn init(
+    events: &mut EventLoop<'static, Nagi>,
+    state: &mut Nagi,
+    config: Config,
+) -> Result<()> {
     let (session, notifier) = LibSeatSession::new()?;
     let handle = events.handle();
     handle.insert_source(notifier, |event, _, state| {
@@ -131,6 +137,7 @@ pub(super) fn init(events: &mut EventLoop<'static, Nagi>, state: &mut Nagi) -> R
         buttons: Vec::new(),
         events: handle,
         cursor: Cursor::new(),
+        config,
         active: None,
         card,
     })));
@@ -212,6 +219,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         drm_source,
         monitor: None,
         scanout: None,
+        elements: Vec::new(),
         renderer,
         device,
         gbm,
@@ -411,6 +419,7 @@ impl Nagi {
             &mut active.device,
             active.gbm.clone(),
             &active.renderer,
+            direct.config.drm.cursor,
         )?);
         Ok(())
     }
@@ -422,10 +431,7 @@ impl Nagi {
         let Some(active) = direct.active.as_mut() else {
             return Ok(());
         };
-        let Some(scanout) = &mut active.scanout else {
-            return Ok(());
-        };
-        if self.failure.is_some() || !scanout.ready() {
+        if self.failure.is_some() || !active.scanout.as_ref().is_some_and(Scanout::ready) {
             return Ok(());
         }
         let position = self
@@ -435,15 +441,7 @@ impl Nagi {
             .current_location();
         let started = std::time::Instant::now();
         let advanced = self.scene.advance();
-        let output = &active.monitor.as_ref().expect("active output").output;
-        let frame = scanout.draw(
-            &mut active.renderer,
-            &mut self.scene,
-            output,
-            &direct.cursor,
-            position,
-        )?;
-        let output = output.clone();
+        let (output, frame) = active.draw(&mut self.scene, &direct.cursor, position)?;
         if advanced {
             self.invalidate_pointer();
         }

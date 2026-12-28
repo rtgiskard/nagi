@@ -86,13 +86,14 @@ pub fn init(
     event_loop: &mut EventLoop<'static, Nagi>,
     state: &mut Nagi,
     benchmark: bool,
+    config: crate::config::Config,
 ) -> Result<()> {
     let display = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
     match select(display, benchmark, virtual_terminal)? {
         Platform::Winit => init_nested(event_loop, state),
-        Platform::Drm => drm::init(event_loop, state),
+        Platform::Drm => drm::init(event_loop, state, config),
     }
 }
 

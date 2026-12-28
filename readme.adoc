@@ -23,7 +23,7 @@ link:doc/91_design_decisions.adoc[Design decisions].
 
 == Development
 
-Use a stable Rust toolchain with Rust 2024 support, rustfmt and Clippy.
+Use stable Rust 1.95 or newer with rustfmt and Clippy.
 On Linux, install the development libraries for Wayland, XKB, EGL/GLES,
 libdrm, GBM, libudev, libseat and libinput. The lint target also requires
 Make. See link:doc/28_development.adoc[Building
@@ -42,6 +42,34 @@ Read the link:doc/28_development.adoc#direct-session[session and exit instructio
 before testing on hardware.
 
 Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].
+
+== Configuration
+
+Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` once at startup. If
+`XDG_CONFIG_HOME` is unset, empty or relative, it uses
+`~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
+or invalid file stops startup. Restart Nagi to apply changes.
+
+The file uses https://kdl.dev/[KDL v2].
+
+[source,kdl]
+----
+drm {
+    cursor auto
+}
+----
+
+`drm.cursor` controls cursor presentation in direct sessions only. Nested
+sessions validate the file but leave cursor presentation to the host.
+
+* `auto` (default) uses a hardware cursor plane when possible and composites
+  incompatible cursors into the output. If KMS rejects a submission with the
+  cursor plane, Nagi retries with software and keeps that choice until the
+  output is reinitialized.
+* `software` always composites the cursor into the output.
+* `hardware` requires a cursor plane. If none is available or a visible cursor
+  cannot use it, Nagi exits with an error. A client can trigger this by
+  supplying an oversized cursor. Use `auto` for normal operation.
 
 == Contributing
 

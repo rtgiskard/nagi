@@ -57,8 +57,11 @@ presentation: feedback belongs to that frame until its page flip completes.
 Session suspension discards outstanding feedback. Resuming requires a fresh
 output probe and a full repaint before incremental rendering can resume.
 
-This is still a foundation, not a daily-use compositor. Layer Shell, the
-configuration parser, IPC, custom texture/shader passes, GPU blur, configurable transitions,
+Startup reads a KDL file for the direct session's cursor policy. See
+link:../readme.adoc#_configuration[Configuration] for supported settings.
+
+This is still a foundation, not a daily-use compositor. Layer Shell,
+IPC, custom texture/shader passes, GPU blur, configurable transitions,
 multiple outputs and Vector Cursor are planned and
 not described as implemented here.
 
@@ -392,13 +395,15 @@ static compositor stops scheduling animation work when the transitions finish.
 
 Status: retained.
 
-The configuration will use KDL with a niri-like readable style. Root-level
-nodes are domains rather than individual properties:
+The configuration uses KDL v2 with a niri-like readable style. Root-level
+nodes are domains rather than individual properties. The following groups
+illustrate the target structure, not a list of accepted settings:
 
 [source,kdl]
 ----
 input { ... }
 outputs { ... }
+drm { ... }
 workspaces { ... }
 layout { ... }
 windows { ... }
@@ -410,6 +415,10 @@ startup { ... }
 capture { ... }
 debug { ... }
 ----
+
+`drm` owns direct-session presentation policy. Choosing a hardware or
+software cursor affects scanout, not pointer motion (`input`) or the image
+and hotspot (`cursor`).
 
 Properties such as `screenshot-path`, `prefer-no-csd`, `spawn-at-startup`, and
 blur parameters must live inside their owning group. `misc` is intentionally not
