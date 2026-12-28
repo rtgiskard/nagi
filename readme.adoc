@@ -23,7 +23,8 @@ link:doc/91_design_decisions.adoc[Design decisions].
 
 == Development
 
-Use Rust 1.95 or newer with rustfmt and Clippy. On Linux, install a C compiler,
+Use link:rust-toolchain.toml[the project's Rust toolchain] with rustup, or
+Rust 1.95 or newer with rustfmt and Clippy. On Linux, install a C compiler,
 Make, pkg-config and the development libraries for Wayland, XKB, libdrm, GBM,
 libudev, libseat and libinput. Running Nagi requires EGL/GLES.
 

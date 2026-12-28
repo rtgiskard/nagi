@@ -5,7 +5,8 @@
 == Build and test
 
 Install the link:../readme.adoc#_development[Linux build dependencies].
-Run commands from the repository root.
+From the repository root, `rustup toolchain install` selects the compiler,
+rustfmt and Clippy from link:../rust-toolchain.toml[rust-toolchain.toml].
 
 [cols="1,2",options="header"]
 |===
