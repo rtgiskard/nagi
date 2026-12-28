@@ -153,6 +153,10 @@ impl Nagi {
         });
     }
 
+    pub(crate) fn pointer_absolute(&mut self, time: u32, position: Point<f64, Logical>) {
+        self.pointer_motion(time, None, |_, _| position);
+    }
+
     pub(crate) fn send_axis(&mut self, frame: AxisFrame) {
         self.refresh_pointer();
         let pointer = self.seat.get_pointer().expect("pointer device");

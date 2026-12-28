@@ -1,6 +1,7 @@
 mod cursor;
 mod devices;
 mod input;
+mod monitor;
 mod output;
 
 use std::{io, time::Duration};
@@ -33,7 +34,8 @@ use smithay::{
 use super::Backend;
 use crate::{Result, config::Config, state::Nagi};
 use cursor::Cursor;
-use output::{Monitor, Scanout};
+use monitor::Monitor;
+use output::Scanout;
 
 // The original descriptor identifies the libseat lease. Keep the shared
 // master alive through session.close(), even if GBM initialization fails.
@@ -231,7 +233,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         .as_ref()
         .is_some_and(|a| a.monitor.is_none())
     {
-        return Err("no connected output on the primary DRM card".into());
+        return Err("no enabled, usable output on the primary DRM card".into());
     }
     state.draw_direct()
 }
@@ -367,7 +369,11 @@ impl Nagi {
             let Some(active) = direct.active.as_ref() else {
                 return Ok(());
             };
-            let target = output::select(&active.device, active.monitor.as_ref())?;
+            let target = monitor::select(
+                &active.device,
+                active.monitor.as_ref(),
+                &direct.config.outputs,
+            )?;
             let same = active.monitor.as_ref().map(|m| &m.target) == target.as_ref();
             (
                 target,

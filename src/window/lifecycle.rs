@@ -259,7 +259,13 @@ impl Nagi {
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
+        let previous = self.scene.bounds().map(|_| self.scene.scale());
         self.scene.set_output(output);
+        if previous != Some(self.scene.scale()) {
+            for surface in &self.fractional_surfaces {
+                crate::protocol::set_surface_scale(surface, self.scene.scale());
+            }
+        }
         let size = self
             .scene
             .layout

@@ -7,12 +7,13 @@ use std::os::unix::io::OwnedFd;
 
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
-    delegate_data_device, delegate_dmabuf, delegate_output, delegate_presentation, delegate_seat,
-    delegate_shm, delegate_viewporter, delegate_xdg_shell,
+    delegate_data_device, delegate_dmabuf, delegate_fractional_scale, delegate_output,
+    delegate_presentation, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -51,6 +52,20 @@ impl SeatHandler for Nagi {
 
 impl OutputHandler for Nagi {}
 
+impl FractionalScaleHandler for Nagi {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        if self.scene.bounds().is_some() {
+            set_surface_scale(&surface, self.scene.scale());
+        }
+        self.fractional_surfaces.insert(surface);
+    }
+}
+
+pub(crate) fn set_surface_scale(surface: &WlSurface, scale: f64) {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+    });
+}
 impl SelectionHandler for Nagi {
     type SelectionUserData = ();
 }
@@ -91,6 +106,7 @@ impl DmabufHandler for Nagi {
 delegate_data_device!(Nagi);
 delegate_dmabuf!(Nagi);
 delegate_output!(Nagi);
+delegate_fractional_scale!(Nagi);
 delegate_viewporter!(Nagi);
 delegate_presentation!(Nagi);
 delegate_seat!(Nagi);

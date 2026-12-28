@@ -20,127 +20,20 @@ use smithay::{
     },
     desktop::utils::OutputPresentationFeedback,
     input::pointer::CursorImageStatus,
-    output::{Mode, Output, PhysicalProperties},
+    output::{Mode, Output},
     reexports::{
-        drm::control::{self, Device, ModeFlags, ModeTypeFlags, connector, crtc},
-        rustix::io::Errno,
+        drm::control::crtc, rustix::io::Errno,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
-        wayland_server::backend::GlobalId,
     },
-    utils::{Clock, Monotonic, Transform},
+    utils::{Clock, Monotonic},
     wayland::presentation::Refresh,
 };
 
-use super::{Active, cursor::Cursor};
+use super::{Active, cursor::Cursor, monitor::Monitor};
 use crate::{
     Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
-    render, state::Nagi,
+    render,
 };
-
-#[derive(PartialEq, Eq)]
-pub(super) struct Target {
-    connector: connector::Handle,
-    crtc: crtc::Handle,
-    mode: control::Mode,
-    name: String,
-    size: (u32, u32),
-    subpixel: connector::SubPixel,
-}
-
-pub(super) fn select(device: &DrmDevice, current: Option<&Monitor>) -> Result<Option<Target>> {
-    let mut resources = device.resource_handles()?;
-    // Probe the active connector first without changing the fallback order.
-    if let Some(current) = current
-        && let Some(i) = resources
-            .connectors
-            .iter()
-            .position(|&c| c == current.target.connector)
-    {
-        resources.connectors[..=i].rotate_right(1);
-    }
-    for &handle in resources.connectors() {
-        let info = device.get_connector(handle, true)?;
-        if info.state() != connector::State::Connected {
-            continue;
-        }
-        let Some(&mode) = info
-            .modes()
-            .iter()
-            .filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE))
-            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| {
-                info.modes()
-                    .iter()
-                    .filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE))
-                    .max_by_key(|mode| {
-                        let (width, height) = mode.size();
-                        (u32::from(width) * u32::from(height), mode.vrefresh())
-                    })
-            })
-        else {
-            continue;
-        };
-        for &encoder in info.encoders() {
-            let mask = device.get_encoder(encoder)?.possible_crtcs();
-            for crtc in resources.filter_crtcs(mask) {
-                if device.planes(&crtc)?.primary.is_empty() {
-                    continue;
-                }
-                return Ok(Some(Target {
-                    connector: handle,
-                    crtc,
-                    mode,
-                    name: info.to_string(),
-                    size: info.size().unwrap_or_default(),
-                    subpixel: info.subpixel(),
-                }));
-            }
-        }
-    }
-    Ok(None)
-}
-
-pub(super) struct Monitor {
-    pub target: Target,
-    pub output: Output,
-    pub global: GlobalId,
-}
-
-impl Monitor {
-    pub fn new(target: Target, state: &mut Nagi) -> Self {
-        let mode = Mode::from(target.mode);
-        let output = Output::new(
-            target.name.clone(),
-            PhysicalProperties {
-                size: (target.size.0 as i32, target.size.1 as i32).into(),
-                subpixel: target.subpixel.into(),
-                make: "Unknown".into(),
-                model: target.name.clone(),
-            },
-        );
-        output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            None,
-            Some((0, 0).into()),
-        );
-        output.set_preferred(mode);
-        let global = output.create_global::<Nagi>(&state.display_handle);
-        state.set_output(&output);
-        eprintln!(
-            "nagi: DRM {} {}x{} @ {:.3} Hz",
-            target.name,
-            mode.size.w,
-            mode.size.h,
-            mode.refresh as f64 / 1000.0
-        );
-        Self {
-            target,
-            output,
-            global,
-        }
-    }
-}
 
 pub(super) struct Scanout {
     compositor: DrmCompositor<
@@ -354,7 +247,12 @@ impl Active {
         let scanout = self.scanout.as_mut().expect("active scanout");
         let defer = scanout.defer_cursor;
         if !defer {
-            cursor.prepare(&mut self.renderer, position, &mut self.elements)?;
+            cursor.prepare(
+                &mut self.renderer,
+                position,
+                scene.scale(),
+                &mut self.elements,
+            )?;
         }
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, &mut self.renderer, &mut self.elements);

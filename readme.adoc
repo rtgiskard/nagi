@@ -50,10 +50,11 @@ Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` once at startup. If
 `~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
 or invalid file stops startup. Restart Nagi to apply changes.
 
-The file uses https://kdl.dev/[KDL v2].
+The file uses https://kdl.dev/[KDL v2]. Quote strings that start with a digit,
+including display modes and rotations such as `"90"`.
 
 Keyboard settings apply to both backends. Direct sessions also configure
-physical input devices when they connect. Nested sessions validate
+physical devices and displays when they connect. Nested sessions validate
 these settings but leave the hardware to the host.
 
 [source,kdl]
@@ -66,6 +67,14 @@ input {
     }
     mouse { accel-profile flat; accel-speed -0.2; }
     touchpad { tap; natural-scroll; dwt; drag-lock #false; }
+}
+
+outputs {
+    output DP-1 {
+        mode "2560x1440@144"
+        scale 1.25
+    }
+    output eDP-1 { scale 2; }
 }
 
 drm {
@@ -92,6 +101,29 @@ warning without preventing other devices from working.
 * `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
   typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
   or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
+
+=== Outputs
+
+Nagi drives *one output at a time* on the primary GPU. In the example, DP-1
+wins when connected; unplugging it switches to eDP-1 if available. Unlisted
+outputs are eligible after listed ones. Use `output HDMI-A-1 { off; }` to
+exclude a connector. `off` must stand alone. Startup needs one usable output.
+
+Use a connector name or the monitor identity printed in parentheses in the
+DRM log (`"PNP model serial"` from EDID). Matching ignores ASCII case. The
+first matching rule applies in full; duplicate names are rejected. Names must
+be nonempty and have no leading or trailing whitespace.
+
+* `mode "1920x1080"` selects the highest progressive refresh at that size.
+  Append `@60` for the nearest nominal 60 Hz timing or `@59.94` for a specific
+  rate in Hz. Missing or unavailable modes use the preferred progressive mode,
+  then the largest progressive mode.
+* `scale` defaults to 1 and accepts 0.1 to 10, rounded to 1/120 steps.
+  `transform` accepts `normal`, `"90"`, `"180"`, `"270"`, `flipped`,
+  `flipped-90`, `flipped-180` or `flipped-270`.
+* `position x=0 y=0` sets the logical origin advertised to clients. Specify `x`
+  and `y` exactly once each, in either order. This does not enable an extended
+  desktop or move windows within the output.
 
 === DRM cursor
 

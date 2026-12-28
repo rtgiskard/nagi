@@ -132,6 +132,7 @@ impl CompositorHandler for Nagi {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.fractional_surfaces.remove(surface);
         if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend {
             direct.cursor_destroyed(surface);
         }

@@ -1,4 +1,4 @@
-use std::{ops::RangeInclusive, sync::Arc};
+use std::{ops::RangeInclusive, str::FromStr, sync::Arc};
 
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 use miette::{LabeledSpan, MietteDiagnostic, NarratableReportHandler, Report, Result, SourceSpan};
@@ -197,6 +197,11 @@ impl<'a> Setting<'a> {
         Ok(entry)
     }
 
+    pub fn named_group(self) -> Result<(&'a str, SourceSpan, &'a [KdlNode])> {
+        let [entry] = self.arguments()?;
+        Ok((string(entry)?, entry.span(), self.children()))
+    }
+
     pub fn flag(self) -> Result<bool> {
         self.leaf()?;
         self.arguments::<0>()?;
@@ -216,6 +221,13 @@ impl<'a> Setting<'a> {
 
     pub fn text(self) -> Result<&'a str> {
         string(self.argument()?)
+    }
+
+    pub fn parse<T: FromStr<Err = &'static str>>(self) -> Result<T> {
+        let entry = self.argument()?;
+        string(entry)?
+            .parse()
+            .map_err(|msg| error(entry.span(), msg))
     }
 
     pub fn choice<T: Copy>(self, choices: &[(&str, T)]) -> Result<T> {
@@ -280,6 +292,35 @@ impl<'a> Setting<'a> {
         }
         Ok(value)
     }
+
+    pub fn properties(
+        self,
+        mut apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
+    ) -> Result<()> {
+        self.leaf()?;
+        let entries = self.0.entries();
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(key) = entry.name() else {
+                return Err(error(
+                    entry.span(),
+                    format!("`{}` expects named properties", self.name()),
+                ));
+            };
+            if let Some(first) = entries[..index]
+                .iter()
+                .filter_map(KdlEntry::name)
+                .find(|name| name.value() == key.value())
+            {
+                return Err(duplicate(
+                    first.span(),
+                    key.span(),
+                    format!("duplicate property `{}`", key.value()),
+                ));
+            }
+            apply(key.value(), key.span(), entry)?;
+        }
+        Ok(())
+    }
 }
 
 fn string(entry: &KdlEntry) -> Result<&str> {
@@ -287,4 +328,60 @@ fn string(entry: &KdlEntry) -> Result<&str> {
         .value()
         .as_string()
         .ok_or_else(|| error(entry.span(), "expected a string"))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+
+    fn assert_labels(source: &str, expected: &[(&str, &str, usize)]) {
+        let diagnostics = Config::parse(source.into()).unwrap_err();
+        let labels: Vec<_> = diagnostics
+            .errors
+            .iter()
+            .flat_map(|report| report.labels().into_iter().flatten())
+            .collect();
+        for &(label, token, occurrence) in expected {
+            let offset = source.match_indices(token).nth(occurrence).unwrap().0;
+            assert!(
+                labels.iter().any(|span| span.label() == Some(label)
+                    && span.offset() == offset
+                    && span.len() == token.len()),
+                "{source}: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_labels_point_to_both_names() {
+        assert_labels(
+            "outputs { output DP-1; output dp-1; }",
+            &[
+                ("first definition", "DP-1", 0),
+                ("conflicting definition", "dp-1", 0),
+            ],
+        );
+        for key in ["x", "y"] {
+            assert_labels(
+                &format!("outputs {{ output DP-1 {{ position x=1 y=2 {key}=3; }} }}"),
+                &[
+                    ("first definition", key, 0),
+                    ("conflicting definition", key, 1),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn conflict_labels_follow_the_setting_not_the_order() {
+        for body in ["off; scale 2;", "scale 2; off;"] {
+            assert_labels(
+                &format!("outputs {{ output DP-1 {{ {body} }} }}"),
+                &[
+                    ("disables this output", "off", 0),
+                    ("cannot be used on a disabled output", "scale", 0),
+                ],
+            );
+        }
+    }
 }

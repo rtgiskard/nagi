@@ -1,6 +1,7 @@
 mod decode;
 mod drm;
 pub(crate) mod input;
+pub(crate) mod outputs;
 
 use std::{
     env, fs, io,
@@ -14,6 +15,7 @@ pub(crate) use drm::CursorMode;
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
     pub input: input::Input,
+    pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
 }
 
@@ -47,6 +49,7 @@ impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "input" => decoder.group(setting, &mut self.input),
+            "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),
             _ => Err(setting.unknown()),
         }
@@ -93,12 +96,54 @@ mod tests {
     }
 
     #[test]
+    fn reports_both_definitions_and_independent_setting_errors() {
+        let err =
+            Config::parse("outputs {\n output DP-1\n output dp-1\n}\ndrm { cursur auto; }".into())
+                .unwrap_err()
+                .render();
+        for expected in [
+            "duplicate output",
+            "DP-1",
+            "dp-1",
+            "unknown setting `cursur`",
+        ] {
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn explains_ranges_and_conflicts_without_hiding_other_errors() {
+        let source = "input { keyboard { repeat-rate 256; repeat-delay -1; } }
+                      outputs { output DP-1 { scale 2; off; typo; } }";
+        let err = Config::parse(source.into()).unwrap_err().render();
+        for expected in [
+            "0 and 255",
+            "0 and 65535",
+            "disables this output",
+            "cannot be used on a disabled output",
+            "unknown setting `typo`",
+        ] {
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn reports_actionable_field_and_choice_errors() {
+        let source = "input { keyboard { xkb { layuot 123; } } }
+                    outputs { output DP-1 { transform 90; } }";
+        let err = Config::parse(source.into()).unwrap_err().render();
+        assert!(err.contains("unknown setting `layuot`"), "{err}");
+        assert!(err.contains("\"90\""), "{err}");
+    }
+
+    #[test]
     fn rejects_unconsumed_entries_and_duplicate_domains() {
         for source in [
             "input {}; input {}",
             "drm { cursor auto software; }",
             "drm { cursor auto { extra; } }",
             "input { mouse speed=1; }",
+            "outputs enabled=#true {}",
             "(group)input {}",
             "drm { cursor (str)auto; }",
             "unknown {}",

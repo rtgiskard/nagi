@@ -1,12 +1,13 @@
 use smithay::{
     backend::{
-        input::{Event, InputEvent},
+        input::{AbsolutePositionEvent, Event, InputEvent},
         libinput::LibinputInputBackend as Libinput,
     },
     reexports::input::{Device, SendEventsMode},
+    utils::{Logical, Point, Size, Transform},
 };
 
-use super::input;
+use super::{Direct, input};
 use crate::{
     input::{ScrollScale, axis_frame},
     state::Nagi,
@@ -15,6 +16,40 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Devices {
     scroll: Vec<(Device, ScrollScale)>,
+}
+
+impl Direct {
+    fn project(
+        &self,
+        event: &impl AbsolutePositionEvent<Libinput>,
+        mapping: Option<&str>,
+    ) -> Option<Point<f64, Logical>> {
+        let target = &self.active.as_ref()?.monitor.as_ref()?.target;
+        if mapping.is_some_and(|name| !target.matches(name)) {
+            return None;
+        }
+        let (w, h) = target.mode.size();
+        let size = Size::from((i32::from(w), i32::from(h)));
+        Some(project(
+            event.position_transformed(size),
+            size,
+            target.transform,
+            target.scale,
+        ))
+    }
+}
+
+// The scene is output-local: advertised desktop position does not move the
+// framebuffer. Transform in native pixels before dividing by fractional scale.
+fn project(
+    position: Point<f64, Logical>,
+    size: Size<i32, Logical>,
+    transform: Transform,
+    scale: f64,
+) -> Point<f64, Logical> {
+    let p = transform.transform_point_in(position, &size.to_f64());
+    let extent = transform.transform_size(size);
+    crate::input::clamp_pointer(p.downscale(scale), extent.to_physical(1), scale)
 }
 
 impl Nagi {
@@ -64,7 +99,34 @@ impl Nagi {
                 let frame = axis_frame::<Libinput>(&event, scale);
                 self.send_axis(frame);
             }
+            InputEvent::PointerMotionAbsolute { event } => {
+                if let Some(position) = self.direct().project(&event, None) {
+                    self.pointer_absolute(event.time_msec(), position);
+                }
+            }
             other => self.process_input_event(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_coordinates_use_native_extent_before_fractional_scaling() {
+        let size = (1920, 1080).into();
+        assert_eq!(
+            project((300., 180.).into(), size, Transform::_90, 1.5),
+            (600., 200.).into()
+        );
+        assert_eq!(
+            project((300., 180.).into(), size, Transform::Flipped, 1.5),
+            (1080., 120.).into()
+        );
+        assert_eq!(
+            project((0., 0.).into(), size, Transform::_180, 1.),
+            (1919., 1079.).into()
+        );
     }
 }

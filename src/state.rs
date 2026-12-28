@@ -4,7 +4,7 @@ use smithay::{
     input::{Seat, SeatState},
     reexports::{
         calloop::{EventLoop, LoopHandle, LoopSignal},
-        wayland_server::{Display, DisplayHandle},
+        wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{ClockSource, Monotonic},
     wayland::{
@@ -35,6 +35,7 @@ pub struct Nagi {
     pub pointer_state: PointerState,
     pub popups: PopupManager,
     pub compositor_state: CompositorState,
+    pub fractional_surfaces: std::collections::HashSet<WlSurface>,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
     pub data_device_state: DataDeviceState,
@@ -64,6 +65,9 @@ impl Nagi {
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&display_handle);
+        smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(
+            &display_handle,
+        );
 
         Ok(Self {
             display_handle: display_handle.clone(),
@@ -82,6 +86,7 @@ impl Nagi {
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),
             compositor_state: CompositorState::new::<Self>(&display_handle),
+            fractional_surfaces: Default::default(),
             xdg_shell_state: XdgShellState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),

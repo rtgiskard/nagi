@@ -57,7 +57,7 @@ presentation: feedback belongs to that frame until its page flip completes.
 Session suspension discards outstanding feedback. Resuming requires a fresh
 output probe and a full repaint before incremental rendering can resume.
 
-Startup reads a KDL file for keyboard, pointer and DRM cursor settings. See
+Startup reads a KDL file for keyboard, device, display and DRM cursor settings. See
 link:../readme.adoc#_configuration[Configuration] for supported settings.
 
 This is still a foundation, not a daily-use compositor. Layer Shell,
@@ -140,7 +140,8 @@ Status: proposed. The single-output projection and callback pacing are part
 of the bootstrap. Size-only configures are coalesced per mapping until a
 commit acknowledges the outstanding request. Keyboard and pointer focus
 changes animate the horizontal view; mapping and output resizing take effect
-immediately. Popup roots start pixel-aligned trees; subsurface offsets accumulate
+immediately. The direct backend supports fractional scaling on the active
+output. Popup roots start pixel-aligned trees; subsurface offsets accumulate
 before each surface's physical edges are rounded.
 
 Changing the focused column illustrates the split. Layout selects the new
@@ -418,8 +419,12 @@ debug { ... }
 
 Use niri's device capabilities as the reference, not its file syntax. `input`
 owns seat-wide keyboard and XKB settings and pointer device classes.
-Unspecified hardware settings retain libinput defaults. Display selection
-and mapping absolute devices to displays remain design targets.
+Unspecified hardware settings retain libinput defaults.
+`outputs` selects displays by connector or monitor identity and owns mode,
+scale, transform and position. In a single-output session,
+rule order also establishes display preference. Each connector uses the first
+matching rule, not a merge of connector and monitor settings. The advertised
+position is external to the output-local scene and its input coordinates.
 
 `drm` owns direct-session presentation policy. Choosing a hardware or
 software cursor affects scanout, not pointer motion (`input`) or the image

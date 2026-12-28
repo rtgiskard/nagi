@@ -59,6 +59,7 @@ impl Cursor {
         &self,
         renderer: &mut GlesRenderer,
         location: Point<f64, Logical>,
+        scale: f64,
         elements: &mut Vec<FrameElement>,
     ) -> Result<()> {
         match &self.image {
@@ -66,7 +67,7 @@ impl Cursor {
             CursorImageStatus::Named(_) => elements.push(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    location.to_physical(1.0),
+                    location.to_physical(scale),
                     &self.arrow,
                     None,
                     None,
@@ -85,12 +86,12 @@ impl Cursor {
                         .unwrap()
                         .hotspot
                 });
-                let origin = (location - hotspot.to_f64()).to_physical_precise_round(1.0);
+                let origin = (location - hotspot.to_f64()).to_physical_precise_round(scale);
                 elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
                     renderer,
                     surface,
                     origin,
-                    1.0,
+                    scale,
                     1.0,
                     Kind::Cursor,
                 ));
