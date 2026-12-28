@@ -2,262 +2,113 @@
 :toc:
 :toclevels: 2
 
-Nagi is currently at the bootstrap stage. This guide records the development
-and verification path; long-lived architectural choices belong in
-link:91_design_decisions.adoc[design decisions]. Commands below run from the
-repository root.
+== Build and test
 
-== Development commands
+Install the link:../readme.adoc#_development[Linux build dependencies].
+Run commands from the repository root.
 
-[cols="1,3",options="header"]
+[cols="1,2",options="header"]
 |===
 |Command |Purpose
-|`cargo build --locked`
-|Build the current binary and verify the locked dependency graph
-|`cargo run --locked -- --help`
-|Exercise the command-line entry point without starting a compositor session
-|`cargo run --locked -- --command foot`
-|Start Nagi and launch `foot` on its Wayland socket; the environment selects the backend
-|`make release`
-|Build the locked release binary with the repository's release profile
-|`make lint`
-|Run rustfmt and Clippy with warnings denied
+|`cargo build --locked` |Build and link the debug binary
+|`cargo test --locked` |Run the tests without a desktop session
+|`make lint` |Check formatting and run Clippy with warnings denied
+|`make release` |Build `.cache/target/release/nagi` for benchmarks
 |===
-
-The repository uses the stable Rust toolchain with Rust 2024 support. Keep build
-outputs under `.cache/`; the repository's Makefile already uses the local cache
-for generated artifacts where applicable.
 
 [[direct-session]]
 == Choosing a session
 
 With `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or `DISPLAY` set, Nagi opens a Winit
-window. A failed connection does not fall back to DRM. The benchmark server
-requires a nested display. Without a display, normal startup requires a Linux
-virtual terminal on standard input; a PTY or redirected input is not enough.
-
-Direct startup requires an active local login, `XDG_RUNTIME_DIR`, libseat
-access through logind or seatd, a KMS-capable primary card and a connected
-output. Use a separate VT and keep a way back to your existing session. Do
-not launch with `sudo` or unset display variables inside a desktop terminal.
-The session uses one connector and can disable other outputs on the same card.
+window. A failed connection does not fall back to DRM. For a nested check,
+launch a client on Nagi's socket:
 
 [source,sh]
 ----
-.cache/target/debug/nagi --command foot
+cargo run --locked -- --command foot
 ----
 
-Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to request a VT switch and
-`Ctrl+Alt+Backspace` to exit Nagi. Closing the client does not end the
-compositor. On return, check input and redraw with the same client still
-open. Disconnecting the output stops submissions until a usable connector
-returns; removal of the card ends the session.
+Use the arrow keys to switch columns and Escape to request that the focused
+window close. Check that the pressed window receives the click as it moves,
+that ordinary typing reaches the focused client at rest, and that unmapping
+restores focus without waiting for the client to disconnect.
 
-== Verification layers
+Direct startup requires a local Linux VT, no display variables, a valid
+`XDG_RUNTIME_DIR`, libseat access through logind or seatd, and a usable output
+on the primary KMS card. From that VT, run `.cache/target/debug/nagi --command foot`
+as the logged-in user, not as root.
 
-Use the narrowest layer that can prove the behavior. A successful build proves
-that the code links; it does not prove that a compositor can accept a client,
-place a window, render a frame, or handle input correctly.
+Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
+to exit Nagi. Closing the client does not end the session. On return, check
+input and redraw with the same client. Disconnecting the last usable output
+stops submissions until one returns; removing the card ends the session.
 
-=== Pure state and layout tests
+== Choosing a check
 
-Layout, workspace, tag, action, animation-curve, and geometry logic should be
-testable without a Wayland server, GPU, physical output, or the user's desktop.
-These tests should use deterministic identities and logical-coordinate geometry.
-They should cover observable outcomes such as:
+* Test policy, layout, rounding and animation with deterministic inputs,
+  independent of a Wayland server, GPU or personal configuration.
+* Use an isolated nested session for mapping, focus, input, damage and frame
+  pacing. Direct synthetic input only to that session. Check visible results
+  during transitions and after resize or unmap; static content should go idle.
+* Use a direct session for device input, hotplug, VT recovery, VRR and scanout.
+  Record the backend, output scale and hardware when they affect the result.
+  Never take over a running desktop or its seat without explicit permission.
 
-* focus movement and column movement;
-* workspace and output ownership;
-* tag changes from rules and manual actions;
-* fractional-scale geometry and shared-edge rounding;
-* animation progress and completion;
-* action equivalence across input and IPC entry points.
+== Nested performance benchmark
 
-Do not make these tests depend on a Smithay surface when the behavior belongs to
-Nagi policy rather than Wayland protocol bookkeeping.
-
-=== Nested compositor checks
-
-The first compositor checks should use the Winit nested backend. Run Nagi inside
-the existing desktop and use an isolated test client or nested test session.
-Never replace the running desktop, take over its seat, or alter the user's
-session configuration without explicit authorization.
-
-Nested checks should establish the real path for:
-
-. compositor startup and socket creation;
-. an xdg-shell client mapping and committing a buffer;
-. focus, keyboard input, pointer movement, and close requests;
-. scrolling layout and workspace changes;
-. frame callbacks, presentation feedback, damage, and idle behavior;
-. cursor placement and hotspot behavior.
-
-In the nested session, the arrow keys move focus and Escape requests that the
-focused window close. These bindings consume both the press and release. Check
-that changing columns brings the focused column to the center, ordinary typing
-reaches the client even when the desktop is idle, and unmapping the focused
-window restores focus without waiting for the client to disconnect.
-
-A screenshot or a successfully opened nested window is only evidence of that
-specific path. It does not establish DRM, multi-output, fractional-scale, or
-physical input behavior.
-
-=== Nested performance benchmark
-
-The benchmark mode runs for a bounded measurement duration and prints
-machine-readable samples to stderr. Optional warmup time is excluded from all
-reported counters and latency samples:
-
-[source,sh]
-----
-make release
-.cache/target/release/nagi benchmark --warmup 1s --duration 5s -- eglgears_wayland
-----
-
-For an active client-geometry benchmark, use the repository's Wayland client.
-It creates an xdg-toplevel, waits for the initial configure, changes its
-window geometry on each subsequent commit, and requests one
-`wp_presentation_feedback` object for every buffer commit:
+Build with `make release` and run inside Wayland or X11. Compare repeated
+runs with the same backend, build profile, window size and workload.
 
 [source,sh]
 ----
 .cache/target/release/nagi benchmark resize
+.cache/target/release/nagi benchmark callbacks
+.cache/target/release/nagi benchmark windows 32
+.cache/target/release/nagi benchmark --warmup 1s --duration 5s -- eglgears_wayland
 ----
 
-`resize` starts `nagi benchmark client` as a separate process on the nested
-socket after any warmup. It finishes after eight presented resizes. The client
-writes to stdout; a failed client or timeout fails the run. `--duration` is a
-timeout for this workload, not a sampling interval. External commands run
-during warmup as well as measurement. Times accept integer `ms` or `s` values
-(defaults: `--warmup 0s --duration 5s`). To run the client separately, point
-`WAYLAND_DISPLAY` at an isolated test compositor supporting `wp_presentation`.
+`--warmup` and `--duration` accept integer `ms` or `s` values and default to
+`0s` and `5s`. External commands run through warmup and measurement. Omit the
+command to measure idle behavior. Warmup is excluded from server counters.
 
-The server report and the client report measure different boundaries. The
-server prints `client_resize_to_submit_us`; the client prints the aggregate
-`resize_presented` latency and protocol presentation timestamp range. In the
-nested backend, `presented` is emitted after a successful Winit submit and is
-therefore a submit-based compositor feedback point. It is not evidence of a
-DRM page flip, hardware VBlank, or final host-compositor scanout.
+Built-in clients start after warmup. For them, `--duration` is a timeout;
+timeout or client failure fails the run. Each workload waits for the initial
+buffer's presentation before measuring updates:
 
-To isolate frame pacing, run `.cache/target/release/nagi benchmark callbacks`.
-After its first buffer is presented, the client requests 24 frame callbacks,
-waiting for each before committing the next without attaching a buffer or
-adding damage. As with `resize`, `--duration` is a timeout. Compare the client
-count and elapsed time with `redraw_events` and `submit_success` over repeated
-runs on the same host. Callback commits do not require presentation; they can
-remain pending or count as dropped samples when the window closes.
+* `resize` requests eight geometry changes. Resize the host window separately
+  to measure output resizing rather than client resizing.
+* `callbacks` requests 24 frame callbacks in sequence without a new buffer or
+  damage. Compare elapsed time with redraws and submissions. Callback-only
+  commits may remain pending or be discarded when the window closes.
+* `windows COUNT` maps 1 to 256 windows, including one foreground window that
+  submits 24 full-damage updates at 640 by 240, one per presentation. Hold
+  `on_output` constant to isolate the cost of off-screen windows. It counts
+  distinct surfaces on at least one output, not unoccluded windows. The client
+  waits for late output bindings before counting, outside the update timings.
 
-Use `.cache/target/release/nagi benchmark windows 32` to vary the number of
-mapped windows (1 to 256, including the active one). After mapping the static
-windows, the client waits for the foreground buffer's presentation, then
-submits 24 full-damage updates at a fixed 640 by 240 size, one per presentation.
-Compare `windows_presented` across runs with the same host size and `on_output`
-count. It counts distinct surfaces on at least one output, not unoccluded
-windows. The client waits for late output bindings before counting, outside
-the update timings. As for `resize`, `--duration` limits the whole run.
+=== Reading the results
 
-For built-in workloads, server measurement includes client startup and ends
-when the server processes EOF on the client's stdout pipe, possibly before
-Wayland teardown finishes. Samples still awaiting submission are reported
-separately from completed or dropped samples. Latencies use microseconds:
+The server reports to stderr. For built-in workloads its interval includes
+client startup and ends when it processes EOF on the client's stdout pipe,
+possibly before Wayland teardown finishes. Client reports go to stdout.
+Winit reports presentation after a successful swap, not when the host displays
+the frame. Neither callbacks nor redraws prove a submission occurred.
 
-[cols="1,3",options="header"]
-|===
-|Metric |Definition
-|`mapped_surface_commit_to_next_submit_us`
-|Each mapped toplevel commit timestamp to the next successful Winit frame submission when that window is present in the rendered frame; multiple pending commits on one window are coalesced to the same frame
-|`client_resize_to_submit_us`
-|Time from a committed toplevel size change to a submission presenting that surface
-|`output_resize_to_submit_us`
-|Time from each Winit size change, including the first after warmup, to the next submission
-|`resize_presented`
-|Client-side time from an active resize commit/request to the matching `wp_presentation_feedback.presented` event
-|`submit_success`
-|Successful `WinitGraphicsBackend::submit` calls for frames with non-empty output damage; on this backend each call performs the EGL swap/present operation
-|`dropped_samples`
-|Samples discarded when storage limits are reached or a window disappears before submission
-|===
-
-The GPU count is a nested Winit submit count, not a DRM ioctl or hardware
-command-stream count. A redraw event with no damage does not increment this
-count. `wp_presentation_feedback.presented` in the nested backend is generated
-immediately after a successful Winit submit, with an estimated fixed refresh
-interval; it is not evidence of host-compositor presentation, DRM page flip,
-hardware VBlank, or final scanout. Use the host compositor's window-resize
-action while a benchmark is running to generate output-resize samples. The
-benchmark must be run on the same backend and build profile as the result being
-compared.
-
-=== GPU and visual checks
-
-Texture and shader changes need both source-level checks and a visible nested
-result. For GPU texture, rounded clipping, Blur, gradients, shadows, and
-compositing, verify:
-
-* the intended shader path is used without ordinary CPU pixel readback;
-* framebuffer and texture sizes follow the output scale;
-* damage invalidates the affected effect and no unrelated output is redrawn;
-* static content stops requesting frames;
-* Blur is disabled without allocating or submitting its extra passes;
-* animated effects request frames only while a transition is active;
-* the final frame remains correct when a surface is hidden, unmapped, or
-  resized.
-
-GPU acceleration in a nested session is not hardware coverage. DRM/KMS,
-GBM/EGL, output hotplug, VRR, and driver-specific behavior require separate
-hardware validation when those paths are implemented.
-
-=== X11 compatibility checks
-
-If Nagi adopts the niri-style `xwayland-satellite` integration, test it in the
-nested session with that session's `DISPLAY`. Do not use another compositor's
-X11 display for the test.
-
-The focused checks are:
-
-* create the X11 socket and export the session display;
-* start the satellite on the first X11 client connection;
-* manage the resulting surface like a normal window;
-* recover the socket supervision path if the satellite exits;
-* avoid changing the Wayland window policy path for native clients.
-
-X11 compatibility testing does not require embedding X11 window-management
-logic in Nagi. Problems specific to X11 translation belong to the satellite
-integration boundary.
-
-== Validation boundaries
-
-Keep these distinctions explicit in reports and documentation:
+Server latency summaries use microseconds and report count, minimum,
+nearest-rank p50, p95 and p99, and maximum for nonempty samples.
 
 [cols="1,2",options="header"]
 |===
-|Evidence |What it establishes
-|`cargo build --locked` |Compilation and linking for the current target
-|`make lint` |Formatting and static diagnostics
-|Pure tests |Deterministic policy and geometry behavior
-|Nested compositor check |A real isolated Wayland and rendering path
-|GPU visual check |The exercised renderer, shader, and effect path
-|Direct hardware session |Only the tested device, output, and driver path
+|Metric |Meaning
+|`duration_ms` |Server measurement interval in milliseconds
+|`commits` |Applied surface commits, including unmapped surfaces and subsurfaces. Synchronized updates can coalesce several requests.
+|`redraw_events`, `submit_success` |Winit redraws including empty frames, and successful submissions with damage, respectively
+|`mapped_surface_commit_to_next_submit_us` |Time from each mapped toplevel commit to the next submission presenting it. Multiple commits can share a submission.
+|`client_resize_to_submit_us` |Time from a committed toplevel size change to a submission presenting that surface
+|`output_resize_to_submit_us` |Time from each Winit size change, including the first after warmup, to the next submission
+|`resize_presented`, `windows_presented` |Client latency in microseconds from each update's feedback request to its presentation event
+|`presentation_timestamp_ns` |Presented buffer count and first and last protocol timestamps, including the initial buffer
+|`callbacks` |Callback count and total elapsed time in microseconds
+|`pending_commits`, `pending_client_resizes`, `pending_output_resizes` |Samples still awaiting submission at measurement end
+|`dropped_samples` |Samples lost to storage limits or window removal
 |===
-
-Do not claim hardware support from a nested run, or claim visual correctness
-from a compile check. Record the backend, output scale, client, and relevant
-feature state when a result depends on them.
-
-== Development order
-
-The preferred progression is:
-
-. Smithay bootstrap and nested startup;
-. xdg-shell lifecycle, basic input, focus, and surface composition;
-. pure scrolling layout, workspaces, and window state;
-. Window Tags and the shared Action path;
-. GPU texture primitives, damage, and built-in shader effects;
-. Blur and spline/spring animation with idle redraw control;
-. Layer Shell, Noctalia integration, multi-output, and direct session support;
-. SVG cursor behavior from the niri fork;
-. X11 compatibility through `xwayland-satellite` when the daily-use path needs
-  it.
-
-This is a verification and implementation order, not a promise to create every
-listed feature before reassessing the project scope.

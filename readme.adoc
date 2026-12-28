@@ -4,7 +4,7 @@ image::resources/logo/nagi.svg[Nagi,128,128]
 
 image:https://img.shields.io/badge/license-GPLv3-green.svg?style=flat[GPLv3 or later,link=https://www.gnu.org/licenses/gpl-3.0.html]
 
-A wayland compositor, maybe a simpler https://github.com/YaLTeR/niri[niri].
+A Wayland compositor, maybe a simpler https://github.com/YaLTeR/niri[niri].
 
 == Why Nagi
 
@@ -23,23 +23,13 @@ link:doc/91_design_decisions.adoc[Design decisions].
 
 == Development
 
-Use stable Rust 1.95 or newer with rustfmt and Clippy.
-On Linux, install the development libraries for Wayland, XKB, EGL/GLES,
-libdrm, GBM, libudev, libseat and libinput. The lint target also requires
-Make. See link:doc/28_development.adoc[Building
-and development] for the verification layers and nested-session boundaries.
+Use Rust 1.95 or newer with rustfmt and Clippy. On Linux, install a C compiler,
+Make, pkg-config and the development libraries for Wayland, XKB, libdrm, GBM,
+libudev, libseat and libinput. Running Nagi requires EGL/GLES.
 
-[source,sh]
-----
-cargo build --locked
-cargo run --locked -- --help
-make lint
-----
-
-Nagi runs nested inside Wayland or X11. Starting it from a Linux virtual
-terminal without a display starts a direct, single-output DRM session.
-Read the link:doc/28_development.adoc#direct-session[session and exit instructions]
-before testing on hardware.
+Try Nagi inside Wayland or X11 before starting a direct DRM session from a
+Linux VT. See link:doc/28_development.adoc[Building and development] for
+commands, session controls and benchmarks.
 
 Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].
 

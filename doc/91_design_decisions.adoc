@@ -1,69 +1,23 @@
 = Nagi project direction and design decisions
 
-This document records the current direction for Nagi: a small, focused Wayland
-compositor built around the parts of the author's workflow that are worth
-keeping. It records durable choices and their boundaries, not an implementation
-log or a feature checklist. Current behavior belongs in user documentation once
-it exists; this document may describe planned behavior explicitly.
-
-The repository is currently at the bootstrap stage. The decisions below are
-accepted direction unless marked as a proposal, but most are not implemented
-yet.
-
-== How to use this record
-
-Record a decision here when it affects the long-term shape of the compositor,
-has a meaningful alternative, or would otherwise be easy to lose in discussion.
-Keep the reason and the conditions for reconsidering it. Do not turn every
-feature idea into a commitment, and do not describe a planned mechanism as
-working behavior.
-
-The terms used below are:
-
-* *retained* — the direction remains preferred after discussion;
-* *proposed* — a useful design candidate, not yet accepted as a contract;
-* *deferred* — deliberately outside the current scope;
-* *implemented* — present and verified in the repository.
-
-A retained decision does not imply that its implementation already exists. Use
-`implemented` only for behavior that is present and verified.
+These decisions describe design intent, not a feature list. *Retained* means
+preferred, *proposed* means under consideration, and *deferred* means outside
+current scope. See link:../readme.adoc[the README] for usage and configuration.
 
 == Current implementation boundary
 
-The current bootstrap has a real nested Winit compositor path: it accepts
-Wayland clients, maps xdg-shell toplevels, imports SHM and Linux dma-buf
-surfaces into the Smithay GLES renderer, tracks output damage, advertises
-presentation feedback, routes basic keyboard and pointer input, and relies on
-Winit to coalesce redraw requests. When the back buffer's history is unknown,
-the renderer repaints the full output. A visible client can receive a frame
-callback without a new submission; only submitted frames are reported as
-presented.
+Nagi drives one output, either nested in Winit or directly on the primary
+DRM card. Both paths use Smithay and GLES for Wayland SHM and dma-buf content.
+An xdg-shell toplevel joins the layout when it maps a buffer, not when the
+client creates it. Unmapping removes it and restores focus even if the client
+stays connected.
 
-Stable `WindowId` values and a window registry own window identity, while a
-pure layout state owns column placement, logical geometry and the focused
-window. Creating a toplevel does not give it a column or keyboard focus. It
-enters the layout when it maps a buffer and leaves when it unmaps, even if
-the client stays connected. Focus changes update the visible layout, window
-activation and keyboard focus together.
-The single-output scene projects workspace positions into a centered view for
-rendering and pointer queries. A change under a stationary pointer triggers a
-new hit test. When a visible surface requests a frame but no buffer is
-submitted, a one-shot refresh timer paces callbacks without another draw.
+The scene shares placement between rendering and input. Frame callbacks grant
+clients another drawing opportunity; presentation feedback requires a Winit
+swap or a completed DRM page flip. See <<DEC-017>> for the distinction.
 
-The Linux direct session targets one output on the primary DRM card. It uses
-libseat for session ownership, libinput for devices and GBM/EGL for composition
-on the primary plane. Unlike the nested path, queueing a buffer is not a
-presentation: feedback belongs to that frame until its page flip completes.
-Session suspension discards outstanding feedback. Resuming requires a fresh
-output probe and a full repaint before incremental rendering can resume.
-
-Startup reads a KDL file for keyboard, device, display and DRM cursor settings. See
-link:../readme.adoc#_configuration[Configuration] for supported settings.
-
-This is still a foundation, not a daily-use compositor. Layer Shell,
-IPC, custom texture/shader passes, GPU blur, configurable transitions,
-multiple outputs and Vector Cursor are planned and
-not described as implemented here.
+Layer Shell, IPC, multiple simultaneous outputs, custom shader effects and
+vector cursors remain design targets.
 
 == Project direction
 
@@ -148,13 +102,9 @@ and failure paths.
 [[DEC-017]]
 === DEC-017: Project the workspace once for rendering and input
 
-Status: proposed. The single-output projection and callback pacing are part
-of the bootstrap. Size-only configures are coalesced per mapping until a
-commit acknowledges the outstanding request. Keyboard and pointer focus
-changes animate the horizontal view; mapping and output resizing take effect
-immediately. The direct backend supports fractional scaling on the active
-output. Popup roots start pixel-aligned trees; subsurface offsets accumulate
-before each surface's physical edges are rounded.
+Status: proposed. The single-output implementation shares projection and
+callback pacing. Focus changes animate the view; mapping and output resizing
+take effect immediately.
 
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the
@@ -219,7 +169,8 @@ the ID immediately; removing an output clears both lists. No client buffers
 are retained by the projection.
 
 Project into output-local logical coordinates before applying output scale.
-Round shared physical edges once and derive widths from their difference.
+Align each popup root to a pixel. Accumulate subsurface offsets before
+rounding shared physical edges and deriving widths from their difference.
 Use the resulting placement for both rendering and hit testing. Account for
 the root surface offset, popup geometry and subsurface positions when
 converting a global pointer position to surface-local coordinates. Apply the
@@ -269,36 +220,19 @@ actually needs a submission.
   output removal, cancel pending ticks and retire in-flight feedback. Resume
   with fresh output state and a full repaint, not the old buffer history.
 
-The current fast path reuses the last render result for a visible toplevel
-when only frame callbacks need service. It requires unchanged visual geometry,
-default regions, buffer scale and transform, and no viewport crop or destination
-on either commit. Buffer assignment, offset, damage or presentation requests
-require the normal path, as do subsurfaces: a parent commit can apply
-synchronized child state without a new parent buffer. Pending redraws,
-animation, suspension and a change of output also prevent reuse. Both paths
-process committed configure acknowledgements.
+A callback-only commit can reuse settled visibility when neither the surface
+nor its presentation has changed. A parent commit can apply synchronized
+child state even without a new buffer, so surface trees still take the normal
+path. Both paths process configure acknowledgements.
 
 ==== Replacing the window space
 
-Repeatedly mapping each window to scroll the view makes Smithay search,
-remove and reinsert entries in its stacking list. Moving the output instead
-would conflate workspace scrolling with monitor placement and would also
-move output-fixed layers. Prefer generating Smithay render elements directly
-from the scene and using the same physical edges for damage tracking,
-input and output membership.
-
-The cost is taking explicit responsibility for output overlap and cleanup.
-Update membership for root surfaces, subsurfaces and popups, including those
-leaving the view. Geometric overlap determines output enter/leave; render
-results determine primary scanout and callback eligibility. Send leave before
-withdrawing an output global. Do not keep a second set of window positions in
-`Space` once the scene supplies both rendering and hit testing.
-
-Check that scrolling does not remap windows,
-that a popup beyond its parent remains reachable, and that a callback-only
-client makes progress without a busy loop. Use the `windows` workload in
-link:28_development.adoc[the nested benchmark] to vary the number of off-screen
-windows without increasing foreground damage.
+Remapping windows on every scroll would rebuild Smithay's stacking order.
+Moving the output instead would also move output-fixed layers. Projecting
+from the scene avoids both costs but makes Nagi responsible for enter/leave
+and cleanup, including popups and subsurfaces. Geometric overlap determines
+output membership; render results determine scanout and callback eligibility.
+Send leave before withdrawing the output global.
 
 == Core user behavior
 
