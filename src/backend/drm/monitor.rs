@@ -1,7 +1,7 @@
 use std::{cmp::Reverse, io};
 
 use smithay::{
-    backend::drm::DrmDevice,
+    backend::{allocator::format::FormatSet, drm::DrmDevice},
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
         drm::control::{self, Device, ModeFlags, ModeTypeFlags, connector, crtc},
@@ -16,7 +16,7 @@ use crate::{
     state::Nagi,
 };
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Target {
     pub(super) connector: connector::Handle,
     pub(super) crtc: crtc::Handle,
@@ -34,6 +34,14 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub(super) fn same_monitor(&self, other: &Target) -> bool {
+        self.connector == other.connector
+            && self.name == other.name
+            && self.identity == other.identity
+            && self.size == other.size
+            && self.subpixel == other.subpixel
+    }
+
     pub(super) fn matches(&self, name: &str) -> bool {
         matches_output(&self.name, self.identity.as_ref(), name)
     }
@@ -44,7 +52,7 @@ fn matches_output(connector: &str, identity: Option<&Identity>, name: &str) -> b
         || identity.is_some_and(|id| id.name.eq_ignore_ascii_case(name))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     make: String,
     model: String,
@@ -52,18 +60,62 @@ struct Identity {
     name: String,
 }
 
-impl Identity {
-    fn read(device: &DrmDevice, handle: connector::Handle) -> io::Result<Option<Self>> {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Link {
+    pub property: Option<control::property::Handle>,
+    pub bad: bool,
+}
+
+impl Link {
+    // The connector has been detached by reset_state. Clear BAD before
+    // Smithay tests the new mode; its request only sets the connector's CRTC_ID.
+    pub fn repair(self, device: &DrmDevice, connector: connector::Handle) -> io::Result<()> {
+        if self.bad
+            && let Some(property) = self.property
+        {
+            device.set_property(connector, property, 0)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) struct Candidate {
+    pub target: Target,
+    pub link: Link,
+    pub vrr_capable: bool,
+}
+
+#[derive(Default)]
+struct Properties {
+    edid: Option<u64>,
+    link: Link,
+    vrr_capable: bool,
+}
+
+impl Properties {
+    fn desktop(device: &DrmDevice, handle: connector::Handle) -> io::Result<Option<Self>> {
+        let mut props = Self::default();
         for (property, value) in device.get_properties(handle)? {
             let info = device.get_property(property)?;
-            if info.name() == c"EDID" {
-                let blob = info.value_type().convert_value(value).as_blob();
-                return Self::read_blob(blob, |id| device.get_property_blob(id));
+            match info.name().to_bytes() {
+                b"non-desktop" if value != 0 => return Ok(None),
+                b"EDID" => props.edid = info.value_type().convert_value(value).as_blob(),
+                b"vrr_capable" => props.vrr_capable = value != 0,
+                b"link-status" => {
+                    props.link = Link {
+                        property: Some(property),
+                        bad: value == 1,
+                    }
+                }
+                _ => (),
             }
         }
-        Ok(None)
+        Ok(Some(props))
     }
+}
 
+impl Identity {
     fn read_blob(
         blob: Option<u64>,
         load: impl FnOnce(u64) -> io::Result<Vec<u8>>,
@@ -168,30 +220,42 @@ fn pick_mode(
         .map(|&mode| (mode, request.is_some()))
 }
 
+// Keep the active route first within a connector, without promoting it
+// above a higher priority output rule. Encoders can share the same CRTC.
+fn add_route<T: Copy + Eq>(routes: &mut Vec<T>, route: T, current: Option<T>) {
+    if !routes.contains(&route) {
+        if Some(route) == current {
+            routes.insert(0, route);
+        } else {
+            routes.push(route);
+        }
+    }
+}
+
 pub(super) fn candidates(
     device: &DrmDevice,
     current: Option<&Monitor>,
     outputs: &Outputs,
-) -> Result<impl Iterator<Item = Target> + use<>> {
-    let mut resources = device.resource_handles()?;
-    // On equal priority keep the current connector, then follow DRM order.
-    if let Some(current) = current
-        && let Some(i) = resources
-            .connectors
-            .iter()
-            .position(|&c| c == current.target.connector)
-    {
-        resources.connectors[..=i].rotate_right(1);
-    }
+    formats: &FormatSet,
+    tolerate_missing: bool,
+) -> Result<Vec<Candidate>> {
+    let resources = device.resource_handles()?;
     let default = Rule::default();
     let mut candidates = Vec::new();
-    'connectors: for &handle in resources.connectors() {
+    let mut routes = Vec::new();
+    // Plane discovery reads every plane's properties. Share the result
+    // across connectors, never across topology snapshots.
+    let mut usable = Vec::new();
+    let mut probe = |handle| -> Result<()> {
         let info = device.get_connector(handle, true)?;
-        if info.state() != connector::State::Connected {
-            continue;
+        if info.state() != connector::State::Connected || info.modes().is_empty() {
+            return Ok(());
         }
+        let Some(props) = Properties::desktop(device, handle)? else {
+            return Ok(());
+        };
         let name = info.to_string();
-        let identity = Identity::read(device, handle)?;
+        let identity = Identity::read_blob(props.edid, |id| device.get_property_blob(id))?;
         let (priority, rule) = outputs
             .0
             .iter()
@@ -199,23 +263,39 @@ pub(super) fn candidates(
             .find(|(_, rule)| matches_output(&name, identity.as_ref(), &rule.name))
             .unwrap_or((outputs.0.len(), &default));
         if rule.off {
-            continue;
+            return Ok(());
         }
         let Some((mode, fallback)) = pick_mode(info.modes(), rule.mode) else {
-            continue;
+            return Ok(());
         };
-        let crtc = 'encoders: {
-            for &encoder in info.encoders() {
-                let mask = device.get_encoder(encoder)?.possible_crtcs();
-                for crtc in resources.filter_crtcs(mask) {
-                    if !device.planes(&crtc)?.primary.is_empty() {
-                        break 'encoders crtc;
-                    }
-                }
+        let existing = current.filter(|m| m.target.connector == handle);
+        routes.clear();
+        for &encoder in info.encoders() {
+            let mask = device.get_encoder(encoder)?.possible_crtcs();
+            for crtc in resources.filter_crtcs(mask) {
+                add_route(&mut routes, crtc, existing.map(|m| m.target.crtc));
             }
-            continue 'connectors;
+        }
+        // Probe all routes before disabling the current scanout. Plane
+        // formats are necessary, not sufficient: GBM and KMS still test them.
+        for &crtc in &routes {
+            if !usable.iter().any(|(id, _)| *id == crtc) {
+                let compatible = device
+                    .planes(&crtc)?
+                    .primary
+                    .iter()
+                    .any(|plane| super::output::shared_format(&plane.formats, formats));
+                usable.push((crtc, compatible));
+            }
+        }
+        let mut viable = routes
+            .iter()
+            .copied()
+            .filter(|id| usable.contains(&(*id, true)));
+        let Some(crtc) = viable.next() else {
+            return Ok(());
         };
-        let target = Target {
+        let mut target = Target {
             connector: handle,
             crtc,
             mode,
@@ -230,25 +310,50 @@ pub(super) fn candidates(
             subpixel: info.subpixel(),
             identity,
         };
-        candidates.push((priority, target));
-    }
-    candidates.sort_by_key(|(priority, ..)| *priority);
-    Ok(candidates.into_iter().map(|(_, target)| {
-        if target.fallback {
-            eprintln!(
-                "nagi: requested mode unavailable on {}, using automatic mode selection",
-                target.name
-            );
+        let key = (priority, existing.is_none());
+        let candidate = |target| {
+            (
+                key,
+                Candidate {
+                    target,
+                    link: props.link,
+                    vrr_capable: props.vrr_capable,
+                },
+            )
+        };
+        for next in viable {
+            candidates.push(candidate(target.clone()));
+            target.crtc = next;
         }
-        target
-    }))
+        candidates.push(candidate(target));
+        Ok(())
+    };
+    for &handle in resources.connectors() {
+        if let Err(error) = probe(handle) {
+            // A disappearing secondary connector must not take a working
+            // desktop down. Never interpret a failed current probe as unplug.
+            if !tolerate_missing
+                || current.is_some_and(|m| m.target.connector == handle)
+                || !super::topology_error(error.as_ref())
+            {
+                return Err(error);
+            }
+            eprintln!("nagi: skipping unavailable connector {handle:?}: {error}");
+        }
+    }
+    candidates.sort_by_key(|(priority, _)| *priority);
+    Ok(candidates
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect())
 }
 
 pub(super) struct Monitor {
     pub target: Target,
     pub output: Output,
     pub global: GlobalId,
-    pub(super) link_property: std::cell::OnceCell<Option<control::property::Handle>>,
+    pub(super) link_property: Option<control::property::Handle>,
+    pub(super) vrr_capable: bool,
 }
 
 impl Target {
@@ -296,9 +401,61 @@ impl Monitor {
             "transform": format!("{:?}", t.transform), "vrr_requested": t.variable_refresh_rate,
         })
     }
-    pub fn publish(target: Target, output: Output, state: &mut Nagi) -> Self {
+    pub(super) fn reusable(
+        &mut self,
+        candidate: &Candidate,
+        scanout: &mut super::Scanout,
+    ) -> Result<bool> {
+        if candidate.target != self.target || candidate.link.bad {
+            return Ok(false);
+        }
+        if self.vrr_capable != candidate.vrr_capable
+            && !scanout.refresh_support(&candidate.target)?
+        {
+            return Ok(false);
+        }
+        self.link_property = candidate.link.property;
+        self.vrr_capable = candidate.vrr_capable;
+        Ok(true)
+    }
+
+    pub(super) fn update(&mut self, candidate: Candidate) -> bool {
+        let old = Mode::from(self.target.mode);
+        self.target = candidate.target;
+        self.vrr_capable = candidate.vrr_capable;
+        self.link_property = candidate.link.property;
+        let new = Mode::from(self.target.mode);
+        if old == new {
+            return false;
+        }
+        self.output.set_preferred(new);
+        self.output
+            .change_current_state(Some(new), None, None, None);
+        self.output.delete_mode(old);
+        true
+    }
+
+    pub(super) fn failed_route(&self) -> Candidate {
+        Candidate {
+            target: self.target.clone(),
+            link: Link {
+                property: self.link_property,
+                bad: false,
+            },
+            vrr_capable: self.vrr_capable,
+        }
+    }
+
+    pub fn publish(candidate: Candidate, output: Output, state: &mut Nagi) -> Self {
+        let target = candidate.target;
         let mode = Mode::from(target.mode);
         let id = target.identity.as_ref();
+        if target.fallback {
+            eprintln!(
+                "nagi: requested mode unavailable on {}, using automatic mode selection",
+                target.name
+            );
+        }
         let global = output.create_global::<Nagi>(&state.display_handle);
         state.set_output(&output);
         eprintln!(
@@ -313,7 +470,8 @@ impl Monitor {
             target,
             output,
             global,
-            link_property: Default::default(),
+            link_property: candidate.link.property,
+            vrr_capable: candidate.vrr_capable,
         }
     }
 }
@@ -321,6 +479,15 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_encoders_keep_the_current_route_and_distinct_alternatives() {
+        let mut routes = Vec::new();
+        for route in [3, 1, 3, 2, 1] {
+            add_route(&mut routes, route, Some(2));
+        }
+        assert_eq!(routes, [2, 3, 1]);
+    }
 
     #[test]
     fn matches_connector_or_checked_edid_identity() {

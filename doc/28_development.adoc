@@ -51,6 +51,12 @@ to exit Nagi. Closing the client does not end the session. On return, check
 input and redraw with the same client. Disconnecting the last usable output
 stops submissions until one returns; removing the card ends the session.
 
+For hotplug checks, keep a client open and connect a higher-priority display,
+then unplug it while the client is drawing. Check that the client survives
+and the original display resumes. Repeat with the cable change on another
+VT. Check `link_status` after a link failure: a `bad` link calls for a new
+modeset even if the connector and selected mode have not changed.
+
 [[drm-diagnostics]]
 == Inspecting a running DRM session
 

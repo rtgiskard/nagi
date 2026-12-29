@@ -67,27 +67,13 @@ impl Active {
         if !self.device.is_active() {
             return None;
         }
-        // Cache only the property identity for this monitor, never the link state.
-        let cached = monitor.link_property.get().copied();
-        if cached == Some(None) {
-            return None;
+        let property = monitor.link_property?;
+        let values = self.device.get_properties(monitor.target.connector).ok()?;
+        match values.into_iter().find(|(p, _)| *p == property)?.1 {
+            0 => Some("good"),
+            1 => Some("bad"),
+            _ => None,
         }
-        for (prop, raw) in self.device.get_properties(monitor.target.connector).ok()? {
-            let matches = match cached {
-                Some(handle) => handle == Some(prop),
-                None => self.device.get_property(prop).ok()?.name() == c"link-status",
-            };
-            if matches {
-                monitor.link_property.get_or_init(|| Some(prop));
-                return match raw {
-                    0 => Some("good"),
-                    1 => Some("bad"),
-                    _ => None,
-                };
-            }
-        }
-        monitor.link_property.get_or_init(|| None);
-        None
     }
 }
 

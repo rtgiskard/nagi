@@ -163,6 +163,29 @@ pub(super) fn incompatible(error: &(dyn std::error::Error + 'static)) -> bool {
         )
 }
 
+pub(super) fn renderer_formats(renderer: &GlesRenderer) -> Result<FormatSet> {
+    <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
+        .ok_or_else(|| "GLES cannot render to dma-buf".into())
+}
+
+const SCANOUT_CODES: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
+
+fn supports(plane: &FormatSet, format: &Format) -> bool {
+    plane.contains(format)
+        || get_opaque(format.code).is_some_and(|code| {
+            plane.contains(&Format {
+                code,
+                modifier: format.modifier,
+            })
+        })
+}
+
+pub(super) fn shared_format(plane: &FormatSet, renderer: &FormatSet) -> bool {
+    renderer
+        .iter()
+        .any(|f| SCANOUT_CODES.contains(&f.code) && supports(plane, f))
+}
+
 // Smithay's multi-format constructor only reports the last error. Probe
 // each supported combination separately so a device failure stops setup.
 fn probe_formats<T>(
@@ -172,16 +195,8 @@ fn probe_formats<T>(
 ) -> Result<T, SetupError> {
     let mut last = SetupError::NoSupportedPlaneFormat;
     for implicit_only in [false, true] {
-        for code in [Fourcc::Argb8888, Fourcc::Abgr8888] {
-            let opaque = get_opaque(code).unwrap_or(code);
-            let supported = |format: &Format| {
-                format.code == code
-                    && (plane.contains(format)
-                        || plane.contains(&Format {
-                            code: opaque,
-                            modifier: format.modifier,
-                        }))
-            };
+        for code in SCANOUT_CODES {
+            let supported = |format: &Format| format.code == code && supports(plane, format);
             let mut modifiers = renderer.iter().filter(|f| supported(f)).map(|f| f.modifier);
             let result = if implicit_only {
                 // Retry only if the first probe could also have selected an
@@ -219,7 +234,7 @@ impl Scanout {
         output: &Output,
         device: &mut DrmDevice,
         gbm: GbmDevice<DrmDeviceFd>,
-        renderer: &GlesRenderer,
+        formats: &FormatSet,
         cursor_mode: CursorMode,
     ) -> Result<Self> {
         let surface = device.create_surface(target.crtc, target.mode, &[target.connector])?;
@@ -236,11 +251,9 @@ impl Scanout {
             }
             CursorMode::Auto => CursorMode::Software,
         };
-        let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
-            .ok_or("GLES cannot render to dma-buf")?;
         let plane_formats = surface.plane_info().formats.clone();
         let mut first = Some(surface);
-        let mut compositor = probe_formats(&plane_formats, &formats, |code, modifiers| {
+        let mut compositor = probe_formats(&plane_formats, formats, |code, modifiers| {
             let surface = match first.take() {
                 Some(surface) => surface,
                 None => device.create_surface(target.crtc, target.mode, &[target.connector])?,
@@ -319,6 +332,15 @@ impl Scanout {
 
     pub fn crtc(&self) -> crtc::Handle {
         self.compositor.crtc()
+    }
+
+    pub(super) fn refresh_support(&mut self, target: &Target) -> Result<bool> {
+        let support = self.compositor.vrr_supported(target.connector)?;
+        if target.variable_refresh_rate && self.vrr_support != Some(support) {
+            return Ok(false);
+        }
+        self.vrr_support = Some(support);
+        Ok(true)
     }
 
     pub fn ready(&self) -> bool {
@@ -645,6 +667,25 @@ mod tests {
             choose(&[linear, other].into_iter().collect()).unwrap(),
             other.code
         );
+    }
+
+    #[test]
+    fn preflight_accepts_an_opaque_plane_only_with_a_shared_modifier() {
+        let argb = Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        };
+        let renderer = [argb].into_iter().collect();
+        let xrgb = Format {
+            code: Fourcc::Xrgb8888,
+            ..argb
+        };
+        assert!(shared_format(&[xrgb].into_iter().collect(), &renderer));
+        let implicit = Format {
+            modifier: Modifier::Invalid,
+            ..xrgb
+        };
+        assert!(!shared_format(&[implicit].into_iter().collect(), &renderer));
     }
 
     #[test]

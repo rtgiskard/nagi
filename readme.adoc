@@ -103,12 +103,17 @@ warning without preventing other devices from working.
 
 === Outputs
 
-Nagi drives *one output at a time* on the primary GPU. In the example, DP-1
-is tried first. If its mode, plane or buffer format is incompatible during
-scanout setup, Nagi tries eDP-1. Device errors, ambiguous KMS test failures
-and failures after setup do not trigger connector fallback. Unlisted
-outputs are eligible after listed ones. Use `output HDMI-A-1 { off; }` to
-exclude a connector. `off` must stand alone. Startup needs one usable output.
+Nagi drives *one desktop output at a time* on the primary GPU. In the example,
+DP-1 is tried first. If no compatible scanout path is available, Nagi tries
+eDP-1. Unlisted desktop outputs are eligible after listed ones. Use
+`output HDMI-A-1 { off; }` to exclude a connector. `off` must stand alone.
+Startup needs one usable output. A device error or an ambiguous KMS test
+failure at startup is not treated as an incompatible display.
+
+When a preferred display is connected, Nagi tries to switch to it. If KMS
+rejects the switch, Nagi can return to the previous display while it remains
+available. Reconnecting the display or changing its mode can make it eligible
+again. Disconnecting the last display leaves the session running.
 
 Use a connector name or the monitor identity printed in parentheses in the
 DRM log (`"PNP model serial"` from EDID). Matching ignores ASCII case. The
@@ -125,8 +130,9 @@ be nonempty and have no leading or trailing whitespace.
 * `position x=0 y=0` sets the logical origin advertised to clients. Specify `x`
   and `y` exactly once each, in either order. This does not enable an extended
   desktop or move windows within the output.
-* `variable-refresh-rate` requests adaptive sync. If unsupported, Nagi warns
-  and continues at fixed refresh.
+* `variable-refresh-rate` requests adaptive sync. If unsupported or rejected
+  during setup, Nagi warns and retries at fixed refresh. Nagi rechecks the
+  display's capability when the driver reports a connector change.
 
 === DRM cursor
 
