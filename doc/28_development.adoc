@@ -80,7 +80,9 @@ the end of scrolling, or `null` on inactive workspaces.
 A background window can request attention via `xdg-activation-v1`. For example,
 with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
 query and event stream without changing workspaces or interrupting typing.
-The flag clears on keyboard focus or unmap.
+The flag clears on keyboard focus or unmap. Press Super+U to visit pending
+windows in order of their first request, including those on other workspaces.
+Repeated requests from the same window keep its place in the queue.
 
 To hand focus to an existing window, an application can forward a one-use
 activation token tied to its latest key press, pointer press or touch down.
@@ -138,6 +140,7 @@ popup before sending actions.
 |Binding |Action |Effect
 |Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
 |Super+Up / Down |`focus-window up`, `focus-window down` |Select another row.
+|Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
 |Super+Q |`close-window` |Request close.
 |Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
 |Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.

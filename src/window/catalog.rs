@@ -122,7 +122,7 @@ impl Serialize for Window<'_> {
                 size: [size.w, size.h],
                 target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
                 title: role.title.as_deref(),
-                urgent: state.urgent,
+                urgent: state.urgent_since.is_some(),
                 workspace: entry.workspace,
             }
             .serialize(serializer)

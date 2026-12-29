@@ -16,6 +16,7 @@ pub enum Action {
     CycleFloating,
     Focus(FocusDirection),
     FocusWindow(WindowId),
+    FocusUrgent,
     Move(FocusDirection),
     ConsumeOrExpel { right: bool },
     Resize(Resize),
@@ -78,6 +79,7 @@ impl Action {
             "focus-window" => match arg {
                 "up" => Self::Focus(Up),
                 "down" => Self::Focus(Down),
+                "urgent" => Self::FocusUrgent,
                 _ if !arg.starts_with('+') => {
                     let id = arg.parse().ok().filter(|&id| id != 0)?;
                     Self::FocusWindow(WindowId::from_raw(id))
@@ -144,6 +146,7 @@ impl Nagi {
                 Action::Spawn(_)
                     | Action::Focus(_)
                     | Action::FocusWindow(_)
+                    | Action::FocusUrgent
                     | Action::SwitchLayer
                     | Action::CycleFloating
                     | Action::Workspace {
@@ -164,6 +167,7 @@ impl Nagi {
                 | Action::SetFloating(_)
                 | Action::Resize(_)
                 | Action::FocusWindow(_)
+                | Action::FocusUrgent
         ) {
             self.finish_window_drag();
         }
@@ -205,6 +209,13 @@ impl Nagi {
                 );
             }
             Action::FocusWindow(id) => return self.focus_window_by_id(id),
+            Action::FocusUrgent => {
+                return self
+                    .scene
+                    .windows
+                    .oldest_urgent()
+                    .is_some_and(|id| self.focus_window_by_id(id));
+            }
             Action::Focus(direction) => {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
                     layout.focus_direction(direction).is_some()

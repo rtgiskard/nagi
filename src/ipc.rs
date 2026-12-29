@@ -35,7 +35,7 @@ const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
 Actions:
   close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
-  focus-window                                    up|down|ID
+  focus-window                                    up|down|ID|urgent
   move-window                                     up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down

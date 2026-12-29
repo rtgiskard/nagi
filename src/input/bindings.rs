@@ -35,6 +35,7 @@ pub(super) fn resolve(
 
     Some(match (mods.ctrl, mods.shift, raw) {
         (false, false, keysyms::KEY_q) => Action::CloseFocused,
+        (false, false, keysyms::KEY_u) => Action::FocusUrgent,
         (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
             Action::Workspace {
                 down: raw == keysyms::KEY_Page_Down,
