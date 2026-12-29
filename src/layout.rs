@@ -366,19 +366,25 @@ impl LayoutState {
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
-        match self.workspace.find(id) {
-            None => return false,
-            Some(Slot::Floating(index)) => {
+        let Some(slot) = self.workspace.find(id) else {
+            return false;
+        };
+        self.focus_slot(slot);
+        true
+    }
+
+    fn focus_slot(&mut self, slot: Slot) {
+        match slot {
+            Slot::Floating(index) => {
                 self.workspace.floating[index..].rotate_left(1);
                 self.workspace.floating_active = true;
             }
-            Some(Slot::Tiled(column_index, window_index)) => {
+            Slot::Tiled(column_index, window_index) => {
                 self.workspace.floating_active = false;
                 self.select_column(column_index);
                 self.workspace.columns[column_index].focused = window_index;
             }
         }
-        true
     }
 
     pub fn focus_direction(&mut self, direction: FocusDirection) -> Option<WindowId> {

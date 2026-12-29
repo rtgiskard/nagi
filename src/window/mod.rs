@@ -51,7 +51,6 @@ pub(crate) fn tree_root(surface: &WlSurface) -> Cow<'_, WlSurface> {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowId(u64);
 
-#[cfg(test)]
 impl WindowId {
     pub(crate) const fn from_raw(value: u64) -> Self {
         Self(value)

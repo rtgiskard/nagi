@@ -82,6 +82,12 @@ with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
 query and event stream without changing workspaces or interrupting typing.
 The flag clears on keyboard focus or unmap.
 
+To select a window from a panel, pass its current session ID to
+`nagi msg action focus-window ID --json`. Nagi switches directly to the
+window's workspace and raises it if floating. An ID that is no longer
+mapped returns `{"applied":false}` without changing focus. Use IDs from
+the current session, not workspace positions or application names.
+
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
 an initial snapshot. Each subsequent line replaces it with the current
 `windows` and `workspaces` together. During an interactive move or resize,

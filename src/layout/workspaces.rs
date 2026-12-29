@@ -105,11 +105,7 @@ impl Workspace {
 
 impl LayoutState {
     pub(crate) fn switch_workspace(&mut self, down: bool, transfer: Transfer) -> bool {
-        let next = if down {
-            &mut self.below
-        } else {
-            &mut self.above
-        };
+        let next = if down { &self.below } else { &self.above };
         // The trailing empty workspace is implicit. Splitting off the entire
         // workspace would leave its contents and position unchanged.
         if next.is_empty() && (!down || !self.workspace.can_split(transfer)) {
@@ -123,16 +119,7 @@ impl LayoutState {
             };
             Some(item)
         };
-        let old = std::mem::replace(&mut self.workspace, next.pop().unwrap_or_default());
-        if !old.empty() {
-            if down {
-                self.above.push(old);
-            } else {
-                self.below.push(old);
-            }
-        }
-        // Hidden workspaces defer geometry and configures until reactivation.
-        self.reflow_workspace();
+        self.enter_workspace(down, next.len());
         match moved {
             Some(Moved::Column(column)) => self.insert_column(column),
             Some(Moved::Floating(item)) => self.workspace.raise_float(item),
@@ -141,19 +128,55 @@ impl LayoutState {
         true
     }
 
-    pub(super) fn edit_hidden(&mut self, id: WindowId, edit: impl FnOnce(&mut Workspace, Slot)) {
-        for stack in [&mut self.above, &mut self.below] {
-            for (index, ws) in stack.iter_mut().enumerate().rev() {
+    fn enter_workspace(&mut self, down: bool, end: usize) {
+        let (next, previous) = if down {
+            (&mut self.below, &mut self.above)
+        } else {
+            (&mut self.above, &mut self.below)
+        };
+        if !self.workspace.empty() {
+            previous.push(std::mem::take(&mut self.workspace));
+        }
+        // Move intervening workspaces straight to the opposite stack. Only
+        // the destination needs its deferred geometry changes applied.
+        previous.extend(next.drain(end..).rev());
+        self.workspace = next.pop().unwrap_or_default();
+        self.reflow_workspace();
+    }
+
+    pub(crate) fn focus_hidden_window(&mut self, id: WindowId) -> bool {
+        let Some((down, index, slot)) = self.find_hidden(id) else {
+            return false;
+        };
+        self.enter_workspace(down, index + 1);
+        self.focus_slot(slot);
+        true
+    }
+
+    fn find_hidden(&self, id: WindowId) -> Option<(bool, usize, Slot)> {
+        for (down, stack) in [(false, &self.above), (true, &self.below)] {
+            for (index, ws) in stack.iter().enumerate().rev() {
                 if let Some(slot) = ws.find(id) {
-                    edit(ws, slot);
-                    if ws.empty() {
-                        stack.remove(index);
-                    }
-                    return;
+                    return Some((down, index, slot));
                 }
             }
         }
-        unreachable!("mapped window must belong to a workspace")
+        None
+    }
+
+    pub(super) fn edit_hidden(&mut self, id: WindowId, edit: impl FnOnce(&mut Workspace, Slot)) {
+        let (down, index, slot) = self
+            .find_hidden(id)
+            .expect("mapped window must belong to a workspace");
+        let stack = if down {
+            &mut self.below
+        } else {
+            &mut self.above
+        };
+        edit(&mut stack[index], slot);
+        if stack[index].empty() {
+            stack.remove(index);
+        }
     }
 }
 
@@ -196,6 +219,67 @@ mod tests {
         l.remove_window(id(2));
         l.remove_window(id(3));
         assert!(!l.switch_workspace(false, Focus));
+    }
+
+    #[test]
+    fn jumping_across_workspaces_preserves_order_and_drops_the_empty_tail() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        l.set_viewport((1200., 800.).into());
+        for n in 1..=4 {
+            l.insert_window(id(n), Limits::default());
+            assert!(l.switch_workspace(true, Focus));
+        }
+        l.remove_window(id(2));
+        assert!(!l.focus_hidden_window(id(2)));
+        assert_eq!(l.focused_window(), None);
+        assert!(!l.switch_workspace(true, Focus));
+
+        assert!(l.focus_hidden_window(id(1)));
+        assert_eq!(l.focused_window(), Some(id(1)));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([1, 3, 4].map(|n| Some(id(n))))
+        );
+        assert!(l.focus_hidden_window(id(4)));
+        assert_eq!(l.focused_view().unwrap().workspace, 3);
+        assert!(l.switch_workspace(false, Focus));
+        assert_eq!(l.focused_window(), Some(id(3)));
+        assert!(l.switch_workspace(true, Focus));
+        assert_eq!(l.focused_window(), Some(id(4)));
+        assert!(l.switch_workspace(true, Focus));
+        assert_eq!(l.focused_window(), None);
+        assert!(!l.switch_workspace(true, Focus));
+    }
+
+    #[test]
+    fn jumping_selects_a_parked_row_or_float_without_losing_other_selections() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        l.set_viewport((1200., 800.).into());
+        l.insert_window(id(1), Limits::default());
+        l.insert_window(id(2), Limits::default());
+        assert!(l.consume_or_expel(false));
+        for n in [3, 4] {
+            l.insert_floating(id(n), Limits::default(), (300., 200.).into(), id(2));
+        }
+        assert!(l.switch_workspace(true, Focus));
+        l.insert_window(id(5), Limits::default());
+        l.insert_window(id(6), Limits::default());
+        l.set_viewport((1440., 900.).into());
+
+        assert!(l.focus_hidden_window(id(1)));
+        let row = l.focused_view().unwrap();
+        assert_eq!(row.id, id(1));
+        assert_eq!(row.tile, Some((1, 1)));
+        assert_eq!(row.target.unwrap().size.w, 688.);
+        assert!(l.switch_workspace(true, Focus));
+        assert_eq!(l.focused_window(), Some(id(6)));
+        assert!(l.focus_hidden_window(id(3)));
+        assert_eq!(l.floating_placements(0.).next().unwrap().0, id(3));
+        assert!(l.switch_layer());
+        assert_eq!(l.focused_window(), Some(id(1)));
     }
 
     #[test]

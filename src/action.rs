@@ -3,7 +3,7 @@ use smithay::utils::SERIAL_COUNTER;
 use crate::{
     layout::{FocusDirection, Resize, Transfer},
     state::Nagi,
-    window::Mode,
+    window::{Mode, WindowId},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +15,7 @@ pub enum Action {
     SwitchLayer,
     CycleFloating,
     Focus(FocusDirection),
+    FocusWindow(WindowId),
     Move(FocusDirection),
     ConsumeOrExpel { right: bool },
     Resize(Resize),
@@ -77,6 +78,10 @@ impl Action {
             "focus-window" => match arg {
                 "up" => Self::Focus(Up),
                 "down" => Self::Focus(Down),
+                _ if !arg.starts_with('+') => {
+                    let id = arg.parse().ok().filter(|&id| id != 0)?;
+                    Self::FocusWindow(WindowId::from_raw(id))
+                }
                 _ => return None,
             },
             "move-window" => Self::Move(match arg {
@@ -138,6 +143,7 @@ impl Nagi {
                 action,
                 Action::Spawn(_)
                     | Action::Focus(_)
+                    | Action::FocusWindow(_)
                     | Action::SwitchLayer
                     | Action::CycleFloating
                     | Action::Workspace {
@@ -157,6 +163,7 @@ impl Nagi {
                 | Action::SetMode(..)
                 | Action::SetFloating(_)
                 | Action::Resize(_)
+                | Action::FocusWindow(_)
         ) {
             self.finish_window_drag();
         }
@@ -197,6 +204,7 @@ impl Nagi {
                     crate::layout::LayoutState::cycle_floating,
                 );
             }
+            Action::FocusWindow(id) => return self.focus_window_by_id(id),
             Action::Focus(direction) => {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
                     layout.focus_direction(direction).is_some()
@@ -264,15 +272,9 @@ impl Nagi {
                 }
             }
             Action::Workspace { down, transfer } => {
-                let previous = self.scene.layout.focused_window();
-                if !self.scene.layout.switch_workspace(down, transfer) {
-                    return false;
-                }
-                self.scene.workspace_changed();
-                self.resize_layout(None);
-                self.apply_focus(previous, SERIAL_COUNTER.next_serial());
-                self.request_redraw();
-                return true;
+                return self.change_workspace(SERIAL_COUNTER.next_serial(), |layout| {
+                    layout.switch_workspace(down, transfer)
+                });
             }
             Action::CenterColumn => {
                 let view = self.scene.view_x();

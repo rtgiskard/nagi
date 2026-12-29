@@ -379,7 +379,7 @@ impl Nagi {
             } else if layout.focused_window() == Some(id) {
                 window.resize_to(window.modes.size(layout));
             } else {
-                // A transfer can displace the destination's covering window.
+                // A transfer or explicit selection can displace the destination's cover.
                 window.restore_mode(size);
             }
         }
@@ -405,6 +405,43 @@ impl Nagi {
         self.invalidate_pointer();
     }
 
+    pub(crate) fn focus_window_by_id(&mut self, id: WindowId) -> bool {
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| !grab.has_ended())
+            || self.scene.exclusive_layer().is_some()
+        {
+            return false;
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        if self.scene.layout.focused_window() == Some(id) {
+            // An on-demand layer may still own the keyboard.
+            self.focus_selection(serial);
+            return true;
+        }
+        // Only mapped windows have layout slots. A miss must leave the
+        // current workspace, keyboard root and any drag untouched.
+        self.change_focus(serial, |layout| layout.focus_window(id))
+            || self.change_workspace(serial, |layout| layout.focus_hidden_window(id))
+    }
+
+    pub(crate) fn change_workspace(
+        &mut self,
+        serial: Serial,
+        select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
+    ) -> bool {
+        let previous = self.scene.layout.focused_window();
+        if !select(&mut self.scene.layout) {
+            return false;
+        }
+        self.scene.workspace_changed();
+        self.resize_layout(None);
+        self.apply_focus(previous, serial);
+        self.request_redraw();
+        true
+    }
+
     pub(crate) fn change_focus(
         &mut self,
         serial: Serial,
@@ -428,7 +465,7 @@ impl Nagi {
         self.apply_focus(previous, SERIAL_COUNTER.next_serial());
     }
 
-    pub(crate) fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
+    fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
         self.invalidate_scene();
         let focused = self.scene.layout.focused_window();
         if previous == focused {

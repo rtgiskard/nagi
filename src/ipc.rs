@@ -35,13 +35,14 @@ const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
 Actions:
   close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
-  focus-window                                    up|down
+  focus-window                                    up|down|ID
   move-window                                     up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
+ID: positive decimal window ID from query windows.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
 const LIMIT: u64 = 60_000;
@@ -467,6 +468,18 @@ mod tests {
             "windows\ndrm\n",
         ] {
             assert!(parse(line.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn focus_window_requires_a_single_positive_decimal_id() {
+        use crate::window::WindowId;
+        assert!(matches!(
+            parse(b"action focus-window 18446744073709551615\n"),
+            Some(Request::Action(Action::FocusWindow(id))) if id == WindowId::from_raw(u64::MAX)
+        ));
+        for arg in ["", "0", "+1", "-1", "2%", "1 2", "18446744073709551616"] {
+            assert!(parse(format!("action focus-window {arg}\n").as_bytes()).is_none());
         }
     }
 
