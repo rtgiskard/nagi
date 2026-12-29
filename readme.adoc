@@ -148,6 +148,11 @@ changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
 separate string arguments, without shell expansion. It starts the program on
 Nagi's Wayland display. No terminal is assumed or launched by default.
 
+A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
+application can link:doc/28_development.adoc#_inspecting_the_desktop[bring its existing window forward].
+Startup commands do not receive this grant. Nagi does not pass activation or
+startup IDs inherited from the parent desktop to session children.
+
 === Scrolling layout
 
 [source,kdl]

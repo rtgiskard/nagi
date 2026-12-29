@@ -31,16 +31,19 @@ use std::time::Instant;
 
 // Popups and activation both need the actual recipient, not the server's
 // most recent serial (which may be a motion or a configure).
-pub(crate) struct InputTrigger {
-    pub serial: Serial,
-    pub target: Target,
-    pub received: Instant,
-    pub activation_granted: bool,
+pub(crate) enum InputTrigger {
+    Client {
+        serial: Serial,
+        target: Target,
+        received: Instant,
+        activation_granted: bool,
+    },
+    Shortcut(smithay::wayland::xdg_activation::XdgActivationToken),
 }
 
 impl InputTrigger {
     pub(crate) fn new(serial: Serial, target: Target) -> Self {
-        Self {
+        Self::Client {
             serial,
             target,
             received: Instant::now(),

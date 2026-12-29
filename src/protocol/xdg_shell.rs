@@ -20,7 +20,7 @@ use smithay::{
 };
 
 use crate::{
-    input::ButtonGrab,
+    input::{ButtonGrab, InputTrigger},
     scene::Target,
     state::Nagi,
     window::{Mode, WindowId, tree_root},
@@ -146,9 +146,8 @@ impl XdgShellHandler for Nagi {
         };
         if !self.seat.owns(&seat)
             || !eligible
-            || !self.input_trigger.as_ref().is_some_and(|press| {
-                press.serial == serial && Some(&press.target) == owner.as_ref()
-            })
+            || !matches!(&self.input_trigger, Some(InputTrigger::Client { serial: s, target, .. })
+                if *s == serial && Some(target) == owner.as_ref())
             || self.drag.is_some()
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);
@@ -355,10 +354,7 @@ impl Nagi {
         {
             // A client closing its last popup may already have received a
             // new press for a different menu. Retire only the used serial.
-            if self
-                .input_trigger
-                .as_ref()
-                .is_some_and(|press| press.serial == grab.serial())
+            if matches!(&self.input_trigger, Some(InputTrigger::Client { serial, .. }) if *serial == grab.serial())
             {
                 self.input_trigger = None;
             }

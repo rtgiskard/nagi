@@ -1,4 +1,5 @@
 use crate::{
+    input::InputTrigger,
     scene::{LayerChange, Target},
     state::Nagi,
 };
@@ -67,7 +68,7 @@ impl Nagi {
     }
 
     fn retire_layer(&mut self, root: &WlSurface) {
-        if matches!(self.input_trigger.as_ref().map(|press| &press.target), Some(Target::Layer(layer)) if layer == root)
+        if matches!(&self.input_trigger, Some(InputTrigger::Client { target: Target::Layer(layer), .. }) if layer == root)
         {
             self.input_trigger = None;
         }

@@ -138,6 +138,8 @@ fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::C
 fn session_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
         .env_remove("NAGI_SOCKET")
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID")
         .env("WAYLAND_DISPLAY", &state.socket_name)
 }
 

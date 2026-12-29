@@ -140,7 +140,7 @@ impl Session {
     }
 
     fn track(&mut self, state: &Nagi, command: &mut Command) -> Result<()> {
-        let (child, fd) = SessionChild::spawn(state, command)?;
+        let (child, fd) = SessionChild::spawn(state, session_env(command, state))?;
         let fd = Rc::new(fd);
         let weak = Rc::downgrade(&fd);
         child.watch(state, fd)?;
@@ -178,8 +178,19 @@ impl Drop for Session {
 }
 
 impl Nagi {
-    pub(crate) fn launch_application(&self, command: &mut Command) -> Result<()> {
-        let (mut child, fd) = SessionChild::spawn(self, command.env_remove("WAYLAND_SOCKET"))?;
+    pub(crate) fn launch_application(&mut self, command: &mut Command) -> Result<()> {
+        let grant = self.shortcut_activation();
+        session_env(command, self)
+            .env_remove("WAYLAND_SOCKET")
+            .env("XDG_ACTIVATION_TOKEN", grant.as_str());
+        let (mut child, fd) = match SessionChild::spawn(self, command) {
+            Ok(result) => result,
+            Err(error) => {
+                self.activation.remove_token(&grant);
+                return Err(error);
+            }
+        };
+        self.input_trigger = Some(crate::input::InputTrigger::Shortcut(grant));
         // The user may have unsaved work or outlive the Wayland connection.
         child.startup = false;
         child.watch(self, fd)
@@ -199,7 +210,7 @@ impl SessionChild {
             command.env("XCURSOR_THEME", theme);
         }
         let child = Self {
-            process: session_env(command, state).spawn()?,
+            process: command.spawn()?,
             startup: true,
         };
         let fd = pidfd_open(Pid::from_child(&child.process), PidfdFlags::empty())?;

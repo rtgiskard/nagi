@@ -1,4 +1,4 @@
-use crate::{scene::Target, state::Nagi};
+use crate::{input::InputTrigger, scene::Target, state::Nagi};
 use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::xdg_activation::{
@@ -9,6 +9,16 @@ use std::time::Duration;
 
 const TOKEN_LIFETIME: Duration = Duration::from_secs(5);
 const MAX_TOKENS: usize = 64;
+
+impl Nagi {
+    pub(crate) fn shortcut_activation(&mut self) -> XdgActivationToken {
+        // Only the latest launch can take focus. Keep at most one external
+        // token in addition to the bounded set of client requests.
+        self.activation
+            .retain_tokens(|_, data| data.client_id.is_some());
+        self.activation.create_external_token(None).0.clone()
+    }
+}
 
 impl XdgActivationHandler for Nagi {
     fn activation_state(&mut self) -> &mut XdgActivationState {
@@ -31,12 +41,18 @@ impl XdgActivationHandler for Nagi {
             // A bell or a similar attention request carries no input authority.
             return true;
         };
-        let Some(press) = &mut self.input_trigger else {
+        let Some(InputTrigger::Client {
+            serial: press,
+            target,
+            received,
+            activation_granted,
+        }) = &mut self.input_trigger
+        else {
             return false;
         };
-        if press.serial != serial
-            || press.activation_granted
-            || data.timestamp.duration_since(press.received) >= TOKEN_LIFETIME
+        if *press != serial
+            || *activation_granted
+            || data.timestamp.duration_since(*received) >= TOKEN_LIFETIME
             || !self.seat.owns(&seat)
             || self.drag.is_some()
             || self.scene.exclusive_layer().is_some()
@@ -45,9 +61,9 @@ impl XdgActivationHandler for Nagi {
         }
         // The seat resource belongs to the requesting connection. Neither a
         // guessed serial nor the app_id hint identifies the event recipient.
-        let owns_press = match &press.target {
+        let owns_press = match target {
             Target::Window(id) => {
-                self.keyboard_root.as_ref() == Some(&press.target)
+                self.keyboard_root == Some(Target::Window(*id))
                     && self
                         .scene
                         .windows
@@ -62,11 +78,11 @@ impl XdgActivationHandler for Nagi {
             || data
                 .surface
                 .as_ref()
-                .is_some_and(|s| self.scene.owner(s).as_ref() != Some(&press.target))
+                .is_some_and(|s| self.scene.owner(s).as_ref() != Some(target))
         {
             return false;
         }
-        press.activation_granted = true;
+        *activation_granted = true;
         true
     }
 
@@ -83,22 +99,27 @@ impl XdgActivationHandler for Nagi {
         let Some(id) = self.scene.windows.id_for_surface(&surface) else {
             return;
         };
-        if let Some((serial, _)) = data.serial {
-            // A newer press or a change of keyboard root revokes outstanding
-            // authority, even if the old window has since regained focus.
-            if self.input_trigger.as_ref().is_some_and(|press| {
-                press.activation_granted
-                    && press.serial == serial
-                    && press.received.elapsed() < TOKEN_LIFETIME
-            }) && self.drag.is_none()
-            {
-                self.focus_window_by_id(id);
+        // Both forms of focus authority are revoked by newer input or a
+        // change of keyboard root, even when the old window regains focus.
+        let authorized = match (data.client_id, data.serial) {
+            (None, _) => {
+                matches!(&self.input_trigger, Some(InputTrigger::Shortcut(grant)) if *grant == token)
             }
-        } else if self.focused_window() != Some(id)
-            && self.scene.windows.mapped(id)
-            && self.scene.windows.mark_urgent(id)
-        {
-            self.subscriptions.changed();
+            (Some(_), Some((serial, _))) => matches!(&self.input_trigger,
+                Some(InputTrigger::Client { serial: press, received, activation_granted: true, .. })
+                if *press == serial && received.elapsed() < TOKEN_LIFETIME),
+            (Some(_), None) => {
+                if self.focused_window() != Some(id)
+                    && self.scene.windows.mapped(id)
+                    && self.scene.windows.mark_urgent(id)
+                {
+                    self.subscriptions.changed();
+                }
+                return;
+            }
+        };
+        if authorized && self.drag.is_none() {
+            self.focus_window_by_id(id);
         }
     }
 }
