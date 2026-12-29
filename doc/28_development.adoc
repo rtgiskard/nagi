@@ -51,6 +51,49 @@ to exit Nagi. Closing the client does not end the session. On return, check
 input and redraw with the same client. Disconnecting the last usable output
 stops submissions until one returns; removing the card ends the session.
 
+[[drm-diagnostics]]
+== Inspecting a running DRM session
+
+Run these commands as the session user. Inside Nagi, `WAYLAND_DISPLAY` selects
+`$XDG_RUNTIME_DIR/nagi-$WAYLAND_DISPLAY.sock`. From SSH, set `NAGI_SOCKET` to
+the absolute IPC path printed by the compositor. The commands neither start a
+session nor take control of a seat.
+
+[source,sh]
+----
+nagi msg query outputs
+nagi msg query drm --json
+nagi msg stats --warmup 1s --duration 5s
+----
+
+Use `--json` with any request. `outputs` describes the selected monitor, not
+all available connectors. `drm` distinguishes the requested cursor and VRR
+settings, the queued planes and the last completed flip. A null value means
+unavailable. The swapchain format describes composition, not a client's direct
+scanout buffer. An `implicit` modifier means the allocation has no explicit
+layout information. `vrr_configured` is the setting for the next commit, not
+a measurement of panel refresh. A hardware cursor assignment does not prove
+pixel placement.
+
+One client at a time can sample. Times are integers in `ms` or `s`, up to 60s
+each (defaults: no warmup, 5s measurement). Disconnecting cancels sampling.
+Idle sessions can report zero draws. Retries count as additional render attempts;
+empty frames do not queue. Only submissions made during measurement contribute
+to `presented`, `abandoned` or `in_flight`. Plane counts describe completed
+frames. A scanout reset breaks timing and sequence continuity; `output_at_end`
+identifies only the final monitor.
+
+Timings are microseconds, with nearest-rank percentiles over the first 16,384
+samples per series; `dropped` counts omissions. Preparation, capture, render,
+explicit fence wait and queue measure elapsed CPU-side calls, not GPU execution.
+Capture time covers a batch of screenshot attempts. Draw-to-queue includes
+retries. `queue_to_event` measures queue return to event handling. With a kernel
+monotonic refresh timestamp, `queue_to_flip` measures queue return to that
+boundary. Earlier boundaries count as `flip_before_queue_return`. Events after
+that boundary contribute to `flip_dispatch`; earlier events contribute their
+positive lead to `event_lead` instead. Neither measures panel response time.
+Sequence gaps include idle refreshes, not just misses.
+
 == Choosing a check
 
 * Test policy, layout, rounding and animation with deterministic inputs,

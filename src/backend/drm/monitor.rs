@@ -21,6 +21,8 @@ pub(super) struct Target {
     pub(super) connector: connector::Handle,
     pub(super) crtc: crtc::Handle,
     pub(super) mode: control::Mode,
+    requested: Option<RequestedMode>,
+    fallback: bool,
     pub(super) name: String,
     pub(super) variable_refresh_rate: bool,
     pub(super) scale: f64,
@@ -217,6 +219,8 @@ pub(super) fn candidates(
             connector: handle,
             crtc,
             mode,
+            requested: rule.mode,
+            fallback,
             name,
             variable_refresh_rate: rule.variable_refresh_rate,
             scale: rule.scale(),
@@ -226,11 +230,11 @@ pub(super) fn candidates(
             subpixel: info.subpixel(),
             identity,
         };
-        candidates.push((priority, target, fallback));
+        candidates.push((priority, target));
     }
     candidates.sort_by_key(|(priority, ..)| *priority);
-    Ok(candidates.into_iter().map(|(_, target, fallback)| {
-        if fallback {
+    Ok(candidates.into_iter().map(|(_, target)| {
+        if target.fallback {
             eprintln!(
                 "nagi: requested mode unavailable on {}, using automatic mode selection",
                 target.name
@@ -244,6 +248,7 @@ pub(super) struct Monitor {
     pub target: Target,
     pub output: Output,
     pub global: GlobalId,
+    pub(super) link_property: std::cell::OnceCell<Option<control::property::Handle>>,
 }
 
 impl Target {
@@ -273,6 +278,24 @@ impl Target {
 }
 
 impl Monitor {
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        let t = &self.target;
+        let mode = Mode::from(t.mode);
+        let size = t
+            .transform
+            .transform_size(mode.size)
+            .to_f64()
+            .to_logical(t.scale);
+        serde_json::json!({
+            "name": t.name, "identity": t.identity.as_ref().map(|id| &id.name),
+            "connector_id": u32::from(t.connector), "crtc": u32::from(t.crtc),
+            "requested_mode": t.requested.map(|m| serde_json::json!({"size": m.size, "refresh_mhz": m.refresh_mhz})),
+            "mode_fallback": t.fallback, "size": t.mode.size(), "refresh_mhz": mode.refresh,
+            "physical_mm": t.size, "logical_size": [size.w, size.h],
+            "position": [t.position.x, t.position.y], "scale": t.scale,
+            "transform": format!("{:?}", t.transform), "vrr_requested": t.variable_refresh_rate,
+        })
+    }
     pub fn publish(target: Target, output: Output, state: &mut Nagi) -> Self {
         let mode = Mode::from(target.mode);
         let id = target.identity.as_ref();
@@ -290,6 +313,7 @@ impl Monitor {
             target,
             output,
             global,
+            link_property: Default::default(),
         }
     }
 }

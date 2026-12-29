@@ -16,8 +16,9 @@ The scene shares placement between rendering and input. Frame callbacks grant
 clients another drawing opportunity; presentation feedback requires a Winit
 swap or a completed DRM page flip. See <<DEC-017>> for the distinction.
 
-Layer Shell, IPC, multiple simultaneous outputs, custom shader effects and
-vector cursors remain design targets.
+Direct sessions expose read-only link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
+Layer Shell, action IPC, multiple simultaneous outputs, custom shader effects
+and vector cursors remain design targets.
 
 == Project direction
 

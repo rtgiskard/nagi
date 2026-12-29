@@ -258,7 +258,8 @@ impl Screencopy {
         output: &Output,
         renderer: &mut GlesRenderer,
         elements: &[FrameElement],
-    ) {
+    ) -> usize {
+        let mut captures = 0;
         let mut texture = None;
         self.0.retain(|request| {
             let frame = &request.frame;
@@ -298,6 +299,7 @@ impl Screencopy {
                 }
             }
             let rect = info.buffer_rect();
+            captures += 1;
             if let Err(error) = capture::render(
                 renderer,
                 output,
@@ -324,5 +326,6 @@ impl Screencopy {
             );
             false
         });
+        captures
     }
 }

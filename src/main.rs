@@ -3,11 +3,13 @@ mod backend;
 mod benchmark;
 mod config;
 mod input;
+mod ipc;
 mod layout;
 mod protocol;
 mod render;
 mod scene;
 mod state;
+mod stats;
 mod window;
 
 use smithay::reexports::{
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
         }
         Some("-h" | "--help") if args.next().is_none() => {
             println!(
-                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi benchmark --help\n\n  -h, --help     Show help\n  -V, --version  Show version",
+                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi msg --help\n       nagi benchmark --help\n\n  -h, --help     Show help\n  -V, --version  Show version",
                 env!("CARGO_PKG_DESCRIPTION")
             );
             return ExitCode::SUCCESS;
@@ -48,6 +50,7 @@ fn main() -> ExitCode {
             command.args(args);
             run(Some(command), None)
         }
+        Some("msg") => ipc::client(args),
         Some("benchmark") => match benchmark::parse(args) {
             Ok(benchmark::Mode::Client(workload)) => benchmark::client::run(workload),
             Ok(benchmark::Mode::Help) => {

@@ -8,7 +8,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
-use crate::window::WindowId;
+use crate::{stats::percentile, window::WindowId};
 
 const MAX_PENDING_SAMPLES: usize = 100_000;
 const MAX_LATENCY_SAMPLES: usize = 100_000;
@@ -214,11 +214,6 @@ fn latency_report(name: &str, samples: &mut [u64]) -> String {
         percentile(samples, 99),
         samples[samples.len() - 1],
     )
-}
-
-fn percentile(samples: &[u64], percent: usize) -> u64 {
-    let rank = samples.len().saturating_mul(percent).div_ceil(100).max(1);
-    samples[rank - 1]
 }
 
 #[cfg(test)]

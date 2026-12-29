@@ -1,8 +1,10 @@
 mod cursor;
 mod devices;
+mod diagnostics;
 mod input;
 mod monitor;
 mod output;
+mod stats;
 mod tablet;
 
 use std::{io, time::Duration};
@@ -69,6 +71,8 @@ impl Drop for Card {
 }
 
 struct Active {
+    gpu: diagnostics::Gpu,
+    stats: Option<Box<stats::Stats>>,
     input: Libinput,
     input_source: RegistrationToken,
     udev_source: RegistrationToken,
@@ -121,7 +125,7 @@ pub(super) fn init(
                 if let Some(active) = direct.active.as_mut() {
                     active.input.suspend();
                     active.device.pause();
-                    active.scanout = None;
+                    active.retire_scanout();
                 }
                 state.suspend_input();
                 state.cancel_absolute_input();
@@ -205,7 +209,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
             if let Some(active) = state.direct().active.as_mut()
                 && let Some(scanout) = &mut active.scanout
                 && scanout.crtc() == crtc
-                && let Err(error) = scanout.complete(*metadata)
+                && let Err(error) = scanout.complete(*metadata, active.stats.as_deref_mut())
             {
                 state.fail(error);
             }
@@ -215,6 +219,8 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         DrmEvent::Error(err) => state.fail(err.into()),
     })?;
     state.direct().active = Some(Active {
+        gpu: diagnostics::Gpu::new(path, &mut renderer, &device),
+        stats: None,
         input,
         input_source,
         udev_source,
@@ -235,7 +241,17 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     {
         return Err("no enabled, usable output on the primary DRM card".into());
     }
-    state.draw_direct()
+    state.draw_direct()?;
+    crate::ipc::listen(state)
+}
+
+impl Active {
+    fn retire_scanout(&mut self) {
+        self.scanout = None;
+        if let Some(stats) = self.stats.as_deref_mut() {
+            stats.reset_scanout();
+        }
+    }
 }
 
 impl Direct {
@@ -307,7 +323,7 @@ impl Direct {
             .active
             .as_mut()
             .ok_or("DRM session is not initialized")?;
-        active.scanout = None;
+        active.retire_scanout();
         // A blocking modeset detaches old buffers. Discard queued events before
         // reusing a CRTC: DRM events carry its id, not a session generation.
         active.device.reset_state()?;

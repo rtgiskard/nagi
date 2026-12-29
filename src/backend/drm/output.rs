@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use serde_json::json;
 use smithay::{
     backend::{
         allocator::{
@@ -34,6 +35,7 @@ use super::{
     Active,
     cursor::{self, Cursor},
     monitor::Target,
+    stats::{CursorPath, Planes, Stats, now},
 };
 use crate::{
     Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
@@ -72,13 +74,17 @@ pub(super) struct Scanout {
     refresh: Refresh,
     cursor_mode: CursorMode,
     defer_cursor: bool,
-    pending: Option<OutputPresentationFeedback>,
+    pending: Option<(OutputPresentationFeedback, Planes)>,
+    last: Option<(Planes, Option<u32>)>,
     sequence: u64,
+    vrr_support: Option<VrrSupport>,
+    vrr_failure: Option<&'static str>,
+    cursor_failure: Option<&'static str>,
     pub dirty: bool,
 }
 
 enum Submission {
-    Frame(RenderElementStates, bool),
+    Frame(RenderElementStates, Option<Planes>),
     RetrySoftwareCursor(DrmError),
     RetryFixedRefresh(DrmError),
 }
@@ -217,6 +223,7 @@ impl Scanout {
         cursor_mode: CursorMode,
     ) -> Result<Self> {
         let surface = device.create_surface(target.crtc, target.mode, &[target.connector])?;
+        let requested_cursor = cursor_mode;
         let cursor_mode = match cursor_mode {
             CursorMode::Software => CursorMode::Software,
             mode if !surface.is_legacy() && !surface.planes().cursor.is_empty() => mode,
@@ -258,10 +265,14 @@ impl Scanout {
         })?;
         // Direct::reset disables the CRTC. Stage VRR in the initial modeset
         // so even connectors requiring a modeset need no separate update.
+        let support = compositor.vrr_supported(target.connector);
+        let vrr_support = support.as_ref().ok().copied();
+        let mut vrr_failure = None;
         if target.variable_refresh_rate {
             let name = &target.name;
-            match compositor.vrr_supported(target.connector) {
+            match support {
                 Ok(VrrSupport::NotSupported) => {
+                    vrr_failure = Some("unsupported");
                     eprintln!("nagi: {name}: variable refresh rate is not supported");
                 }
                 // Legacy KMS also returns NotSupported; a query error is a device failure.
@@ -269,6 +280,7 @@ impl Scanout {
                 Ok(_) => match compositor.use_vrr(true) {
                     Ok(()) => {}
                     Err(FrameError::DrmError(err)) if vrr_rejected(&err) => {
+                        vrr_failure = Some("rejected");
                         eprintln!("nagi: {name}: variable refresh rate rejected: {err}");
                     }
                     Err(err) => return Err(err.into()),
@@ -296,7 +308,11 @@ impl Scanout {
             cursor_mode,
             defer_cursor,
             pending: None,
+            last: None,
             sequence: 0,
+            vrr_support,
+            vrr_failure,
+            cursor_failure: (cursor_mode != requested_cursor).then_some("no usable cursor plane"),
             dirty: true,
         })
     }
@@ -309,26 +325,52 @@ impl Scanout {
         self.dirty && self.pending.is_none()
     }
 
+    pub(crate) fn diagnostics(&self) -> serde_json::Value {
+        json!({
+            "pending": self.pending.is_some(),
+            "dirty": self.dirty,
+            "queued_planes": self.pending.as_ref().map(|(_,p)|p.snapshot()),
+            "presented_planes": self.last.map(|(p,_)|p.snapshot()),
+            "sequence": self.last.and_then(|(_,s)|s),
+            "swapchain_format": format!("{:?}",self.compositor.format()),
+            "cursor_mode": format!("{:?}", self.cursor_mode).to_ascii_lowercase(),
+            "cursor_fallback":self.cursor_failure,
+            "vrr_supported":self.vrr_support.map(|s|!matches!(s,VrrSupport::NotSupported)),
+            "vrr_fallback":self.vrr_failure,
+            "vrr_configured": self.compositor.vrr_enabled(),
+            "defer_cursor": self.defer_cursor,
+        })
+    }
+
     fn submit(
         &mut self,
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
         cursor_count: usize,
-    ) -> Result<(RenderElementStates, bool)> {
+        mut stats: Option<&mut Stats>,
+    ) -> Result<(RenderElementStates, Option<Planes>)> {
         loop {
-            match self.try_submit(renderer, elements, cursor_count)? {
+            match self.try_submit(renderer, elements, cursor_count, stats.as_deref_mut())? {
                 Submission::Frame(states, submitted) => return Ok((states, submitted)),
                 Submission::RetryFixedRefresh(err) => {
+                    if let Some(stats) = stats.as_deref_mut() {
+                        stats.retries_vrr += 1;
+                    }
                     eprintln!("nagi: VRR modeset failed: {err}; retrying at fixed refresh");
+                    self.vrr_failure = Some("modeset rejected");
                     self.compositor.use_vrr(false)?;
                     if let Refresh::Variable(interval) = self.refresh {
                         self.refresh = Refresh::fixed(interval);
                     }
                 }
                 Submission::RetrySoftwareCursor(err) => {
+                    if let Some(stats) = stats.as_deref_mut() {
+                        stats.retries_cursor += 1;
+                    }
                     eprintln!(
                         "nagi: hardware cursor submission failed: {err}; retrying with software cursor"
                     );
+                    self.cursor_failure = Some("submission rejected");
                     self.cursor_mode = CursorMode::Software;
                 }
             }
@@ -341,6 +383,7 @@ impl Scanout {
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
         cursor_count: usize,
+        mut stats: Option<&mut Stats>,
     ) -> Result<Submission> {
         // Keep a cursor tree together: Smithay can put only one element on
         // the cursor plane. Do not promote its other surfaces to overlays.
@@ -354,30 +397,61 @@ impl Scanout {
         } else {
             FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
         };
+        let start = stats.as_ref().map(|_| now());
         let frame = self
             .compositor
             .render_frame(renderer, elements, render::BACKGROUND, flags)?;
-        if self.cursor_mode == CursorMode::Hardware
-            && frame.cursor_element.is_none()
-            && elements[..cursor_count]
-                .iter()
-                .any(|e| frame.states.element_was_presented(e.id().clone()))
-        {
-            return Err(
-                "drm.cursor requires hardware, but the visible cursor cannot use the cursor plane"
-                    .into(),
-            );
+        if let (Some(s), Some(start)) = (stats.as_deref_mut(), start) {
+            s.attempts += 1;
+            s.render.record(now() - start);
         }
+        if frame.is_empty && self.cursor_mode != CursorMode::Hardware {
+            return Ok(Submission::Frame(frame.states, None));
+        }
+        let cursor = if frame.cursor_element.is_some() {
+            CursorPath::Hardware
+        } else if elements[..cursor_count].iter().any(|e| {
+            frame.states.states.get(e.id()).is_some_and(|state| {
+                state.presentation_state != smithay::backend::renderer::element::RenderElementPresentationState::Skipped
+            })
+        }) {
+            if self.cursor_mode == CursorMode::Hardware {
+                return Err(
+                    "drm.cursor requires hardware, but the visible cursor cannot use the cursor plane"
+                        .into(),
+                );
+            }
+            CursorPath::Software
+        } else {
+            CursorPath::Absent
+        };
         if frame.is_empty {
-            return Ok(Submission::Frame(frame.states, false));
+            return Ok(Submission::Frame(frame.states, None));
         }
         if frame.needs_sync()
             && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
         {
+            let start = stats.as_ref().map(|_| now());
             primary.sync.wait()?;
+            if let (Some(s), Some(start)) = (stats.as_deref_mut(), start) {
+                s.wait.record(now() - start);
+            }
         }
-        match self.compositor.queue_frame(()) {
-            Ok(()) => Ok(Submission::Frame(frame.states, true)),
+        let planes = Planes {
+            swapchain: match &frame.primary_element {
+                PrimaryPlaneElement::Swapchain(primary) => Some(primary.buffer().format()),
+                PrimaryPlaneElement::Element(_) => None,
+            },
+            cursor,
+            overlays: frame.overlay_elements.len(),
+        };
+        let start = stats.as_ref().map(|_| now());
+        let result = self.compositor.queue_frame(());
+        if let (Some(s), Some(start)) = (stats, start) {
+            s.queue_returned(start, result.is_ok());
+        }
+        match result {
+            Ok(()) => Ok(Submission::Frame(frame.states, Some(planes))),
             // use_vrr tested a temporary buffer, not our GBM framebuffer.
             Err(FrameError::DrmError(error))
                 if self.compositor.surface().commit_pending()
@@ -394,11 +468,17 @@ impl Scanout {
         }
     }
 
-    pub fn complete(&mut self, metadata: Option<DrmEventMetadata>) -> Result<()> {
+    pub fn complete(
+        &mut self,
+        metadata: Option<DrmEventMetadata>,
+        stats: Option<&mut Stats>,
+    ) -> Result<()> {
+        let dispatched = stats.as_ref().map(|_| now());
         if self.compositor.frame_submitted()?.is_none() {
             return Ok(());
         }
-        let mut feedback = self.pending.take().expect("feedback for queued DRM frame");
+        let (mut feedback, planes) = self.pending.take().expect("feedback for queued DRM frame");
+        self.last = Some((planes, metadata.map(|m| m.sequence)));
         let mut flags = Kind::Vsync | Kind::HwCompletion;
         let time = match metadata.map(|m| m.time) {
             Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => {
@@ -409,6 +489,14 @@ impl Scanout {
         };
         let sequence = presentation_sequence(&mut self.sequence, metadata.map(|m| m.sequence));
         feedback.presented::<_, Monotonic>(time, self.refresh, sequence, flags);
+        if let (Some(stats), Some(dispatched)) = (stats, dispatched) {
+            stats.complete(
+                planes,
+                metadata.map(|m| m.sequence),
+                flags.contains(Kind::HwClock).then_some(time),
+                dispatched,
+            );
+        }
         Ok(())
     }
 }
@@ -423,6 +511,10 @@ impl Active {
     ) -> Result<(Output, FrameOutcome)> {
         let monitor = self.monitor.as_ref().expect("active output");
         let output = &monitor.output;
+        let mut stats = self.stats.as_deref_mut();
+        if let Some(s) = stats.as_deref_mut() {
+            s.begin_draw();
+        }
         let scanout = self.scanout.as_mut().expect("active scanout");
         let defer = scanout.defer_cursor;
         if !defer {
@@ -435,9 +527,24 @@ impl Active {
         }
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
-        screencopy.draw(output, &mut self.renderer, &self.elements[cursor_count..]);
-        let (states, submitted) =
-            scanout.submit(&mut self.renderer, &self.elements, cursor_count)?;
+        let prepared = stats.as_deref_mut().map(Stats::prepared);
+        let captures = screencopy.draw(output, &mut self.renderer, &self.elements[cursor_count..]);
+        if captures > 0
+            && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
+        {
+            s.captures += captures;
+            s.capture.record(now() - prepared);
+        }
+        let (states, planes) = scanout.submit(
+            &mut self.renderer,
+            &self.elements,
+            cursor_count,
+            stats.as_deref_mut(),
+        )?;
+        let submitted = planes.is_some();
+        if !submitted && let Some(s) = stats {
+            s.no_damage += 1;
+        }
         self.elements.clear();
         scanout.defer_cursor = false;
         scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
@@ -452,7 +559,7 @@ impl Active {
         if !defer {
             cursor.finish_frame(output, &states, &mut feedback);
         }
-        scanout.pending = submitted.then_some(feedback);
+        scanout.pending = planes.map(|planes| (feedback, planes));
         let frame = FrameOutcome {
             submitted,
             callbacks_pending,
