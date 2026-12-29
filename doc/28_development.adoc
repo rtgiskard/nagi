@@ -32,9 +32,14 @@ cargo run --locked -- --command foot
 
 Use the arrow keys to switch columns and Escape to request that the focused
 window close. While a popup holds the keyboard grab, these keys go to the
-popup instead. Check that the pressed window receives the click as it moves,
-that ordinary typing reaches the focused client at rest, and that unmapping
-restores focus without waiting for the client to disconnect.
+popup instead. Clicking or touching outside the grabbing client dismisses
+its menus without activating the window underneath. The next click or touch
+works normally. Unmapping a submenu returns keyboard focus to its parent.
+
+A data drag starts from an active pointer press or touch contact, not a menu
+grab. Only one data drag can use the seat at a time. Check that an ordinary
+press stays with its original window as it moves, while a data drag follows
+the drop target under the pointer or finger.
 
 Direct startup requires a local Linux VT, no display variables, a valid
 `XDG_RUNTIME_DIR`, libseat access through logind or seatd, and a usable output

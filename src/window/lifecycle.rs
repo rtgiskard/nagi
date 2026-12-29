@@ -360,6 +360,7 @@ impl Nagi {
         let was_candidate = state.render_candidate.take();
         self.scene.invalidate_window(id, old, None, was_candidate);
         self.scene.leave(id);
+        self.dismiss_window_popups(id);
         self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {
             metrics.remove_window(id);

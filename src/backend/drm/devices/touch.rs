@@ -1,13 +1,15 @@
 use smithay::{
     backend::input::{InputTime, TouchSlot},
-    desktop::{PopupPointerGrab, PopupUngrabStrategy},
     input::touch::{
         DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab,
         TouchHandle, TouchInnerHandle, TouchTarget, UpEvent,
     },
     reexports::{
         input::Device,
-        wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Client, Resource,
+            protocol::{wl_surface::WlSurface, wl_touch::WlTouch},
+        },
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Serial},
 };
@@ -15,6 +17,8 @@ use smithay::{
 use std::cell::Cell;
 
 use crate::{
+    backend::Backend,
+    protocol::client_compositor_state,
     scene::{Scene, SurfaceMapping},
     state::Nagi,
 };
@@ -36,6 +40,43 @@ impl<D: PartialEq> Contacts<D> {
 
     pub(super) fn contains(&self, slot: u32) -> bool {
         self.0.iter().any(|(e, _)| e.slot == Some(slot).into())
+    }
+
+    fn owns(&self, slot: TouchSlot, serial: Serial) -> bool {
+        self.0
+            .iter()
+            .any(|(e, _)| e.slot == slot && e.serial == serial)
+    }
+
+    fn replay(
+        &self,
+        resources: impl Iterator<Item = WlTouch>,
+        target: &WlSurface,
+        project: impl Fn(Point<f64, Logical>) -> Point<f64, Logical>,
+        scale: f64,
+        pending: bool,
+    ) {
+        // New<WlTouch> hides the id. Smithay appends in new_touch and
+        // client_touch iterates in registration order, skipping dead objects.
+        let Some(resource) = resources.last() else {
+            return;
+        };
+        let time = InputTime::now().millis();
+        for (contact, _) in &self.0 {
+            let local = project(contact.location);
+            resource.down(
+                contact.serial.into(),
+                time,
+                target,
+                contact.slot.into(),
+                local.x * scale,
+                local.y * scale,
+            );
+        }
+        // An open frame already includes this resource at the next TouchFrame.
+        if !pending {
+            resource.frame();
+        }
     }
 
     fn take_over_drag(&mut self, slot: TouchSlot) {
@@ -62,8 +103,67 @@ fn send_frame(touch: &TouchHandle<Nagi>, client: &Client) {
 }
 
 impl Nagi {
+    pub(crate) fn has_contact_grab(&self, serial: Serial) -> bool {
+        let Some(Backend::Drm(direct)) = &self.backend else {
+            return false;
+        };
+        self.seat.get_touch().and_then(|touch| {
+            touch.with_grab(|active, grab| {
+                active == serial
+                    && grab.downcast_ref::<ContactGrab>().is_some_and(|grab| {
+                        direct.devices.contacts.owns(grab.start.slot, serial)
+                            && grab.mapping(&self.scene).is_some()
+                    })
+            })
+        }) == Some(true)
+    }
+
+    // Finish events that belong only to existing resources before Smithay
+    // registers the new one. In particular a stale grab must not leak a cancel.
+    pub(crate) fn prepare_touch_bind(&mut self, client: &Client) {
+        let Some(touch) = self.seat.get_touch() else {
+            return;
+        };
+        let completed = &mut self.direct().devices.completed_touches;
+        if let Some(index) = completed.iter().position(|c| c == client) {
+            completed.swap_remove(index);
+            send_frame(&touch, client);
+        }
+        if touch.with_grab(|_, grab| {
+            grab.downcast_ref::<ContactGrab>()
+                .is_some_and(|grab| &grab.client == client && grab.mapping(&self.scene).is_none())
+        }) == Some(true)
+        {
+            self.cancel_touch();
+        }
+    }
+
+    // ContactGrab projects directly to WlSurface, so Smithay has no
+    // TouchInternal focus to replay in wl_seat.get_touch.
+    pub(crate) fn replay_touch_bind(&mut self, client: &Client) {
+        let Some(touch) = self.seat.get_touch() else {
+            return;
+        };
+        touch.with_grab(|_, grab| {
+            let Some(grab) = grab.downcast_ref::<ContactGrab>() else {
+                return;
+            };
+            if &grab.client != client {
+                return;
+            }
+            let mapping = grab.projection.get().1;
+            self.direct().devices.contacts.replay(
+                touch.client_touch(client),
+                grab.target(),
+                |p| mapping.local(p),
+                client_compositor_state(client).client_scale(),
+                grab.pending,
+            );
+        });
+    }
+
     pub(crate) fn cancel_dead_touch_drag(&mut self) {
-        if self.touch_drag.as_ref().is_some_and(|drag| !drag.alive()) {
+        if self.touch_drag().is_some_and(|drag| !drag.alive()) {
             self.cancel_touch();
         }
     }
@@ -90,7 +190,7 @@ impl Nagi {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
-        if self.touch_drag.is_some() {
+        if self.touch_drag().is_some() {
             return;
         }
         let first = match touch.with_grab(|_, grab| {
@@ -113,7 +213,7 @@ impl Nagi {
         };
         if first || self.popup_grab.is_some() {
             let hit = self.scene.hit(location);
-            if self.dismiss_popup_on_touch(hit.as_ref().map(|h| &h.surface), event.serial, time) {
+            if self.dismiss_outside_popup(hit.as_ref().map(|h| &h.surface), event.serial, time) {
                 return;
             }
             if first {
@@ -141,42 +241,6 @@ impl Nagi {
             .push((event.clone(), device));
         self.popup_trigger = Some(event.serial);
         touch.down(self, None, &event);
-    }
-
-    // Match PopupPointerGrab's same-client rule, including subsurfaces. Never
-    // activate the window under a dismissing touch or pass its down through.
-    fn dismiss_popup_on_touch(
-        &mut self,
-        hit: Option<&WlSurface>,
-        serial: Serial,
-        time: InputTime,
-    ) -> bool {
-        let Some(grab) = &mut self.popup_grab else {
-            return false;
-        };
-        let pointer = self.seat.get_pointer().expect("pointer device");
-        if pointer.with_grab(|_, g| g.is::<PopupPointerGrab<Self>>()) != Some(true) {
-            self.popup_grab = None;
-            return false;
-        }
-        if grab.has_ended() {
-            self.popup_grab = None;
-            pointer.unset_grab(self, serial, time);
-            return false;
-        }
-        if let Some(hit) = hit
-            && let Some(popup) = grab.current_grab()
-            && popup.id().same_client_as(&hit.id())
-        {
-            return false;
-        }
-        grab.ungrab(PopupUngrabStrategy::All);
-        self.popup_grab = None;
-        // PopupPointerGrab restores the keyboard to the root on unset.
-        pointer.unset_grab(self, serial, time);
-        self.invalidate_scene();
-        self.request_redraw();
-        true
     }
 
     pub(super) fn touch_motion(
@@ -207,7 +271,7 @@ impl Nagi {
         time: InputTime,
     ) {
         let touch = self.seat.get_touch().expect("active touch");
-        let focus = self.touch_drag.as_ref().and_then(|drag| {
+        let focus = self.touch_drag().and_then(|drag| {
             self.scene
                 .hit(location)
                 .filter(|h| drag.allows(&h.surface))
@@ -226,7 +290,7 @@ impl Nagi {
     }
 
     pub(crate) fn refresh_touch_drag(&mut self) {
-        if self.touch_drag.is_none() || !self.touch_drag_dirty {
+        if self.touch_drag().is_none() || !self.touch_drag_dirty {
             return;
         }
         if let Some((contact, _)) = self.direct().devices.contacts.0.first() {
@@ -249,7 +313,7 @@ impl Nagi {
                     time,
                 },
             );
-            self.touch_drag = None;
+            self.end_touch_drag();
         }
     }
 
@@ -259,7 +323,7 @@ impl Nagi {
         }
         let touch = self.seat.get_touch().expect("active touch");
         // DnDGrab only commits on up; cancellation disables the offer and leaves.
-        if self.touch_drag.take().is_some() {
+        if self.end_touch_drag() {
             self.direct().devices.contacts.cancel();
         }
         touch.cancel(self);
@@ -339,6 +403,10 @@ impl TouchGrab<Nagi> for ContactGrab {
     }
 
     fn up(&mut self, data: &mut Nagi, handle: &mut TouchInnerHandle<'_, Nagi>, event: &UpEvent) {
+        if self.mapping(&data.scene).is_none() {
+            self.cancel(data, handle);
+            return;
+        }
         self.target().up(&data.seat.clone(), data, event);
         self.pending = true;
         let Some((next, _)) = data.direct().devices.contacts.0.first() else {
@@ -413,7 +481,7 @@ impl TouchGrab<Nagi> for ContactGrab {
         for resource in touch.client_touch(&self.client) {
             resource.cancel();
         }
-        let dragging = data.touch_drag.is_some();
+        let dragging = data.touch_drag().is_some();
         let contacts = &mut data.direct().devices.contacts;
         if dragging {
             contacts.take_over_drag(self.start.slot);
@@ -433,6 +501,100 @@ mod tests {
             location: (10., 20.).into(),
             serial: (slot + 1).into(),
             time: InputTime::from_millis(0),
+        }
+    }
+
+    #[test]
+    fn reused_slot_cannot_claim_a_released_serial() {
+        let mut contacts = Contacts(vec![(down(0), 7), (down(1), 8)]);
+        let slot = Some(0).into();
+        assert!(contacts.release(slot));
+        contacts.0.push((
+            DownEvent {
+                serial: 3.into(),
+                ..down(0)
+            },
+            7,
+        ));
+        assert!(!contacts.owns(slot, 1.into()));
+        assert!(!contacts.owns(slot, 2.into()));
+        assert!(contacts.owns(slot, 3.into()));
+        assert!(contacts.owns(Some(1).into(), 2.into()));
+    }
+
+    #[test]
+    fn late_binding_replays_only_live_slots_on_the_new_resource() {
+        use smithay::reexports::wayland_server::{DataInit, Dispatch, Display, DisplayHandle};
+        use std::{
+            io::{ErrorKind, Read},
+            os::unix::net::UnixStream,
+            sync::Arc,
+        };
+
+        struct Wire;
+        impl<I: Resource> Dispatch<I, ()> for Wire {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &I,
+                _: I::Request,
+                _: &(),
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                unreachable!("the peer only reads events")
+            }
+        }
+
+        let mut display = Display::<Wire>::new().unwrap();
+        let mut handle = display.handle();
+        let (server, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let client = handle.insert_client(server, Arc::new(())).unwrap();
+        let surface = client
+            .create_resource::<WlSurface, _, Wire>(&handle, 1, ())
+            .unwrap();
+        let bind = || {
+            client
+                .create_resource::<WlTouch, _, Wire>(&handle, 1, ())
+                .unwrap()
+        };
+        let mut contacts = Contacts(vec![(down(0), 7), (down(1), 8), (down(2), 9)]);
+        assert!(contacts.release(Some(2).into()));
+        contacts.0[1].0.location = (24., 31.).into();
+        let mut existing = bind();
+        for pending in [false, true] {
+            let new = bind();
+            let id = new.id().protocol_id();
+            contacts.replay(
+                [existing, new.clone()].into_iter(),
+                &surface,
+                |p| p - Point::from((3., 5.)),
+                2.,
+                pending,
+            );
+            display.flush_clients().unwrap();
+
+            // Read wl_touch.down on the wire, including Wayland's 24.8 coordinates.
+            let mut word = || {
+                let mut bytes = [0; 4];
+                peer.read_exact(&mut bytes).unwrap();
+                u32::from_ne_bytes(bytes)
+            };
+            for (slot, x, y) in [(0, 14, 30), (1, 42, 52)] {
+                assert_eq!((word(), word(), word()), (id, 32 << 16, slot + 1));
+                let _time = word();
+                assert_eq!((word(), word()), (surface.id().protocol_id(), slot));
+                assert_eq!((word(), word()), (x * 256, y * 256));
+            }
+            if !pending {
+                assert_eq!((word(), word()), (id, (8 << 16) | 3));
+            }
+            assert_eq!(
+                peer.read(&mut [0]).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+            existing = new;
         }
     }
 

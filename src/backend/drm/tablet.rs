@@ -19,10 +19,11 @@ use smithay::{
         },
         wayland_server::{Client, Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Clock, Logical, Monotonic, Point, SERIAL_COUNTER},
 };
 
 use super::cursor::Cursor;
+use crate::{backend::Backend, state::Nagi};
 use protocol::Subscription;
 pub(super) use protocol::register;
 
@@ -58,8 +59,29 @@ pub(super) struct Pen {
     pub cursor: Cursor,
     pub position: Point<f64, Logical>,
     cursor_owner: Option<ObjectId>,
-    focus: Option<(WlSurface, Client)>,
+    focus: Option<Focus>,
+    axes: Axes,
     contact: Contact,
+}
+
+struct Focus {
+    surface: WlSurface,
+    client: Client,
+    location: Point<f64, Logical>,
+}
+
+#[derive(Default)]
+struct Axes {
+    pressure: u32,
+    distance: u32,
+    tilt: (f64, f64),
+    rotation: f64,
+    slider: i32,
+}
+
+struct AxisUpdate {
+    changed: Caps,
+    wheel: Option<(f64, i32)>,
 }
 
 #[derive(Default)]
@@ -80,6 +102,45 @@ pub(super) struct Motion {
     pub target: Option<(WlSurface, Point<f64, Logical>)>,
     pub change: Change,
     pub time: u32,
+}
+
+impl Nagi {
+    pub(crate) fn refresh_tablets(&mut self) {
+        let Some(Backend::Drm(direct)) = &mut self.backend else {
+            return;
+        };
+        if direct.devices.tablets.pen().is_none() {
+            return;
+        }
+        direct.update_tablets(|tablets, _| {
+            let time = Clock::<Monotonic>::new().now().as_millis();
+            for tool in &mut tablets.tools {
+                let Some(pen) = &mut tool.pen else { continue };
+                let position = pen.position;
+                let target = self
+                    .scene
+                    .hit(position)
+                    .map(|hit| (hit.surface, position - hit.event_offset));
+                let (_, tablet) = tablets
+                    .devices
+                    .iter()
+                    .find(|(device, _)| *device == tool.device)
+                    .expect("active tablet");
+                pen.dispatch(
+                    tablet,
+                    &mut tool.instances,
+                    tool.descriptor.capabilities,
+                    Motion {
+                        position,
+                        target,
+                        change: Change::Motion,
+                        time,
+                    },
+                    None,
+                );
+            }
+        });
+    }
 }
 
 impl Tablets {
@@ -164,63 +225,18 @@ impl Tablets {
             tool.leave(motion.time);
             tool.device = device;
         }
+        let first = tool.pen.is_none();
         let pen = tool.pen.get_or_insert_with(|| Pen {
             cursor: cursor.for_tool(),
             position: motion.position,
             cursor_owner: None,
             focus: None,
+            axes: Axes::default(),
             contact: Contact::default(),
         });
-        pen.position = motion.position;
-        if pen.focus.as_ref().map(|(s, _)| s) != motion.target.as_ref().map(|(s, _)| s) {
-            pen.unfocus(&mut tool.instances, motion.time);
-        }
-        // Physical contact belongs to the pen, not to the surface. Replay it
-        // on every new proximity_in, even after crossing empty desktop space.
-        let change = pen.contact.update(motion.change);
-        let Some((surface, location)) = motion.target else {
-            return;
-        };
-        let (focus, client) = match &pen.focus {
-            Some(focus) => focus,
-            None => {
-                let Some(client) = surface.client() else {
-                    return;
-                };
-                pen.focus.insert((surface, client))
-            }
-        };
-        let mut scaled = None;
-        for instance in &mut tool.instances {
-            let resource = &instance.resource;
-            let entering = instance.entered.is_none();
-            if entering {
-                if !resource.id().same_client_as(&focus.id()) {
-                    continue;
-                }
-                let Some((_, tablet)) = tablet
-                    .instances
-                    .iter()
-                    .find(|(seat, _)| *seat == instance.seat)
-                else {
-                    continue;
-                };
-                let serial = SERIAL_COUNTER.next_serial().into();
-                resource.proximity_in(serial, tablet, focus);
-                instance.entered = Some(serial);
-            }
-            let location = scaled.get_or_insert_with(|| {
-                location.upscale(crate::protocol::client_compositor_state(client).client_scale())
-            });
-            resource.motion(location.x, location.y);
-            send_axes(resource, event, tool.descriptor.capabilities, entering);
-            if entering {
-                pen.contact.send(resource, true);
-            } else {
-                change.send(resource);
-            }
-            resource.frame(motion.time);
-        }
+        let caps = tool.descriptor.capabilities;
+        let update = pen.axes.update(event, caps, first);
+        pen.dispatch(tablet, &mut tool.instances, caps, motion, Some(update));
     }
 
     pub fn pen(&self) -> Option<&Pen> {
@@ -232,7 +248,11 @@ impl Tablets {
         let mut changed = false;
         for tool in self.tools.iter_mut().rev() {
             let Some(pen) = &mut tool.pen else { continue };
-            if pen.focus.as_ref().is_some_and(|(s, _)| s == surface) {
+            if pen
+                .focus
+                .as_ref()
+                .is_some_and(|focus| &focus.surface == surface)
+            {
                 changed |= visible && pen.cursor_owner.is_some();
                 pen.unfocus(&mut tool.instances, 0);
             } else if matches!(&pen.cursor.image, CursorImageStatus::Surface(s) if s == surface) {
@@ -253,6 +273,7 @@ fn hidden_pen_masks_pointer_and_movement_until_visibility_changes() {
         position: (1., 2.).into(),
         cursor_owner: None,
         focus: None,
+        axes: Axes::default(),
         contact: Contact::default(),
     };
     let shown = pointer.presentation(Some(&pen));
@@ -285,6 +306,82 @@ impl Tool {
 }
 
 impl Pen {
+    fn dispatch(
+        &mut self,
+        tablet: &Tablet,
+        instances: &mut [Instance],
+        caps: Caps,
+        motion: Motion,
+        update: Option<AxisUpdate>,
+    ) {
+        self.position = motion.position;
+        if self.focus.as_ref().map(|f| &f.surface) != motion.target.as_ref().map(|(s, _)| s) {
+            self.unfocus(instances, motion.time);
+        }
+        // Physical contact belongs to the pen, not to the surface. Replay it
+        // on every new proximity_in, even after crossing empty desktop space.
+        let change = self.contact.update(motion.change);
+        let Some((surface, location)) = motion.target else {
+            return;
+        };
+        let focus = match &mut self.focus {
+            Some(focus) => focus,
+            None => {
+                let Some(client) = surface.client() else {
+                    return;
+                };
+                self.focus.insert(Focus {
+                    surface,
+                    client,
+                    location,
+                })
+            }
+        };
+        let moved = location != focus.location;
+        focus.location = location;
+        let mut scaled = None;
+        for instance in instances {
+            let resource = &instance.resource;
+            let entering = instance.entered.is_none();
+            if entering {
+                if !resource.id().same_client_as(&focus.surface.id()) {
+                    continue;
+                }
+                let Some((_, tablet)) = tablet
+                    .instances
+                    .iter()
+                    .find(|(seat, _)| *seat == instance.seat)
+                else {
+                    continue;
+                };
+                let serial = SERIAL_COUNTER.next_serial().into();
+                resource.proximity_in(serial, tablet, &focus.surface);
+                instance.entered = Some(serial);
+            } else if update.is_none() && !moved {
+                continue;
+            }
+            let location = scaled.get_or_insert_with(|| {
+                location
+                    .upscale(crate::protocol::client_compositor_state(&focus.client).client_scale())
+            });
+            resource.motion(location.x, location.y);
+            if entering {
+                self.axes.send(resource, caps);
+            } else if let Some(update) = &update {
+                self.axes.send(resource, update.changed);
+            }
+            if let Some((delta, discrete)) = update.as_ref().and_then(|u| u.wheel) {
+                resource.wheel(delta, discrete);
+            }
+            if entering {
+                self.contact.send(resource, true);
+            } else {
+                change.send(resource);
+            }
+            resource.frame(motion.time);
+        }
+    }
+
     fn reset_cursor(&mut self) {
         self.cursor.image = CursorImageStatus::default_named();
         self.cursor_owner = None;
@@ -363,29 +460,56 @@ impl Change {
     }
 }
 
-fn send_axes(
-    resource: &ZwpTabletToolV2,
-    event: &impl TabletToolEvent<Libinput>,
-    caps: Caps,
-    entering: bool,
-) {
-    if caps.contains(Caps::PRESSURE) && (entering || event.pressure_has_changed()) {
-        resource.pressure((event.pressure() * 65535.).round() as u32);
+impl Axes {
+    // Keep absolute values even over empty space. Wheel deltas only belong to
+    // the physical event, never to a later scene-driven proximity change.
+    fn update(
+        &mut self,
+        event: &impl TabletToolEvent<Libinput>,
+        caps: Caps,
+        first: bool,
+    ) -> AxisUpdate {
+        let mut changed = Caps::empty();
+        if caps.contains(Caps::PRESSURE) && (first || event.pressure_has_changed()) {
+            self.pressure = (event.pressure() * 65535.).round() as u32;
+            changed.insert(Caps::PRESSURE);
+        }
+        if caps.contains(Caps::DISTANCE) && (first || event.distance_has_changed()) {
+            self.distance = (event.distance() * 65535.).round() as u32;
+            changed.insert(Caps::DISTANCE);
+        }
+        if caps.contains(Caps::TILT) && (first || event.tilt_has_changed()) {
+            self.tilt = event.tilt();
+            changed.insert(Caps::TILT);
+        }
+        if caps.contains(Caps::ROTATION) && (first || event.rotation_has_changed()) {
+            self.rotation = event.rotation();
+            changed.insert(Caps::ROTATION);
+        }
+        if caps.contains(Caps::SLIDER) && (first || event.slider_has_changed()) {
+            self.slider = (event.slider_position() * 65535.).round() as i32;
+            changed.insert(Caps::SLIDER);
+        }
+        let wheel = (caps.contains(Caps::WHEEL) && event.wheel_has_changed())
+            .then(|| (event.wheel_delta(), event.wheel_delta_discrete()));
+        AxisUpdate { changed, wheel }
     }
-    if caps.contains(Caps::DISTANCE) && (entering || event.distance_has_changed()) {
-        resource.distance((event.distance() * 65535.).round() as u32);
-    }
-    if caps.contains(Caps::TILT) && (entering || event.tilt_has_changed()) {
-        let (x, y) = event.tilt();
-        resource.tilt(x, y);
-    }
-    if caps.contains(Caps::ROTATION) && (entering || event.rotation_has_changed()) {
-        resource.rotation(event.rotation());
-    }
-    if caps.contains(Caps::SLIDER) && (entering || event.slider_has_changed()) {
-        resource.slider((event.slider_position() * 65535.).round() as i32);
-    }
-    if caps.contains(Caps::WHEEL) && event.wheel_has_changed() {
-        resource.wheel(event.wheel_delta(), event.wheel_delta_discrete());
+
+    fn send(&self, resource: &ZwpTabletToolV2, axes: Caps) {
+        if axes.contains(Caps::PRESSURE) {
+            resource.pressure(self.pressure);
+        }
+        if axes.contains(Caps::DISTANCE) {
+            resource.distance(self.distance);
+        }
+        if axes.contains(Caps::TILT) {
+            resource.tilt(self.tilt.0, self.tilt.1);
+        }
+        if axes.contains(Caps::ROTATION) {
+            resource.rotation(self.rotation);
+        }
+        if axes.contains(Caps::SLIDER) {
+            resource.slider(self.slider);
+        }
     }
 }

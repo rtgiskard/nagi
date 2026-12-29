@@ -1,16 +1,38 @@
+use std::cell::Cell;
+
 use smithay::{
+    backend::input::InputTime,
     desktop::{
-        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, find_popup_root_surface,
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
+        find_popup_root_surface,
     },
     input::pointer::Focus,
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
-    utils::Serial,
+    reexports::wayland_server::{
+        Resource, Weak,
+        protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
+    },
+    utils::{Logical, Point, SERIAL_COUNTER, Serial},
+    wayland::compositor::with_states,
     wayland::shell::xdg::{
         PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
 };
 
-use crate::state::Nagi;
+use crate::{
+    state::Nagi,
+    window::{WindowId, tree_root},
+};
+
+// Smithay clears the role's parent *before* the null-buffer commit callback.
+// Keep the owning tree only until the first unmap, dismissal or destruction.
+#[derive(Default)]
+struct PopupRoot(Cell<Option<Weak<WlSurface>>>);
+
+fn take_root(surface: &WlSurface) -> Option<WlSurface> {
+    with_states(surface, |states| {
+        states.data_map.get::<PopupRoot>()?.0.take()?.upgrade().ok()
+    })
+}
 
 impl XdgShellHandler for Nagi {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -43,7 +65,17 @@ impl XdgShellHandler for Nagi {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+        let popup = PopupKind::Xdg(surface);
+        if let Ok(root) = find_popup_root_surface(&popup) {
+            with_states(popup.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get_or_insert(PopupRoot::default)
+                    .0
+                    .set(Some(root.downgrade()));
+            });
+        }
+        let _ = self.popups.track_popup(popup);
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
@@ -75,8 +107,7 @@ impl XdgShellHandler for Nagi {
             || self.popup_trigger != Some(serial)
             || self.scene.windows.id_for_surface(&root) != self.scene.layout.focused_window()
             || self.scene.layout.focused_window().is_none()
-            || self.pointer_drag.is_some()
-            || self.touch_drag.is_some()
+            || self.drag.is_some()
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);
             return;
@@ -101,37 +132,166 @@ impl XdgShellHandler for Nagi {
                 smithay::utils::SERIAL_COUNTER.next_serial(),
             );
             self.popup_grab = Some(grab);
-            self.invalidate_pointer();
+            self.reroute_pointer();
         }
     }
 }
 
 impl Nagi {
-    pub(crate) fn release_popup(&mut self, serial: Serial) {
-        let Some(mut grab) = self.popup_grab.take() else {
+    pub(super) fn handle_popup_commit(&mut self, surface: &WlSurface) {
+        self.popups.commit(surface);
+        let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) else {
             return;
         };
-        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
-        // Unsetting the popup pointer grab also restores the keyboard.
+        if popup.get_parent_surface().is_none() {
+            let Some(root) = take_root(surface) else {
+                return;
+            };
+            let before = PopupManager::popups_for_surface(&root);
+            // The missing parent now makes this popup the root of precisely
+            // the removed subtree. Keep any grabbing ancestor underneath it.
+            if let Some(grab) = &mut self.popup_grab {
+                while !grab.has_ended()
+                    && grab
+                        .current_grab()
+                        .is_some_and(|top| tree_root(&top).as_ref() == surface)
+                {
+                    grab.ungrab(PopupUngrabStrategy::Topmost);
+                }
+            }
+            let _ = PopupManager::dismiss_popup(&root, &PopupKind::Xdg(popup));
+            self.finish_dismissal(&root, before);
+            self.cleanup_popup_grab();
+        } else if !popup.is_initial_configure_sent()
+            && let Err(error) = popup.send_configure()
+        {
+            self.fail(error.into());
+        }
+    }
+
+    pub(super) fn remove_popup(&mut self, surface: &WlSurface) {
+        let root = take_root(surface);
+        self.popups.cleanup();
+        self.cleanup_popup_grab();
+        if let Some(root) = root {
+            self.leave_surface_tree(surface);
+            self.popup_tree_changed(&root);
+        }
+    }
+
+    fn popup_tree_changed(&mut self, root: &WlSurface) {
+        if let Some(id) = self.scene.windows.id_for_surface(root)
+            && self.update_window_tree(id)
+        {
+            self.request_redraw();
+        }
+    }
+
+    fn finish_dismissal(
+        &mut self,
+        root: &WlSurface,
+        before: impl Iterator<Item = (PopupKind, Point<i32, Logical>)>,
+    ) {
+        // Dismissal removes whole subtrees from Smithay immediately. Surviving
+        // siblings keep their stacking order; don't send them a spurious leave.
+        let mut remaining = PopupManager::popups_for_surface(root).peekable();
+        for (popup, _) in before {
+            let surface = popup.wl_surface();
+            if remaining
+                .next_if(|(p, _)| p.wl_surface() == surface)
+                .is_none()
+            {
+                take_root(surface);
+                self.leave_surface_tree(surface);
+            }
+        }
+        self.popup_tree_changed(root);
+    }
+
+    pub(crate) fn dismiss_window_popups(&mut self, id: WindowId) {
+        let root = self
+            .scene
+            .windows
+            .get(id)
+            .toplevel()
+            .unwrap()
+            .wl_surface()
+            .clone();
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.keyboard_grab_start_data().focus.as_ref() == Some(&root))
+        {
+            self.release_popup(SERIAL_COUNTER.next_serial());
+        }
+        // The window has already left the output. Ungrabbed popups must not
+        // reappear when the toplevel later maps a new buffer.
+        for (popup, _) in PopupManager::popups_for_surface(&root) {
+            take_root(popup.wl_surface());
+            let _ = PopupManager::dismiss_popup(&root, &popup);
+        }
+    }
+
+    pub(crate) fn dismiss_outside_popup(
+        &mut self,
+        hit: Option<&WlSurface>,
+        serial: Serial,
+        time: InputTime,
+    ) -> bool {
+        let Some(grab) = &self.popup_grab else {
+            return false;
+        };
+        if let Some(hit) = hit
+            && let Some(popup) = grab.current_grab()
+            && popup.id().same_client_as(&hit.id())
+        {
+            return false;
+        }
+        self.dismiss_grab(serial, time);
+        true
+    }
+
+    pub(crate) fn release_popup(&mut self, serial: Serial) {
+        if self.popup_grab.is_some() {
+            self.dismiss_grab(serial, InputTime::now());
+        }
+    }
+
+    fn dismiss_grab(&mut self, serial: Serial, time: InputTime) {
+        let mut grab = self.popup_grab.take().unwrap();
+        let root = grab.keyboard_grab_start_data().focus.clone().unwrap();
+        let before = PopupManager::popups_for_surface(&root);
+        grab.ungrab(PopupUngrabStrategy::All);
+        self.finish_dismissal(&root, before);
+        self.unset_popup_pointer(serial, time);
+    }
+
+    fn cleanup_popup_grab(&mut self) {
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+            self.unset_popup_pointer(SERIAL_COUNTER.next_serial(), InputTime::now());
+        }
+    }
+
+    fn unset_popup_pointer(&mut self, serial: Serial, time: InputTime) {
+        // Unsetting restores keyboard and pending pointer focus, but Smithay
+        // doesn't frame that enter if the pointer never moves again.
         if let Some(pointer) = self.seat.get_pointer()
             && pointer.with_grab(|_, g| g.is::<PopupPointerGrab<Self>>()) == Some(true)
         {
-            pointer.unset_grab(self, serial, smithay::backend::input::InputTime::now());
+            pointer.unset_grab(self, serial, time);
+            pointer.frame(self);
         }
+        self.invalidate_pointer();
     }
 }
 
 fn decline(surface: ToplevelSurface) {
     if surface.is_initial_configure_sent() {
         surface.send_configure();
-    }
-}
-
-pub(super) fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
-    popups.commit(surface);
-    if let Some(PopupKind::Xdg(popup)) = popups.find_popup(surface)
-        && !popup.is_initial_configure_sent()
-    {
-        popup.send_configure().expect("initial popup configure");
     }
 }

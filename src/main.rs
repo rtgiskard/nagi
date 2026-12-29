@@ -125,12 +125,14 @@ impl Drop for StartupChild {
 }
 
 fn finish_dispatch(state: &mut Nagi) {
+    // Changing focus may change the cursor even on a commit with no damage.
+    // Resolve that before testing scanout readiness: an empty frame has no flip.
+    state.sample_direct_animation();
+    state.refresh_input_targets();
     if let Err(error) = state.draw_direct() {
         state.fail(error);
     }
     state.scene.sync_outputs();
-    state.refresh_pointer();
-    state.refresh_touch_drag();
     if let Err(error) = state.display_handle.flush_clients() {
         state.fail(error.into());
     }

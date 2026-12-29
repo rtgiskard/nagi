@@ -6,7 +6,7 @@ use smithay::{
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         backend::ClientId,
-        protocol::{wl_buffer, wl_surface::WlSurface},
+        protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
     },
     wayland::{
         Dispatch2, GlobalDispatch2,
@@ -26,7 +26,7 @@ use crate::{
     window::{SubsurfaceCount, WindowCommit, tree_root},
 };
 
-// As delegate_dispatch2!, except for the missing subsurface unlink notification.
+// As delegate_dispatch2!, with hooks for touch binding and subsurface unlink.
 impl<I: Resource, U: GlobalDispatch2<I, Self>> GlobalDispatch<I, U> for Nagi {
     fn bind(
         state: &mut Self,
@@ -44,7 +44,7 @@ impl<I: Resource, U: GlobalDispatch2<I, Self>> GlobalDispatch<I, U> for Nagi {
     }
 }
 
-impl<I: Resource, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
+impl<I: Resource<Request: 'static>, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
     fn request(
         state: &mut Self,
         client: &Client,
@@ -54,7 +54,17 @@ impl<I: Resource, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        let bind_touch = matches!(
+            (&request as &dyn Any).downcast_ref::<wl_seat::Request>(),
+            Some(wl_seat::Request::GetTouch { .. })
+        );
+        if bind_touch {
+            state.prepare_touch_bind(client);
+        }
         data.request(state, client, resource, request, handle, init);
+        if bind_touch {
+            state.replay_touch_bind(client);
+        }
     }
 
     fn destroyed(state: &mut Self, client: ClientId, resource: &I, data: &U) {
@@ -117,7 +127,7 @@ impl CompositorHandler for Nagi {
         } else {
             on_commit_buffer_handler::<Self>(surface);
             if get_role(surface) == Some(XDG_POPUP_ROLE) {
-                super::xdg_shell::handle_popup_commit(&mut self.popups, surface);
+                self.handle_popup_commit(surface);
             }
             if let Some(id) = self.scene.windows.owner(surface) {
                 redraw = self.update_window_tree(id);
@@ -164,7 +174,7 @@ impl CompositorHandler for Nagi {
 }
 
 impl Nagi {
-    fn leave_surface_tree(&self, surface: &WlSurface) {
+    pub(super) fn leave_surface_tree(&self, surface: &WlSurface) {
         if let Some(output) = self.scene.output() {
             with_surfaces_surface_tree(surface, |child, _| output.leave(child));
         }
@@ -184,23 +194,6 @@ impl Nagi {
             && direct.cursor_surface() == Some(root.as_ref())
         {
             self.request_redraw();
-        }
-    }
-
-    pub(super) fn remove_popup(&mut self, surface: &WlSurface) {
-        self.popups.cleanup();
-        if self
-            .popup_grab
-            .as_ref()
-            .is_some_and(|grab| grab.has_ended())
-        {
-            self.release_popup(smithay::utils::SERIAL_COUNTER.next_serial());
-        }
-        if let Some(id) = self.scene.windows.owner(surface) {
-            self.leave_surface_tree(surface);
-            if self.update_window_tree(id) {
-                self.request_redraw();
-            }
         }
     }
 }

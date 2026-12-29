@@ -3,6 +3,9 @@ mod compositor;
 pub(crate) mod presentation;
 mod xdg_shell;
 
+#[cfg(test)]
+pub(crate) use client::ClientState;
+
 use std::any::Any;
 
 use smithay::{
@@ -86,6 +89,13 @@ impl SelectionHandler for Nagi {
     type SelectionUserData = ();
 }
 
+// wl_data_device motion/leave/drop have no session id. Both input paths
+// must agree which transfer is using the seat.
+pub(crate) enum SeatDrag {
+    Pointer(Drag),
+    Touch(Drag),
+}
+
 // Smithay owns negotiation. Nagi only tracks the resources that bound the
 // lifetime and scope of a drag. A null source means a client-local transfer.
 pub(crate) struct Drag {
@@ -119,6 +129,22 @@ impl Drag {
 }
 
 impl Nagi {
+    pub(crate) fn touch_drag(&self) -> Option<&Drag> {
+        match &self.drag {
+            Some(SeatDrag::Touch(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn end_touch_drag(&mut self) -> bool {
+        if self.touch_drag().is_none() {
+            return false;
+        }
+        self.drag = None;
+        self.touch_drag_dirty = false;
+        true
+    }
+
     pub(crate) fn cancel_pointer_drag(&mut self) {
         self.update_pointer_drag(true);
     }
@@ -128,7 +154,7 @@ impl Nagi {
     }
 
     fn update_pointer_drag(&mut self, cancel: bool) {
-        let Some(drag) = &self.pointer_drag else {
+        let Some(SeatDrag::Pointer(drag)) = &self.drag else {
             return;
         };
         let pointer = self.seat.get_pointer().expect("pointer device");
@@ -152,7 +178,7 @@ impl Nagi {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
         // A client-local drag may have suppressed the actual pointer target.
-        self.pointer_drag = None;
+        self.drag = None;
         self.invalidate_pointer();
     }
 }
@@ -168,10 +194,19 @@ impl WaylandDndGrabHandler for Nagi {
         serial: Serial,
         kind: GrabType,
     ) {
+        // Smithay matches the serial, including explicit grabs. A popup may
+        // have installed a pointer grab with a keyboard or touch serial.
+        if self.drag.is_some() || self.popup_grab.is_some() {
+            source.cancel();
+            return;
+        }
         match kind {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().expect("validated pointer grab");
-                let start = pointer.grab_start_data().unwrap();
+                let Some(start) = self.press_start(&pointer, serial) else {
+                    source.cancel();
+                    return;
+                };
                 let Some(drag) = start
                     .focus
                     .as_ref()
@@ -180,15 +215,16 @@ impl WaylandDndGrabHandler for Nagi {
                     source.cancel();
                     return;
                 };
-                if self.pointer_drag.is_some() {
+                self.drag = Some(SeatDrag::Pointer(drag));
+                let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
+                pointer.set_grab(self, grab, serial, Focus::Clear);
+                self.reroute_pointer();
+            }
+            GrabType::Touch => {
+                if !self.has_contact_grab(serial) {
                     source.cancel();
                     return;
                 }
-                self.pointer_drag = Some(drag);
-                let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
-                pointer.set_grab(self, grab, serial, Focus::Clear);
-            }
-            GrabType::Touch => {
                 let touch = seat.get_touch().expect("validated touch grab");
                 let mut start = touch.grab_start_data().unwrap();
                 // Keep the origin here so cancellation also clears the contact.
@@ -200,7 +236,7 @@ impl WaylandDndGrabHandler for Nagi {
                     source.cancel();
                     return;
                 };
-                self.touch_drag = Some(drag);
+                self.drag = Some(SeatDrag::Touch(drag));
                 self.touch_drag_dirty = true;
                 let grab = DnDGrab::new_touch(&self.display_handle, start, source, seat);
                 touch.set_grab(self, grab, serial);

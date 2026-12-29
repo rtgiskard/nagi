@@ -422,6 +422,20 @@ impl Nagi {
         Ok(())
     }
 
+    pub(crate) fn sample_direct_animation(&mut self) {
+        if self.scene.scrolling()
+            && let Some(Backend::Drm(direct)) = &self.backend
+            && direct
+                .active
+                .as_ref()
+                .and_then(|active| active.scanout.as_ref())
+                .is_some_and(Scanout::ready)
+            && self.scene.advance()
+        {
+            self.invalidate_pointer();
+        }
+    }
+
     pub(crate) fn draw_direct(&mut self) -> Result<()> {
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Ok(());
@@ -443,11 +457,7 @@ impl Nagi {
             ),
         };
         let started = std::time::Instant::now();
-        let advanced = self.scene.advance();
         let (output, frame) = active.draw(&mut self.scene, cursor, position)?;
-        if advanced {
-            self.invalidate_pointer();
-        }
         self.finish_tick(&output, started, frame)
     }
 }

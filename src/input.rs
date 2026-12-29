@@ -16,10 +16,19 @@ use smithay::{
 
 use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit, state::Nagi};
 
+#[derive(Default, PartialEq)]
+enum Refresh {
+    #[default]
+    HitTest,
+    Reroute,
+    Current,
+}
+
 #[derive(Default)]
 pub struct PointerState {
     hit: Option<Hit>,
-    valid: bool,
+    refresh: Refresh,
+    tablets_dirty: bool,
     buttons: Vec<u32>,
 }
 
@@ -51,13 +60,45 @@ impl ScrollScale {
 }
 
 impl Nagi {
+    pub(crate) fn reroute_pointer(&mut self) {
+        self.pointer_state.refresh = Refresh::Reroute;
+    }
+
     pub fn invalidate_pointer(&mut self) {
-        self.pointer_state.valid = false;
-        self.touch_drag_dirty = self.touch_drag.is_some();
+        // A geometry change must not downgrade a pending grab transition.
+        if self.pointer_state.refresh == Refresh::Current {
+            self.pointer_state.refresh = Refresh::HitTest;
+        }
+        self.pointer_state.tablets_dirty = true;
+        self.touch_drag_dirty = self.touch_drag().is_some();
+    }
+
+    pub(crate) fn refresh_input_targets(&mut self) {
+        self.refresh_pointer();
+        if std::mem::take(&mut self.pointer_state.tablets_dirty) {
+            self.refresh_tablets();
+        }
+        self.refresh_touch_drag();
+    }
+
+    pub(crate) fn press_start(
+        &self,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        serial: smithay::utils::Serial,
+    ) -> Option<GrabStartData<Self>> {
+        pointer.with_grab(|active, grab| {
+            let press = grab.downcast_ref::<Press>()?;
+            if active != serial || !self.pointer_state.buttons.contains(&press.start.button) {
+                return None;
+            }
+            let (origin, _) = press.start.focus.as_ref()?;
+            self.scene.surface_mapping(origin)?;
+            Some(press.start.clone())
+        })?
     }
 
     pub fn refresh_pointer(&mut self) {
-        if self.pointer_state.valid {
+        if self.pointer_state.refresh == Refresh::Current {
             return;
         }
         let pointer = self.seat.get_pointer().expect("pointer device");
@@ -116,24 +157,22 @@ impl Nagi {
         } else {
             self.scene.hit(location)
         };
+        let refresh = std::mem::replace(&mut self.pointer_state.refresh, Refresh::Current);
         if time.is_none()
             && !pressed
+            && refresh != Refresh::Reroute
             && hit == self.pointer_state.hit
             && pointer.current_focus().as_ref() == hit.as_ref().map(|h| &h.surface)
         {
-            self.pointer_state.valid = true;
             return;
         }
         self.pointer_state.hit = hit;
-        self.pointer_state.valid = true;
         let target = self
             .pointer_state
             .hit
             .as_ref()
             .filter(|h| {
-                self.pointer_drag
-                    .as_ref()
-                    .is_none_or(|drag| drag.allows(&h.surface))
+                !matches!(&self.drag, Some(crate::protocol::SeatDrag::Pointer(drag)) if !drag.allows(&h.surface))
             })
             .map(|h| (h.surface.clone(), h.event_offset));
         let motion = MotionEvent {
@@ -193,18 +232,28 @@ impl Nagi {
                 });
             }
             InputEvent::PointerButton { event, .. } => {
-                let buttons = &mut self.pointer_state.buttons;
                 let button = event.button_code();
-                if event.state() == ButtonState::Pressed {
-                    buttons.push(button);
-                } else if let Some(index) = buttons.iter().position(|&b| b == button) {
-                    buttons.swap_remove(index);
-                } else {
-                    return; // Already released on focus loss or suspend.
-                }
                 let pointer = self.seat.get_pointer().expect("pointer device");
                 self.refresh_pointer();
                 let serial = SERIAL_COUNTER.next_serial();
+                if event.state() == ButtonState::Pressed {
+                    if self.popup_grab.is_some()
+                        && self.dismiss_outside_popup(
+                            pointer.current_focus().as_ref(),
+                            serial,
+                            event.time(),
+                        )
+                    {
+                        return;
+                    }
+                    self.pointer_state.buttons.push(button);
+                } else {
+                    let buttons = &mut self.pointer_state.buttons;
+                    let Some(index) = buttons.iter().position(|&b| b == button) else {
+                        return; // Consumed dismiss or already released on suspend.
+                    };
+                    buttons.swap_remove(index);
+                }
                 if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
                     let focus = self
                         .pointer_state
