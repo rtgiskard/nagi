@@ -85,6 +85,7 @@ struct WindowState {
     window: Window,
     mapping: Mapping,
     urgent_since: Option<std::time::Instant>,
+    last_focus: Option<std::num::NonZeroU64>,
     modes: mode::Modes,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
@@ -133,6 +134,7 @@ impl WindowState {
 #[derive(Default)]
 pub struct WindowRegistry {
     next_id: u64,
+    focus_order: u64,
     surfaces: HashMap<ObjectId, WindowId>,
     windows: HashMap<WindowId, WindowState>,
 }
@@ -149,6 +151,7 @@ impl WindowRegistry {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
                 urgent_since: None,
+                last_focus: None,
                 modes: Default::default(),
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
@@ -186,6 +189,15 @@ impl WindowRegistry {
             .map(|(_, id)| id)
     }
 
+    pub(crate) fn previous_window(&self, focused: Option<WindowId>) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .filter(|&(&id, _)| Some(id) != focused)
+            .filter_map(|(&id, state)| Some((state.last_focus?, id)))
+            .max()
+            .map(|(_, id)| id)
+    }
+
     pub(crate) fn activate(&mut self, previous: Option<WindowId>, focused: Option<WindowId>) {
         for id in [previous, focused].into_iter().flatten() {
             if let Some(state) = self.windows.get_mut(&id)
@@ -194,6 +206,8 @@ impl WindowRegistry {
                 let active = Some(id) == focused;
                 if active {
                     state.urgent_since = None;
+                    self.focus_order += 1;
+                    state.last_focus = std::num::NonZeroU64::new(self.focus_order);
                 }
                 state.window.set_activated(active);
                 state.toplevel().send_pending_configure();

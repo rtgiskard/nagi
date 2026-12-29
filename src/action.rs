@@ -7,6 +7,13 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WindowTarget {
+    Id(WindowId),
+    Urgent,
+    Previous,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     CloseFocused,
     Spawn(crate::config::keybinds::Program),
@@ -15,8 +22,7 @@ pub enum Action {
     SwitchLayer,
     CycleFloating,
     Focus(FocusDirection),
-    FocusWindow(WindowId),
-    FocusUrgent,
+    FocusWindow(WindowTarget),
     Move(FocusDirection),
     ConsumeOrExpel {
         right: bool,
@@ -85,10 +91,11 @@ impl Action {
             "focus-window" => match arg {
                 "up" => Self::Focus(Up),
                 "down" => Self::Focus(Down),
-                "urgent" => Self::FocusUrgent,
+                "urgent" => Self::FocusWindow(WindowTarget::Urgent),
+                "previous" => Self::FocusWindow(WindowTarget::Previous),
                 _ if !arg.starts_with('+') => {
                     let id = arg.parse().ok().filter(|&id| id != 0)?;
-                    Self::FocusWindow(WindowId::from_raw(id))
+                    Self::FocusWindow(WindowTarget::Id(WindowId::from_raw(id)))
                 }
                 _ => return None,
             },
@@ -152,7 +159,6 @@ impl Nagi {
                 Action::Spawn(_)
                     | Action::Focus(_)
                     | Action::FocusWindow(_)
-                    | Action::FocusUrgent
                     | Action::SwitchLayer
                     | Action::CycleFloating
                     | Action::Workspace {
@@ -173,7 +179,6 @@ impl Nagi {
                 | Action::SetFloating(_)
                 | Action::Resize(_)
                 | Action::FocusWindow(_)
-                | Action::FocusUrgent
                 | Action::Workspace { .. }
         ) {
             self.finish_window_drag();
@@ -215,13 +220,15 @@ impl Nagi {
                     crate::layout::LayoutState::cycle_floating,
                 );
             }
-            Action::FocusWindow(id) => return self.focus_window_by_id(id),
-            Action::FocusUrgent => {
-                return self
-                    .scene
-                    .windows
-                    .oldest_urgent()
-                    .is_some_and(|id| self.focus_window_by_id(id));
+            Action::FocusWindow(target) => {
+                let id = match target {
+                    WindowTarget::Id(id) => Some(id),
+                    WindowTarget::Urgent => self.scene.windows.oldest_urgent(),
+                    WindowTarget::Previous => {
+                        self.scene.windows.previous_window(self.focused_window())
+                    }
+                };
+                return id.is_some_and(|id| self.focus_window_by_id(id));
             }
             Action::Focus(direction) => {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {

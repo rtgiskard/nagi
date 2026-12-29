@@ -193,10 +193,15 @@ The following actions have no default shortcuts. Run them with
 [cols="2,3",options="header"]
 |===
 |Action |Effect
+|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
 |`move-column-to-workspace INDEX` |Move the entire column and follow it.
 |===
+
+Only windows that held keyboard focus and are still mapped count toward
+`focus-window previous`. From an empty workspace, it returns to the last
+focused window.
 
 Use `nagi msg query workspaces` for the current numbers and
 `nagi msg action focus-workspace 3` to jump to number 3. Numbers start at

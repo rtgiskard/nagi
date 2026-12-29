@@ -35,7 +35,7 @@ const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
 Actions:
   close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
-  focus-window                                    up|down|ID|urgent
+  focus-window                                    up|down|ID|previous|urgent
   move-window                                     up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
@@ -492,10 +492,10 @@ mod tests {
 
     #[test]
     fn focus_window_requires_a_single_positive_decimal_id() {
-        use crate::window::WindowId;
+        use crate::{action::WindowTarget, window::WindowId};
         assert!(matches!(
             parse(b"action focus-window 18446744073709551615\n"),
-            Some(Request::Action(Action::FocusWindow(id))) if id == WindowId::from_raw(u64::MAX)
+            Some(Request::Action(Action::FocusWindow(WindowTarget::Id(id)))) if id == WindowId::from_raw(u64::MAX)
         ));
         for arg in ["", "0", "+1", "-1", "2%", "1 2", "18446744073709551616"] {
             assert!(parse(format!("action focus-window {arg}\n").as_bytes()).is_none());

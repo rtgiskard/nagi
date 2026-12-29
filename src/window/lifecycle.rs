@@ -495,6 +495,7 @@ impl Nagi {
         self.forget_window_drag(id);
         let state = self.scene.windows.windows.get_mut(&id).unwrap();
         state.urgent_since = None;
+        state.last_focus = None;
         let old = state.geometry.take();
         let was_candidate = state.render_candidate.take();
         self.scene.invalidate_window(id, old, None, was_candidate);
