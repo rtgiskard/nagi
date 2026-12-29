@@ -46,6 +46,23 @@ impl Floating {
         self.clamp_position(viewport);
     }
 
+    pub(super) fn apply_drag(
+        &mut self,
+        rect: Rectangle<f64, Logical>,
+        viewport: Size<f64, Logical>,
+    ) -> bool {
+        let old = self.rect;
+        if rect.size.w != old.size.w {
+            self.width = Width::Fixed(rect.size.w);
+        }
+        if rect.size.h != old.size.h {
+            self.height = Width::Fixed(rect.size.h);
+        }
+        self.rect = rect;
+        self.clamp_position(viewport);
+        self.rect != old
+    }
+
     pub(super) fn move_by(
         &mut self,
         direction: FocusDirection,

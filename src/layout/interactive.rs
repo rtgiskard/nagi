@@ -1,0 +1,258 @@
+use smithay::utils::Point;
+
+use super::{LayoutState, Logical, Rectangle, WindowId, bounded};
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Drag {
+    id: WindowId,
+    floating: bool,
+    start: Rectangle<f64, Logical>,
+    edges: Option<Edges>,
+}
+
+impl LayoutState {
+    fn focused_rect(&self) -> Option<Rectangle<f64, Logical>> {
+        if self.floating_active() {
+            return Some(self.workspace.floating.last()?.rect);
+        }
+        let col = self.workspace.columns.get(self.active_column())?;
+        let mut rect = col.rect(col.focused, self.area);
+        rect.loc.x = self.workspace.screen_x;
+        Some(rect)
+    }
+
+    pub(crate) fn resize_corner(&self, point: Point<f64, Logical>) -> Option<Edges> {
+        let rect = self.focused_rect()?;
+        let left = point.x < rect.loc.x + rect.size.w / 2.;
+        let top = point.y < rect.loc.y + rect.size.h / 2.;
+        Some(Edges {
+            left,
+            right: !left,
+            top,
+            bottom: !top,
+        })
+    }
+
+    pub(crate) fn begin_drag(&self, edges: Option<Edges>) -> Option<Drag> {
+        let floating = self.floating_active();
+        match edges {
+            None if !floating => return None,
+            Some(e) if e == Edges::default() || (e.left && e.right) || (e.top && e.bottom) => {
+                return None;
+            }
+            Some(e) if !floating && !e.left && !e.right && self.active_rows() == 1 => return None,
+            _ => {}
+        }
+        Some(Drag {
+            id: self.focused_window()?,
+            floating,
+            start: self.focused_rect()?,
+            edges,
+        })
+    }
+
+    /// `delta` is the total logical displacement since the initiating press.
+    pub(crate) fn update_drag(&mut self, drag: &Drag, delta: Point<f64, Logical>) -> bool {
+        if self.floating_active() != drag.floating || self.focused_window() != Some(drag.id) {
+            return false;
+        }
+        let start = drag.start;
+        let Some(edges) = drag.edges else {
+            let item = self.workspace.floating.last_mut().unwrap();
+            let mut rect = item.rect;
+            rect.loc = start.loc + delta;
+            return item.apply_drag(rect, self.viewport);
+        };
+        let dx = if edges.left { -delta.x } else { delta.x }.round();
+        let dy = if edges.top { -delta.y } else { delta.y }.round();
+        let width = start.size.w + dx;
+        let height = start.size.h + dy;
+        if drag.floating {
+            let item = self.workspace.floating.last_mut().unwrap();
+            let limits = item.tile.limits;
+            let mut rect = item.rect;
+            // Restrict growth before moving the origin, or the final viewport
+            // clamp would push the opposite edge away from its anchor.
+            let resize = |origin: f64, length: f64, viewport: f64, target: f64, near, min, max| {
+                let room = if near {
+                    origin + length
+                } else {
+                    viewport - origin
+                };
+                let size = bounded(target.min(room), min, max);
+                let pos = if near {
+                    origin + (length - size)
+                } else {
+                    origin
+                };
+                (pos, size)
+            };
+            if edges.left || edges.right {
+                (rect.loc.x, rect.size.w) = resize(
+                    start.loc.x,
+                    start.size.w,
+                    self.viewport.w,
+                    width,
+                    edges.left,
+                    limits.min.w,
+                    limits.max.w,
+                );
+            }
+            if edges.top || edges.bottom {
+                (rect.loc.y, rect.size.h) = resize(
+                    start.loc.y,
+                    start.size.h,
+                    self.viewport.h,
+                    height,
+                    edges.top,
+                    limits.min.h,
+                    limits.max.h,
+                );
+            }
+            return item.apply_drag(rect, self.viewport);
+        }
+
+        let index = self.active_column();
+        let col = &self.workspace.columns[index];
+        let resize_width = (edges.left || edges.right) && width.floor() != col.resolved.floor();
+        let resize_height = (edges.top || edges.bottom)
+            && col.tiles.len() > 1
+            && height != col.tiles[col.focused].height;
+        let mut changed = resize_width && self.drag_width(width.floor() as i32);
+        if resize_height {
+            changed |= self.workspace.columns[index].drag_height(self.area, height as i32);
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Limits, Resize};
+
+    fn layout() -> LayoutState {
+        let mut layout = LayoutState::default();
+        layout.set_viewport((1000., 800.).into());
+        layout.insert_window(WindowId::from_raw(1), Limits::default());
+        layout
+    }
+
+    #[test]
+    fn floating_resize_keeps_opposite_edges_at_limits_and_after_reversal() {
+        let mut l = layout();
+        let id = WindowId::from_raw(2);
+        let limits = Limits {
+            min: (200, 100).into(),
+            max: (0, 400).into(),
+        };
+        l.insert_floating(id, limits, (400., 300.).into(), WindowId::from_raw(1));
+        let corner = l.resize_corner((320., 260.).into()).unwrap();
+        let drag = l.begin_drag(Some(corner)).unwrap();
+        assert!(l.update_drag(&drag, (-900., -900.).into()));
+        let rect = l.geometry(id).unwrap();
+        assert_eq!(rect.loc, (0., 150.).into());
+        assert_eq!(rect.size, (700., 400.).into());
+        assert!(!l.update_drag(&drag, (-950., -950.).into()));
+        assert!(l.update_drag(&drag, (350., 350.).into()));
+        let rect = l.geometry(id).unwrap();
+        assert_eq!(rect.loc, (500., 450.).into());
+        assert_eq!(rect.size, (200., 100.).into());
+        assert!(l.update_drag(&drag, (0., 0.).into()));
+        assert_eq!(l.geometry(id).unwrap().loc, (300., 250.).into());
+    }
+
+    #[test]
+    fn floating_move_and_horizontal_drag_preserve_proportional_height() {
+        let mut l = layout();
+        let id = WindowId::from_raw(1);
+        assert!(l.begin_drag(None).is_none());
+        l.toggle_floating();
+        l.resize_float(Resize::HeightPercent(50));
+        let start = l.geometry(id).unwrap();
+        let drag = l.begin_drag(None).unwrap();
+        assert!(l.update_drag(&drag, (-1000., 1000.).into()));
+        assert_eq!(l.geometry(id).unwrap().loc, (0., 400.).into());
+        assert!(l.update_drag(&drag, (10.5, 0.).into()));
+        let x = start.loc.x + 10.5;
+        assert_eq!(l.geometry(id).unwrap().loc, (x, start.loc.y).into());
+        let drag = l
+            .begin_drag(Some(Edges {
+                right: true,
+                ..Edges::default()
+            }))
+            .unwrap();
+        assert!(l.update_drag(&drag, (1000., -30.).into()));
+        assert_eq!(l.geometry(id).unwrap().size, (1000. - x, 400.).into());
+        l.set_viewport((1000., 1000.).into());
+        assert_eq!(l.geometry(id).unwrap().size.h, 500.);
+    }
+
+    #[test]
+    fn stale_drag_cannot_change_another_selection_or_layer() {
+        let mut l = layout();
+        let drag = l.begin_drag(l.resize_corner((500., 500.).into())).unwrap();
+        l.insert_window(WindowId::from_raw(2), Limits::default());
+        let old = l.active_width();
+        assert!(!l.update_drag(&drag, (60., 0.).into()));
+        assert_eq!(l.active_width(), old);
+        let id = WindowId::from_raw(1);
+        l.focus_window(id);
+        l.toggle_floating();
+        let old = l.geometry(id);
+        assert!(!l.update_drag(&drag, (60., 0.).into()));
+        assert_eq!(l.geometry(id), old);
+    }
+
+    #[test]
+    fn scrolled_corner_uses_viewport_and_singleton_stays_full_height() {
+        let mut l = layout();
+        for n in 2..=4 {
+            l.insert_window(WindowId::from_raw(n), Limits::default());
+        }
+        let id = WindowId::from_raw(4);
+        let rect = l.geometry(id).unwrap();
+        let x = rect.loc.x - l.view_x() + rect.size.w - 1.;
+        let corner = l.resize_corner((x, 50.).into()).unwrap();
+        assert!(corner.right && corner.top);
+        let drag = l.begin_drag(Some(corner)).unwrap();
+        assert!(!l.update_drag(&drag, (0.4, 60.).into()));
+        assert!(l.update_drag(&drag, (-50., 60.).into()));
+        assert_eq!(
+            l.geometry(id).unwrap().size,
+            (rect.size.w - 50., rect.size.h).into()
+        );
+    }
+
+    #[test]
+    fn stacked_resize_reserves_sibling_minimum_and_preserves_untouched_width() {
+        let mut l = layout();
+        let first = WindowId::from_raw(1);
+        let second = WindowId::from_raw(2);
+        l.update_limits(
+            first,
+            Limits {
+                min: (0, 250).into(),
+                ..Limits::default()
+            },
+        );
+        l.insert_window(second, Limits::default());
+        assert!(l.consume_or_expel(false));
+        let drag = l.begin_drag(l.resize_corner((0., 0.).into())).unwrap();
+        assert!(l.update_drag(&drag, (0., -700.).into()));
+        assert!(!l.update_drag(&drag, (0., -750.).into()));
+        assert_eq!(l.geometry(first).unwrap().size.h, 250.);
+        assert_eq!(l.geometry(second).unwrap().size.h, 486.);
+        let width = l.active_width().unwrap();
+        l.set_viewport((1200., 800.).into());
+        assert_eq!(l.active_width(), Some(width + 100.));
+    }
+}

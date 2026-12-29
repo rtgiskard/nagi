@@ -3,7 +3,7 @@ use smithay::{
     desktop::utils::surface_primary_scanout_output,
     output::Output,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_surface,
+        wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel},
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, SERIAL_COUNTER, Serial, Size},
@@ -158,6 +158,7 @@ impl WindowState {
                 };
                 toplevel.with_pending_state(|state| {
                     self.modes.apply(state);
+                    state.states.unset(xdg_toplevel::State::Resizing);
                     state.size = size;
                 });
                 self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
@@ -327,6 +328,7 @@ impl Nagi {
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
+        self.finish_window_drag();
         let previous = self.scene.bounds().map(|_| self.scene.scale());
         self.scene.set_output(output);
         if previous != Some(self.scene.scale()) {
@@ -366,6 +368,7 @@ impl Nagi {
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
+        self.finish_window_drag();
         self.cancel_frame_timer();
         self.scene.remove_output(output);
         self.invalidate_pointer();
@@ -405,6 +408,7 @@ impl Nagi {
         if previous == focused {
             return;
         }
+        self.finish_window_drag();
         self.popup_trigger = None;
         self.release_popup(serial);
         // Leave a hidden workspace's mode intact. Selecting another window
@@ -449,6 +453,7 @@ impl Nagi {
     }
 
     fn unmap_window(&mut self, id: WindowId) {
+        self.forget_window_drag(id);
         let state = self.scene.windows.windows.get_mut(&id).unwrap();
         let old = state.geometry.take();
         let was_candidate = state.render_candidate.take();

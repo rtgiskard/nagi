@@ -17,6 +17,7 @@ pub(crate) enum ButtonGrab {
         mapping: Option<crate::scene::SurfaceMapping>,
         epoch: u64,
     },
+    Window(GrabStartData<Nagi>),
     Popup(PopupPointerGrab<Nagi>),
     Discard(GrabStartData<Nagi>),
 }
@@ -38,6 +39,13 @@ impl PointerGrab<Nagi> for ButtonGrab {
         event: &MotionEvent,
     ) {
         let (start, mapping, epoch) = match self {
+            Self::Window(start) => {
+                if event.location != handle.current_location() {
+                    handle.motion(data, None, event);
+                    data.drag_window(event.location - start.location);
+                }
+                return;
+            }
             Self::Popup(_) if data.popup_grab.is_none() => {
                 handle.unset_grab(self, data, event.serial, event.time, false);
                 return;
@@ -77,6 +85,16 @@ impl PointerGrab<Nagi> for ButtonGrab {
     fn button(&mut self, data: &mut Nagi, handle: &mut Handle<'_>, event: &pointer::ButtonEvent) {
         let forward = !data.pointer_state.suppress_release;
         match self {
+            Self::Window(start) => {
+                if event.state == smithay::backend::input::ButtonState::Released
+                    && event.button == start.button
+                {
+                    data.finish_window_drag();
+                }
+                if !data.pointer_state.buttons.is_empty() {
+                    return;
+                }
+            }
             Self::Popup(grab) => {
                 if forward {
                     grab.button(data, handle, event);
@@ -119,7 +137,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
 
     fn start_data(&self) -> &GrabStartData<Nagi> {
         match self {
-            Self::Press { start, .. } | Self::Discard(start) => start,
+            Self::Press { start, .. } | Self::Window(start) | Self::Discard(start) => start,
             Self::Popup(grab) => grab.start_data(),
         }
     }
@@ -134,6 +152,10 @@ impl PointerGrab<Nagi> for ButtonGrab {
                     }
                 }
                 data.invalidate_pointer();
+            }
+            Self::Window(_) => {
+                data.finish_window_drag();
+                data.reroute_pointer();
             }
             Self::Popup(grab) => grab.unset(data),
             Self::Discard(_) => {}

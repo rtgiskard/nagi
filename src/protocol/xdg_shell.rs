@@ -48,6 +48,20 @@ impl XdgShellHandler for Nagi {
         self.destroy_toplevel(surface.wl_surface());
     }
 
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        self.request_window_drag(surface, seat, serial, None);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: wl_seat::WlSeat,
+        serial: Serial,
+        edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) {
+        self.request_window_drag(surface, seat, serial, Some(edges));
+    }
+
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         self.client_mode(surface, Mode::Maximize, true);
     }

@@ -47,6 +47,25 @@ impl Modes {
 }
 
 impl WindowRegistry {
+    pub(crate) fn set_resizing(&mut self, id: WindowId, active: bool) {
+        let window = self.windows.get_mut(&id).unwrap();
+        // The last configure must clear Resizing with the latest requested
+        // size, even when the previous interactive resize is still in flight.
+        let queued = if active { None } else { window.resize.take() };
+        let surface = window.toplevel();
+        surface.with_pending_state(|state| {
+            if active {
+                state.states.set(State::Resizing);
+            } else {
+                state.states.unset(State::Resizing);
+            }
+            if let Some(resize) = queued {
+                state.size = resize.latest;
+            }
+        });
+        surface.send_pending_configure();
+    }
+
     pub(crate) fn fullscreen(&self, id: WindowId) -> bool {
         self.windows[&id].modes.fullscreen
     }
@@ -94,6 +113,9 @@ impl Nagi {
 
     pub(crate) fn set_mode(&mut self, id: WindowId, mode: Mode, enable: Option<bool>) -> bool {
         let focused = self.scene.layout.focused_window() == Some(id);
+        if focused {
+            self.finish_window_drag();
+        }
         let window = self.scene.windows.windows.get_mut(&id).unwrap();
         let mapped = matches!(window.mapping, Mapping::Mapped);
         if mapped && !focused && enable == Some(true) {

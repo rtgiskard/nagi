@@ -131,6 +131,18 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
+        // Structural actions can invalidate the starting rectangle even when
+        // focus follows the same window into another workspace or layer.
+        if !matches!(
+            action,
+            Action::Spawn(_)
+                | Action::CloseFocused
+                | Action::SetMode(..)
+                | Action::SetFloating(_)
+                | Action::Resize(_)
+        ) {
+            self.finish_window_drag();
+        }
         match action {
             Action::Spawn(program) => {
                 let mut command = self.keybinds.command(program);
@@ -193,6 +205,7 @@ impl Nagi {
                 let Some(id) = self.scene.layout.focused_window() else {
                     return false;
                 };
+                self.finish_window_drag();
                 if let Some(column) = self.scene.layout.toggle_floating() {
                     self.resize_layout(Some(column));
                 }
@@ -208,6 +221,7 @@ impl Nagi {
                 if !self.scene.layout.resize_float(change) {
                     return false;
                 }
+                self.finish_window_drag();
                 self.resize_window(self.scene.layout.focused_window().unwrap());
             }
             Action::ConsumeOrExpel { .. } | Action::CenterColumn | Action::ExpandColumn
@@ -274,6 +288,7 @@ impl Nagi {
                         | Resize::PresetHeight(_)
                         | Resize::ResetHeight
                 ) && old == layout.active_width();
+                self.finish_window_drag();
                 if unchanged_width {
                     return true;
                 }

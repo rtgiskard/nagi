@@ -1,6 +1,8 @@
 mod catalog;
 pub(crate) use catalog::WindowView;
 mod floating;
+mod interactive;
+pub(crate) use interactive::{Drag, Edges};
 mod layers;
 mod movement;
 mod sizing;

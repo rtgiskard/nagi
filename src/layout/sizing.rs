@@ -118,12 +118,30 @@ impl LayoutState {
             col.full_width = false;
             col.width = size;
         }
-        let old = col.resolved;
-        col.arrange_width(area);
-        if old != col.resolved {
+        let width = col.bound_width(col.width_intent().resolve(area));
+        self.apply_width(index, width);
+        true
+    }
+
+    fn apply_width(&mut self, index: usize, width: f64) {
+        let col = &mut self.workspace.columns[index];
+        if col.resolved != width {
+            col.resolved = width;
             self.position_from(index + 1);
             self.fit_active();
         }
+    }
+
+    pub(super) fn drag_width(&mut self, px: i32) -> bool {
+        let index = self.active_column();
+        let col = &mut self.workspace.columns[index];
+        let width = col.bound_width(Width::fixed(px).resolve(self.area));
+        if width == col.resolved {
+            return false;
+        }
+        col.full_width = false;
+        col.width = Width::Fixed(width);
+        self.apply_width(index, width);
         true
     }
 }
@@ -173,11 +191,11 @@ impl Column {
     }
 
     pub(super) fn arrange(&mut self, area: Area) {
-        self.arrange_width(area);
+        self.resolved = self.bound_width(self.width_intent().resolve(area));
         self.arrange_heights(area);
     }
 
-    fn arrange_width(&mut self, area: Area) {
+    fn bound_width(&self, width: f64) -> f64 {
         let mut min = 1;
         let mut max = 0;
         for tile in &self.tiles {
@@ -187,11 +205,29 @@ impl Column {
                 max = limit;
             }
         }
-        self.resolved = bounded(self.width_intent().resolve(area), min, max);
+        bounded(width, min, max)
     }
 
     fn row_gap(&self, area: Area) -> f64 {
         DEFAULT_GAP.min(area.height / self.tiles.len() as f64)
+    }
+
+    fn row_space(&self, area: Area, gap: f64) -> f64 {
+        (area.height - gap * (self.tiles.len() - 1) as f64).round()
+    }
+
+    pub(super) fn drag_height(&mut self, area: Area, px: i32) -> bool {
+        let tile = &self.tiles[self.focused];
+        let gap = self.row_gap(area);
+        let minimum: f64 = self
+            .tiles
+            .iter()
+            .filter(|t| t.id != tile.id)
+            .map(Tile::min_height)
+            .sum();
+        let target = Width::fixed(px).pixels(area.height, gap);
+        let height = tile.bound_height(target.min(self.row_space(area, gap) - minimum));
+        height != tile.height && self.set_height(area, Some(Width::Fixed(height)))
     }
 
     fn arrange_heights(&mut self, area: Area) {
@@ -206,7 +242,7 @@ impl Column {
             return;
         }
 
-        let mut left = (area.height - gap * (self.tiles.len() - 1) as f64).round();
+        let mut left = self.row_space(area, gap);
         let mut minimum = 0.;
         let mut weight = 0.;
         let mut manual = None;
@@ -218,7 +254,7 @@ impl Column {
                 continue;
             }
             tile.height = 0.;
-            minimum += f64::from(tile.limits.min.h.max(1));
+            minimum += tile.min_height();
             weight += tile.weight;
         }
         if let Some((tile, size)) = manual {
@@ -276,6 +312,10 @@ impl Column {
 }
 
 impl Tile {
+    fn min_height(&self) -> f64 {
+        f64::from(self.limits.min.h.max(1))
+    }
+
     fn bound_height(&self, value: f64) -> f64 {
         bounded(value, self.limits.min.h, self.limits.max.h)
     }

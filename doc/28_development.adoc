@@ -112,6 +112,12 @@ popup before sending actions.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
 
+Hold Super and drag with the left button to move a floating window. Use
+Super+right drag to resize from the nearest corner. On a tiled window this
+adjusts the column width and, in a stack, the selected row's height. Client
+window decorations can also start moves and edge resizes. Releasing the
+button ends the operation; switching workspaces stops it at the last position.
+
 Dialogs with a mapped parent open floating on the parent's workspace.
 Floating windows stay above the scrolling strip. Click to raise one, or use
 Super+Tab. With a floating window selected, Super+Ctrl+arrows move it by 48

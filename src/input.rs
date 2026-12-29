@@ -1,4 +1,5 @@
 mod bindings;
+mod interactive;
 mod press;
 
 pub(crate) use press::ButtonGrab;
@@ -42,6 +43,7 @@ pub struct PointerState {
     refresh: Refresh,
     tablets_dirty: bool,
     buttons: Vec<HeldButton>,
+    window_drag: Option<interactive::WindowDrag>,
     // Only consulted inside the synchronous PointerHandle::button callback.
     suppress_release: bool,
 }
@@ -179,15 +181,12 @@ impl Nagi {
         self.move_pointer_icon(location);
         // Smithay discards dead grabs *inside* motion. Supply a fresh target
         // for the default grab that will receive that same event.
-        let pressed = pointer.with_grab(|_, grab| {
-            matches!(
-                grab.downcast_ref::<ButtonGrab>(),
-                Some(ButtonGrab::Press { .. })
-            ) && grab
-                .start_data()
-                .focus
-                .as_ref()
-                .is_none_or(|(s, _)| s.alive())
+        let pressed = pointer.with_grab(|_, grab| match grab.downcast_ref::<ButtonGrab>() {
+            Some(ButtonGrab::Window(_)) => true,
+            Some(ButtonGrab::Press { start, .. }) => {
+                start.focus.as_ref().is_none_or(|(s, _)| s.alive())
+            }
+            _ => false,
         }) == Some(true);
         let hit = if pressed {
             None
@@ -282,6 +281,20 @@ impl Nagi {
                         return;
                     }
                     let active = pointer.with_grab(|serial, _| serial);
+                    if active.is_none()
+                        && self.pointer_state.buttons.is_empty()
+                        && self.window_button(&pointer, &event)
+                    {
+                        self.pointer_state.buttons.push(HeldButton {
+                            code: event.button,
+                            serial: event.serial,
+                            sequence: event.serial,
+                            recipient: None,
+                        });
+                        pointer.button(self, &event);
+                        pointer.frame(self);
+                        return;
+                    }
                     if active.is_none() {
                         let hit = self.pointer_state.hit.as_ref();
                         let grab = ButtonGrab::Press {
