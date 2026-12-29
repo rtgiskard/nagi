@@ -188,7 +188,20 @@ windows {
     }
     rule {
         match floating=#true
-        border { on }
+        border { on; width 4; color "#ffc87fff"; }
+        focus-ring {
+            on
+            width 4
+            active-color "#7fc8ffff"
+            urgent-color "#ff5c54ff"
+        }
+        shadow {
+            on
+            softness 24
+            spread 0
+            offset x=0 y=6
+            color "#00000080"
+        }
     }
     rule {
         match tag="transparent"
@@ -209,8 +222,16 @@ multiple `match` or `exclude` selectors are alternatives. `app-id` and `title`
 use regular expressions, and missing metadata does not match an empty string.
 Any matching `exclude` vetoes that rule. Rules are evaluated in declaration order;
 each matching rule overrides only the properties it declares. `opacity` defaults to
-1, `corner-radius` to 0, clipping and borders to off. `border { on }` and
-`border { off }` select the fixed-width inner border. `prefer-no-csd` advertises
+1, `corner-radius` to 0, clipping, borders, focus rings and shadows to off.
+`border` accepts `on`/`off`, `width` and `color`; `focus-ring` accepts `on`/`off`,
+`width`, and active/inactive/urgent colors. The focus ring is drawn only around
+the focused window; on this single-output compositor, `inactive-color` remains
+available in policy and IPC for compatibility but is not rendered. `shadow`
+accepts `on`/`off`, `softness`, `spread`, `offset` and `color`. Widths and effect
+dimensions are
+logical pixels and are scaled per output. These effects are drawn inside or
+around the window without changing layout or input geometry. `prefer-no-csd`
+advertises
 server-side XDG decorations to clients that support the protocol; it does not add
 a decoration to clients that do not. See link:doc/28_development.adoc#window-actions[tag actions].
 

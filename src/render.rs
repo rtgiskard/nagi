@@ -1,10 +1,12 @@
 pub(crate) mod capture;
 mod cursor;
 mod round;
+mod shadow;
 mod surface;
 
 pub(crate) use cursor::PhysicalCursorElement;
 pub(crate) use round::init_round_shaders;
+pub(crate) use shadow::init_shadow_shaders;
 use smithay::{
     backend::renderer::{
         Color32F,
@@ -16,13 +18,20 @@ use smithay::{
     },
     output::Output,
 };
+fn premultiplied(color: crate::config::windows::WindowColor, opacity: f32) -> Color32F {
+    let [r, g, b, a] = color.0;
+    let alpha = a * opacity;
+    Color32F::new(r * alpha, g * alpha, b * alpha, alpha)
+}
+
 pub(crate) use surface::init_crop_shader;
 
 render_elements! {
     pub(crate) FrameElement<=GlesRenderer>;
     Surface=surface::Surface,
-    Rounded=round::RoundedSurface,
-    Border=round::Border,
+    Rounded = round::RoundedSurface,
+    Border = round::Border,
+    Shadow = shadow::Shadow,
     Default=PhysicalCursorElement,
 }
 
@@ -82,9 +91,14 @@ pub(crate) fn append_scene(
         let opacity = item.policy.opacity;
         let radius = item.policy.corner_radius * scale as f32;
         let clip = item.bounds;
-        let mut bordered = false;
+        let mut decoration_added = false;
         crate::scene::trees(item.window, item.origin, scale, |root, origin| {
-            if radius <= 0.0 && !item.policy.clip_to_geometry && !item.policy.border {
+            if radius <= 0.0
+                && !item.policy.clip_to_geometry
+                && !item.policy.border
+                && !(item.policy.focus_ring && item.focused)
+                && !item.policy.shadow
+            {
                 append_tree(renderer, elements, root, origin, scale, opacity);
                 return None::<()>;
             }
@@ -92,19 +106,51 @@ pub(crate) fn append_scene(
                 _,
                 WaylandSurfaceRenderElement<GlesRenderer>,
             >(renderer, root, origin, scale, opacity, Kind::Unspecified);
-            if item.policy.border
-                && !bordered
-                && let Some(first) = surfaces.first()
-            {
-                elements.push(FrameElement::Border(round::Border::new(
-                    first.id().clone(),
-                    item.decoration_commit,
-                    clip,
-                    radius,
-                    2.0,
-                    Color32F::new(0.8 * opacity, 0.8 * opacity, 0.85 * opacity, opacity),
-                )));
-                bordered = true;
+            if !decoration_added && let Some(first) = surfaces.first() {
+                if item.policy.shadow {
+                    let offset = smithay::utils::Point::from((
+                        (f64::from(item.policy.shadow_offset[0]) * scale).round() as i32,
+                        (f64::from(item.policy.shadow_offset[1]) * scale).round() as i32,
+                    ));
+                    elements.push(FrameElement::Shadow(shadow::Shadow::new(
+                        first.id().clone(),
+                        item.decoration_commit,
+                        clip,
+                        radius,
+                        shadow::ShadowStyle {
+                            softness: item.policy.shadow_softness * scale as f32,
+                            spread: item.policy.shadow_spread * scale as f32,
+                            offset,
+                            color: premultiplied(item.policy.shadow_color, opacity),
+                        },
+                    )));
+                }
+                if item.policy.border && !(item.policy.focus_ring && item.focused) {
+                    elements.push(FrameElement::Border(round::Border::new(
+                        first.id().clone(),
+                        item.decoration_commit,
+                        clip,
+                        radius,
+                        item.policy.border_width * scale as f32,
+                        premultiplied(item.policy.border_color, opacity),
+                    )));
+                }
+                if item.policy.focus_ring && item.focused {
+                    let color = if item.urgent {
+                        item.policy.focus_ring_urgent_color
+                    } else {
+                        item.policy.focus_ring_active_color
+                    };
+                    elements.push(FrameElement::Border(round::Border::new(
+                        first.id().clone(),
+                        item.decoration_commit,
+                        clip,
+                        radius,
+                        item.policy.focus_ring_width * scale as f32,
+                        premultiplied(color, opacity),
+                    )));
+                }
+                decoration_added = true;
             }
             elements.extend(surfaces.into_iter().map(|surface| {
                 FrameElement::Rounded(round::RoundedSurface::new(surface, clip, radius, scale))

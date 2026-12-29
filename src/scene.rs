@@ -85,6 +85,8 @@ pub(crate) struct Placement<'a> {
     pub window: &'a Window,
     pub policy: crate::config::windows::WindowPolicy,
     pub decoration_commit: smithay::backend::renderer::utils::CommitCounter,
+    pub focused: bool,
+    pub urgent: bool,
     pub origin: Point<i32, Physical>,
     pub bounds: Rectangle<i32, Physical>,
 }
@@ -584,11 +586,13 @@ impl Scene {
             self.departed.retain(|&id| !self.windows.is_candidate(id));
         }
         self.candidates.iter().map(|item| {
-            let (window, policy, decoration_commit) = self.windows.render_window(item.id);
+            let (window, policy, decoration_commit, urgent) = self.windows.render_window(item.id);
             Placement {
                 window,
                 policy,
                 decoration_commit,
+                focused: self.layout.focused_window() == Some(item.id),
+                urgent,
                 origin: item.origin,
                 bounds: item.bounds,
             }

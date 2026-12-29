@@ -257,9 +257,19 @@ impl WindowRegistry {
     pub(crate) fn render_window(
         &self,
         id: WindowId,
-    ) -> (&Window, crate::config::windows::WindowPolicy, CommitCounter) {
+    ) -> (
+        &Window,
+        crate::config::windows::WindowPolicy,
+        CommitCounter,
+        bool,
+    ) {
         let state = &self.windows[&id];
-        (&state.window, state.policy, state.decoration_commit)
+        (
+            &state.window,
+            state.policy,
+            state.decoration_commit,
+            state.urgent_since.is_some(),
+        )
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {

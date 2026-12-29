@@ -79,7 +79,10 @@ no column or row. `size` is the committed window geometry in logical pixels;
 the end of scrolling, or `null` on inactive workspaces and unselected tabs.
 `column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
 `tags` lists the window's labels in insertion order. `opacity`, `corner_radius`,
-`clip_to_geometry` and `border` are the effective presentation properties from
+`clip_to_geometry`, `border`, `border_width`, `border_color`, `focus_ring`,
+`focus_ring_width`, `focus_ring_active_color`, `focus_ring_inactive_color`,
+`focus_ring_urgent_color`, `shadow`, `shadow_softness`, `shadow_spread`,
+`shadow_offset` and `shadow_color` are the effective presentation properties from
 link:../readme.adoc#_window_rules[window rules], not values that consumers should
 reconstruct from tags or configuration.
 

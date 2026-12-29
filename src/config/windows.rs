@@ -22,12 +22,68 @@ pub(crate) struct WindowMatch<'a> {
     pub tags: &'a [Tag],
 }
 
+/// Normalized RGBA with straight (not premultiplied) alpha.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct WindowColor(pub [f32; 4]);
+
+impl std::str::FromStr for WindowColor {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        const INVALID: &str = "expected a color in #RRGGBB or #RRGGBBAA format";
+        let digits = value.strip_prefix('#').ok_or(INVALID)?;
+        if !matches!(digits.len(), 6 | 8) || digits.starts_with('+') {
+            return Err(INVALID);
+        }
+        let mut rgba = u32::from_str_radix(digits, 16).map_err(|_| INVALID)?;
+        if digits.len() == 6 {
+            rgba = (rgba << 8) | 0xff;
+        }
+        Ok(Self(rgba.to_be_bytes().map(|c| f32::from(c) / 255.0)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowPolicy {
     pub opacity: f32,
     pub corner_radius: f32,
     pub clip_to_geometry: bool,
     pub border: bool,
+    pub border_width: f32,
+    pub border_color: WindowColor,
+    pub focus_ring: bool,
+    pub focus_ring_width: f32,
+    pub focus_ring_active_color: WindowColor,
+    pub focus_ring_inactive_color: WindowColor,
+    pub focus_ring_urgent_color: WindowColor,
+    pub shadow: bool,
+    pub shadow_softness: f32,
+    pub shadow_spread: f32,
+    pub shadow_offset: [f32; 2],
+    pub shadow_color: WindowColor,
+}
+
+impl Default for WindowPolicy {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            corner_radius: 0.0,
+            clip_to_geometry: false,
+            border: false,
+            border_width: 2.0,
+            border_color: WindowColor([0.8, 0.8, 0.85, 1.0]),
+            focus_ring: false,
+            focus_ring_width: 2.0,
+            focus_ring_active_color: WindowColor([0.45, 0.7, 1.0, 1.0]),
+            focus_ring_inactive_color: WindowColor([0.32, 0.34, 0.4, 1.0]),
+            focus_ring_urgent_color: WindowColor([1.0, 0.36, 0.32, 1.0]),
+            shadow: false,
+            shadow_softness: 24.0,
+            shadow_spread: 0.0,
+            shadow_offset: [0.0, 6.0],
+            shadow_color: WindowColor([0.0, 0.0, 0.0, 128.0 / 255.0]),
+        }
+    }
 }
 
 impl Windows {
@@ -66,12 +122,7 @@ impl Windows {
     }
 
     pub(crate) fn policy(&self, window: WindowMatch<'_>) -> WindowPolicy {
-        let mut policy = WindowPolicy {
-            opacity: 1.0,
-            corner_radius: 0.0,
-            clip_to_geometry: false,
-            border: false,
-        };
+        let mut policy = WindowPolicy::default();
         for rule in &self.rules {
             if !rule.applies(&window) {
                 continue;
@@ -80,6 +131,24 @@ impl Windows {
             policy.corner_radius = rule.corner_radius.unwrap_or(policy.corner_radius);
             policy.clip_to_geometry |= rule.clip_to_geometry;
             policy.border = rule.border.unwrap_or(policy.border);
+            policy.border_width = rule.border_width.unwrap_or(policy.border_width);
+            policy.border_color = rule.border_color.unwrap_or(policy.border_color);
+            policy.focus_ring = rule.focus_ring.unwrap_or(policy.focus_ring);
+            policy.focus_ring_width = rule.focus_ring_width.unwrap_or(policy.focus_ring_width);
+            policy.focus_ring_active_color = rule
+                .focus_ring_active_color
+                .unwrap_or(policy.focus_ring_active_color);
+            policy.focus_ring_inactive_color = rule
+                .focus_ring_inactive_color
+                .unwrap_or(policy.focus_ring_inactive_color);
+            policy.focus_ring_urgent_color = rule
+                .focus_ring_urgent_color
+                .unwrap_or(policy.focus_ring_urgent_color);
+            policy.shadow = rule.shadow.unwrap_or(policy.shadow);
+            policy.shadow_softness = rule.shadow_softness.unwrap_or(policy.shadow_softness);
+            policy.shadow_spread = rule.shadow_spread.unwrap_or(policy.shadow_spread);
+            policy.shadow_offset = rule.shadow_offset.unwrap_or(policy.shadow_offset);
+            policy.shadow_color = rule.shadow_color.unwrap_or(policy.shadow_color);
         }
         policy
     }
@@ -93,6 +162,18 @@ struct Rule {
     corner_radius: Option<f32>,
     clip_to_geometry: bool,
     border: Option<bool>,
+    border_width: Option<f32>,
+    border_color: Option<WindowColor>,
+    focus_ring: Option<bool>,
+    focus_ring_width: Option<f32>,
+    focus_ring_active_color: Option<WindowColor>,
+    focus_ring_inactive_color: Option<WindowColor>,
+    focus_ring_urgent_color: Option<WindowColor>,
+    shadow: Option<bool>,
+    shadow_softness: Option<f32>,
+    shadow_spread: Option<f32>,
+    shadow_offset: Option<[f32; 2]>,
+    shadow_color: Option<WindowColor>,
 }
 
 impl Rule {
@@ -124,7 +205,7 @@ impl Rule {
                     "opacity" => rule.opacity = Some(item.number(0.0..=1.0)? as f32),
                     "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
                     "clip-to-geometry" => rule.clip_to_geometry = item.flag()?,
-                    "border" => rule.border = Some(border(item)?),
+                    "border" | "focus-ring" | "shadow" => rule.decoration(decoder, item)?,
                     _ => return Err(item.unknown()),
                 }
                 Ok(())
@@ -138,19 +219,84 @@ impl Rule {
         }
         Ok(rule)
     }
+
+    fn decoration(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+        let nodes = setting.group()?;
+        if nodes.is_empty() {
+            return Err(setting.invalid("expected a decoration setting"));
+        }
+        let enabled = match setting.name() {
+            "border" => &mut self.border,
+            "focus-ring" => &mut self.focus_ring,
+            "shadow" => &mut self.shadow,
+            _ => return Err(setting.unknown()),
+        };
+        let mut toggle = None;
+        decoder.visit(nodes, |_, item| {
+            let length = || item.number(0.0..=1000.0).map(|value| value as f32);
+            match (setting.name(), item.name()) {
+                (_, "on" | "off") => {
+                    if let Some(first) = toggle.replace(item.span()) {
+                        return Err(duplicate(
+                            first,
+                            item.span(),
+                            "conflicting settings `on` and `off`".into(),
+                        ));
+                    }
+                    item.flag()?;
+                    *enabled = Some(item.name() == "on");
+                }
+                ("border", "width") => self.border_width = Some(length()?),
+                ("border", "color") => self.border_color = Some(item.parse()?),
+                ("focus-ring", "width") => self.focus_ring_width = Some(length()?),
+                ("focus-ring", "active-color") => {
+                    self.focus_ring_active_color = Some(item.parse()?)
+                }
+                ("focus-ring", "inactive-color") => {
+                    self.focus_ring_inactive_color = Some(item.parse()?)
+                }
+                ("focus-ring", "urgent-color") => {
+                    self.focus_ring_urgent_color = Some(item.parse()?)
+                }
+                ("shadow", "softness") => self.shadow_softness = Some(length()?),
+                ("shadow", "spread") => self.shadow_spread = Some(length()?),
+                ("shadow", "offset") => self.shadow_offset = Some(shadow_offset(item)?),
+                ("shadow", "color") => self.shadow_color = Some(item.parse()?),
+                _ => return Err(item.unknown()),
+            }
+            Ok(())
+        });
+        Ok(())
+    }
 }
 
-fn border(setting: Setting<'_>) -> Result<bool> {
-    let [node] = setting.group()? else {
-        return Err(setting.invalid("`border` expects exactly one `on` or `off` flag"));
-    };
-    let flag = Setting::new(node)?;
-    flag.flag()?;
-    match flag.name() {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => Err(flag.unknown()),
-    }
+fn shadow_offset(setting: Setting<'_>) -> Result<[f32; 2]> {
+    let (mut x, mut y) = (None, None);
+    setting.properties(|key, span, entry| {
+        let coordinate = match key {
+            "x" => &mut x,
+            "y" => &mut y,
+            _ => return Err(error(span, "expected an offset property x or y")),
+        };
+        let value = match entry.value() {
+            kdl::KdlValue::Integer(n) => *n as f64,
+            kdl::KdlValue::Float(n) => *n,
+            _ => return Err(error(entry.span(), "expected a number")),
+        };
+        if !(-1000.0..=1000.0).contains(&value) {
+            return Err(error(
+                entry.span(),
+                format!("`{key}` must be between -1000 and 1000"),
+            ));
+        }
+        *coordinate = Some(value as f32);
+        Ok(())
+    })?;
+    let missing = |key: &str| error(setting.span(), format!("missing offset property `{key}`"));
+    Ok([
+        x.ok_or_else(|| missing("x"))?,
+        y.ok_or_else(|| missing("y"))?,
+    ])
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -260,7 +406,7 @@ impl Pattern {
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowMatch, WindowPolicy};
+    use super::{WindowColor, WindowMatch, WindowPolicy};
     use crate::config::Config;
 
     #[test]
@@ -395,7 +541,7 @@ mod tests {
             opacity: 0.5,
             corner_radius: 4.5,
             clip_to_geometry: true,
-            border: false,
+            ..WindowPolicy::default()
         };
         assert_eq!(windows.policy(tiled), base);
         let floating = WindowMatch {
@@ -420,6 +566,148 @@ mod tests {
                 opacity: 0.12,
                 corner_radius: 0.0,
                 ..base
+            }
+        );
+    }
+
+    #[test]
+    fn border_toggle_preserves_the_original_style_and_leaves_focus_ring_off() {
+        let windows =
+            Config::parse("windows { rule { match floating=#true; border { on; } } }".into())
+                .unwrap()
+                .windows;
+        let tiled = windows.policy(WindowMatch::default());
+        assert!(!tiled.border && !tiled.focus_ring);
+        let floating = windows.policy(WindowMatch {
+            floating: true,
+            ..Default::default()
+        });
+        assert!(floating.border && !floating.focus_ring);
+        assert_eq!(floating.border_width, 2.0);
+        assert_eq!(floating.border_color.0, [0.8, 0.8, 0.85, 1.0]);
+    }
+
+    #[test]
+    fn decoration_overrides_preserve_other_fields_even_across_toggles() {
+        let windows = Config::parse(
+            r##"windows {
+                rule {
+                    border { on; width 3; color "#00ff0080"; }
+                    focus-ring {
+                        on
+                        width 4.5
+                        active-color "#112233"
+                        inactive-color "#AABBCC"
+                        urgent-color "#FF0000"
+                    }
+                }
+                rule {
+                    match floating=#true
+                    border { width 1.5; }
+                    focus-ring { off; active-color "#0000FF"; }
+                }
+                rule { match tag=highlight; focus-ring { on; } }
+            }"##
+            .into(),
+        )
+        .unwrap()
+        .windows;
+        let tiled = windows.policy(WindowMatch::default());
+        let alpha = 128.0 / 255.0;
+        assert_eq!(
+            tiled,
+            WindowPolicy {
+                border: true,
+                border_width: 3.0,
+                border_color: WindowColor([0.0, 1.0, 0.0, alpha]),
+                focus_ring: true,
+                focus_ring_width: 4.5,
+                focus_ring_active_color: WindowColor([17.0 / 255.0, 34.0 / 255.0, 0.2, 1.0]),
+                focus_ring_inactive_color: WindowColor([170.0 / 255.0, 187.0 / 255.0, 0.8, 1.0]),
+                focus_ring_urgent_color: WindowColor([1.0, 0.0, 0.0, 1.0]),
+                ..WindowPolicy::default()
+            }
+        );
+        let floating = WindowMatch {
+            floating: true,
+            ..Default::default()
+        };
+        let disabled = windows.policy(floating);
+        assert_eq!(
+            disabled,
+            WindowPolicy {
+                border_width: 1.5,
+                focus_ring: false,
+                focus_ring_active_color: WindowColor([0.0, 0.0, 1.0, 1.0]),
+                ..tiled
+            }
+        );
+        assert_eq!(
+            windows.policy(WindowMatch {
+                tags: &["highlight".parse().unwrap()],
+                ..floating
+            }),
+            WindowPolicy {
+                focus_ring: true,
+                ..disabled
+            }
+        );
+    }
+
+    #[test]
+    fn shadow_overrides_preserve_style_and_offset_across_toggles() {
+        let windows = Config::parse(
+            r##"windows {
+                rule { shadow { on; } }
+                rule {
+                    match floating=#true
+                    shadow { off; offset y=3 x=-2.5; softness 7; spread 1.5; color "#FF000040"; }
+                }
+                rule {
+                    match tag=sharp
+                    shadow { on; softness 0; }
+                    border { width 0; }
+                    focus-ring { width 0; }
+                }
+            }"##
+            .into(),
+        )
+        .unwrap()
+        .windows;
+        let tiled = windows.policy(WindowMatch::default());
+        assert!(!WindowPolicy::default().shadow);
+        assert!(tiled.shadow);
+        assert_eq!(tiled.shadow_softness, 24.0);
+        assert_eq!(tiled.shadow_spread, 0.0);
+        assert_eq!(tiled.shadow_offset, [0.0, 6.0]);
+        assert_eq!(tiled.shadow_color.0, [0.0, 0.0, 0.0, 128.0 / 255.0]);
+        let floating = WindowMatch {
+            floating: true,
+            ..Default::default()
+        };
+        let disabled = windows.policy(floating);
+        assert_eq!(
+            disabled,
+            WindowPolicy {
+                shadow: false,
+                shadow_softness: 7.0,
+                shadow_spread: 1.5,
+                shadow_offset: [-2.5, 3.0],
+                shadow_color: WindowColor([1.0, 0.0, 0.0, 64.0 / 255.0]),
+                ..tiled
+            }
+        );
+        assert_eq!(
+            windows.policy(WindowMatch {
+                tags: &["sharp".parse().unwrap()],
+                ..floating
+            }),
+            WindowPolicy {
+                shadow: true,
+                shadow_softness: 0.0,
+                border_width: 0.0,
+                focus_ring_width: 0.0,
+                ..disabled
             }
         );
     }
@@ -453,6 +741,8 @@ mod tests {
             ("corner-radius", "corner-radius 4"),
             ("clip-to-geometry", "clip-to-geometry"),
             ("border", "border { on; }"),
+            ("focus-ring", "focus-ring { off; }"),
+            ("shadow", "shadow { on; }"),
         ] {
             let source = format!("windows {{ rule {{ {property}; match tag=a; {property}; }} }}");
             let message = Config::parse(source).unwrap_err().render();
@@ -460,6 +750,27 @@ mod tests {
                 message.contains(&format!("duplicate setting `{name}`")),
                 "{message}"
             );
+            assert!(message.contains("first definition"), "{message}");
+            assert!(message.contains("conflicting definition"), "{message}");
+        }
+    }
+
+    #[test]
+    fn decoration_duplicates_identify_both_declarations() {
+        for body in [
+            "border { on; off; }",
+            "border { width 1; width 2; }",
+            r##"border { color "#112233"; color "#334455"; }"##,
+            "focus-ring { off; on; }",
+            "focus-ring { on; on; }",
+            "shadow { on; off; }",
+            "shadow { softness 4; softness 8; }",
+            "shadow { offset x=0 y=4 x=1; }",
+            "shadow { offset x=0 y=4; offset x=1 y=2; }",
+            r##"focus-ring { urgent-color "#112233"; urgent-color "#334455"; }"##,
+        ] {
+            let source = format!("windows {{ rule {{ {body} }} }}");
+            let message = Config::parse(source).unwrap_err().render();
             assert!(message.contains("first definition"), "{message}");
             assert!(message.contains("conflicting definition"), "{message}");
         }
@@ -486,11 +797,36 @@ mod tests {
             "rule { clip-to-geometry #false; }",
             "rule { border; }",
             "rule { border on; }",
-            "rule { border { on; off; } }",
             "rule { border { on; on; } }",
             "rule { border { on #true; } }",
-            "rule { border { width 2; } }",
+            "rule { border { width -0.1; } }",
+            "rule { border { width #nan; } }",
+            "rule { focus-ring {} }",
+            "rule { focus-ring { width -1; } }",
+            "rule { focus-ring { width 1000.1; } }",
+            "rule { focus-ring { width #inf; } }",
+            "rule { border { color 42; } }",
+            r##"rule { border { color "112233"; } }"##,
+            r##"rule { border { color "#+11223"; } }"##,
+            r##"rule { border { color "#12345"; } }"##,
+            r##"rule { border { active-color "#112233"; } }"##,
+            r##"rule { focus-ring { color "#112233"; } }"##,
+            r##"rule { focus-ring { inactive-color "#112233gg"; } }"##,
+            r##"rule { focus-ring { active-color "#1122330"; } }"##,
             "rule { border { off; }; border { on; } }",
+            "rule { shadow {} }",
+            "rule { shadow { width 2; } }",
+            "rule { shadow { softness -1; } }",
+            "rule { shadow { spread 1000.1; } }",
+            "rule { shadow { spread #nan; } }",
+            "rule { shadow { offset 1 2; } }",
+            "rule { shadow { offset x=1; } }",
+            "rule { shadow { offset y=2; } }",
+            "rule { shadow { offset x=1 y=2 z=3; } }",
+            "rule { shadow { offset x=#true y=2; } }",
+            "rule { shadow { offset x=#nan y=2; } }",
+            "rule { shadow { offset x=0 y=-1000.1; } }",
+            r##"rule { shadow { color "#1234567g"; } }"##,
             "rule { opacity 1; unknown; }",
             "rule { opacity 1 0; }",
             "rule { opacity -0.01; }",

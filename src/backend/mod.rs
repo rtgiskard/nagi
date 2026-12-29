@@ -100,6 +100,7 @@ pub fn init(
 fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) -> Result<()> {
     crate::render::init_crop_shader(renderer)?;
     crate::render::init_round_shaders(renderer)?;
+    crate::render::init_shadow_shaders(renderer)?;
     let _ = renderer.bind_wl_display(&state.display_handle);
     let formats = renderer.dmabuf_formats();
     let render_node = EGLDevice::device_for_display(renderer.egl_context().display())

@@ -498,12 +498,7 @@ impl Nagi {
         state.urgent_since = None;
         state.last_focus = None;
         state.tags.clear();
-        state.policy = crate::config::windows::WindowPolicy {
-            opacity: 1.0,
-            corner_radius: 0.0,
-            clip_to_geometry: false,
-            border: false,
-        };
+        state.policy = Default::default();
         state.decoration_commit.increment();
         let old = state.geometry.take();
         let was_candidate = state.render_candidate.take();
