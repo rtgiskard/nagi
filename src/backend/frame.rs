@@ -35,7 +35,7 @@ impl WinitFrame {
         }
     }
 
-    pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) {
+    pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) -> crate::Result<()> {
         if let Some(metrics) = &mut state.benchmark {
             metrics.record_redraw();
         }
@@ -57,7 +57,7 @@ impl WinitFrame {
             }
         });
         let result = {
-            let (renderer, mut framebuffer) = backend.bind().expect("bind Winit framebuffer");
+            let (renderer, mut framebuffer) = backend.bind()?;
             crate::render::compose(
                 output,
                 &mut state.scene,
@@ -66,22 +66,21 @@ impl WinitFrame {
                 age,
                 &mut self.damage,
                 &mut self.elements,
-            )
-            .expect("render nested output")
+            )?
         };
-        let submitted_at = result
-            .damage
-            .filter(|damage| !damage.is_empty())
-            .map(|damage| {
-                backend.submit(Some(damage)).expect("submit nested output");
-                let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
-                let submitted_at = Clock::<Monotonic>::new().now();
-                if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
-                    metrics.record_submission(at, &result.states, state.scene.visible_ids());
-                }
-                submitted_at
-            });
+        let submitted_at = if let Some(damage) = result.damage.filter(|damage| !damage.is_empty()) {
+            backend.submit(Some(damage))?;
+            let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
+            let submitted_at = Clock::<Monotonic>::new().now();
+            if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
+                metrics.record_submission(at, &result.states, state.scene.visible_ids());
+            }
+            Some(submitted_at)
+        } else {
+            None
+        };
         state.finish_frame(started, output, &result.states, submitted_at);
+        Ok(())
     }
 }
 
