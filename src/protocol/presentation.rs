@@ -24,6 +24,17 @@ impl Nagi {
         for window in self.scene.feedback_windows(false) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
+        for panel in self.scene.panels(true).chain(self.scene.panels(false)) {
+            panel.roots(|root| {
+                send_frames_surface_tree(
+                    root,
+                    output,
+                    elapsed,
+                    None,
+                    surface_primary_scanout_output,
+                )
+            });
+        }
         for surface in self.scene.overlay_surfaces() {
             send_frames_surface_tree(
                 surface,
@@ -114,6 +125,11 @@ pub(crate) fn collect_feedback(
     };
     if let Some(icon) = scene.drag_icon() {
         take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
+    }
+    for panel in scene.layers.mapped() {
+        panel.roots(|root| {
+            take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags)
+        });
     }
     for window in scene.feedback_windows(true) {
         window.take_presentation_feedback(&mut feedback, primary, flags);

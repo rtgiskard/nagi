@@ -223,7 +223,7 @@ impl Nagi {
                 };
                 let epoch = self.scene.geometry_epoch();
                 if self.popup_grab.is_none() {
-                    self.focus_input_window(hit.window, event.serial);
+                    self.focus_input_target(hit.target, event.serial);
                 }
                 // A new gesture on this client shares the unfinished libinput frame.
                 self.direct()
@@ -243,7 +243,6 @@ impl Nagi {
             .with_grab(|_, grab| {
                 let (target, _) = grab.start_data().focus.as_ref()?;
                 self.scene
-                    .windows
                     .owner(target)
                     .map(|window| (event.serial, window))
             })

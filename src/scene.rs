@@ -1,3 +1,5 @@
+mod layers;
+pub(crate) use layers::Change as LayerChange;
 mod overlay;
 mod surfaces;
 pub(crate) use surfaces::{SurfaceMapping, trees};
@@ -16,8 +18,14 @@ use smithay::{
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq)]
+pub(crate) enum Target {
+    Window(WindowId),
+    Layer(WlSurface),
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct Hit {
-    pub window: WindowId,
+    pub target: Target,
     pub surface: WlSurface,
     pub mapping: SurfaceMapping,
     pub event_offset: Point<f64, Logical>,
@@ -48,6 +56,7 @@ impl Scroll {
 pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
+    pub(crate) layers: layers::Layers,
     output: Option<Output>,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
@@ -110,17 +119,33 @@ impl Projection {
             return None;
         }
         surfaces::find(window, self.origin, scale, |surface, states, area, dst| {
-            if !area.to_f64().contains(point) {
-                return None;
-            }
-            let mapping = SurfaceMapping::new(area, dst, scale);
-            let local = mapping.local(position);
-            surfaces::accepts(states, local).then(|| Hit {
-                window: self.id,
-                surface: surface.clone(),
-                mapping,
-                event_offset: position - local,
+            Hit::at(surface, states, area, dst, position, scale, || {
+                Target::Window(self.id)
             })
+        })
+    }
+}
+
+impl Hit {
+    fn at(
+        surface: &WlSurface,
+        states: &smithay::wayland::compositor::SurfaceData,
+        area: Rectangle<i32, Physical>,
+        dst: smithay::utils::Size<f64, Physical>,
+        position: Point<f64, Logical>,
+        scale: f64,
+        target: impl FnOnce() -> Target,
+    ) -> Option<Self> {
+        if !area.to_f64().contains(position.to_physical(scale)) {
+            return None;
+        }
+        let mapping = SurfaceMapping::new(area, dst, scale);
+        let local = mapping.local(position);
+        surfaces::accepts(states, local).then(|| Self {
+            target: target(),
+            surface: surface.clone(),
+            mapping,
+            event_offset: position - local,
         })
     }
 }
@@ -339,8 +364,8 @@ impl Scene {
         let size = output.current_transform().transform_size(mode.size);
         self.bounds = Some(Rectangle::from_size(size));
         self.output = Some(output.clone());
-        self.layout
-            .set_viewport(size.to_f64().to_logical(self.scale));
+        self.layers.output_changed();
+        self.arrange_layers();
     }
 
     pub fn scale(&self) -> f64 {
@@ -448,7 +473,10 @@ impl Scene {
         previous: Option<SurfaceMapping>,
     ) -> Option<SurfaceMapping> {
         self.output.as_ref()?;
-        let id = self.windows.owner(surface)?;
+        let root = crate::window::tree_root(surface);
+        let Some(id) = self.windows.id_for_surface(&root) else {
+            return self.panel_mapping(surface, &root, previous);
+        };
         let cached = (!self.projection_dirty)
             .then(|| self.candidates.iter().find(|p| p.id == id))
             .flatten();
@@ -522,6 +550,12 @@ impl Scene {
         {
             return None;
         }
+        self.panel_hit(true, position)
+            .or_else(|| self.window_hit(position))
+            .or_else(|| self.panel_hit(false, position))
+    }
+
+    fn window_hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
         if !self.projection_dirty {
             return self
                 .candidates
@@ -545,6 +579,8 @@ impl Scene {
 
     pub fn sync_outputs(&mut self) {
         if let (Some(output), Some(bounds)) = (&self.output, self.bounds) {
+            self.layers
+                .sync(output, bounds, self.scale, self.fullscreen());
             for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
                 overlay.sync(output, bounds, self.scale);
             }
@@ -600,6 +636,7 @@ impl Scene {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        self.layers.close(output);
         for overlay in self.overlays_mut() {
             overlay.leave(output);
         }

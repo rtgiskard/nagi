@@ -18,7 +18,7 @@ impl Nagi {
 
     fn add_query(&self, result: &mut serde_json::Map<String, Value>, query: DesktopQuery) {
         let layout = &self.scene.layout;
-        let focused = layout.focused_window();
+        let focused = self.focused_window();
         let window = |entry: WindowView| {
             let state = &self.scene.windows.windows[&entry.id];
             let (title, app_id) = with_states(state.toplevel().wl_surface(), |states| {
@@ -33,7 +33,7 @@ impl Nagi {
             let size = state.geometry.unwrap().visual.size;
             let active = focused == Some(entry.id);
             let fullscreen = self.scene.windows.fullscreen(entry.id);
-            let target = if active && state.modes.active() {
+            let target = if layout.focused_window() == Some(entry.id) && state.modes.active() {
                 self.scene.cover_area(entry.id)
             } else {
                 entry.target
@@ -53,7 +53,9 @@ impl Nagi {
         let (key, value) = match query {
             DesktopQuery::FocusedWindow => (
                 "focused_window",
-                layout.focused_view().map_or(Value::Null, window),
+                focused
+                    .and_then(|_| layout.focused_view())
+                    .map_or(Value::Null, window),
             ),
             DesktopQuery::Workspaces => {
                 let entries = layout

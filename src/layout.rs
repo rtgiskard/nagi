@@ -210,8 +210,16 @@ pub struct LayoutState {
 
 impl LayoutState {
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
+        self.set_output_geometry(viewport, Rectangle::from_size(viewport));
+    }
+
+    pub(crate) fn set_output_geometry(
+        &mut self,
+        viewport: Size<f64, Logical>,
+        area: Rectangle<f64, Logical>,
+    ) -> bool {
         self.viewport = viewport;
-        self.set_work_area(Rectangle::from_size(viewport));
+        self.set_work_area(area)
     }
 
     pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {

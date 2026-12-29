@@ -122,6 +122,12 @@ fn fixed(surface: &WlSurface) -> Option<Rect> {
     })
 }
 
+pub(crate) fn popup_origin(child: &WlSurface) -> Point<i32, Logical> {
+    fixed(child)
+        .unwrap_or_else(|| bbox_from_surface_tree(child, (0, 0)))
+        .loc
+}
+
 // Bounding, painting, overlap and input must use the same popup translation.
 pub(crate) fn popups(window: &Window) -> impl Iterator<Item = (PopupKind, Point<i32, Logical>)> {
     let root = window.toplevel().unwrap().wl_surface();
@@ -130,9 +136,7 @@ pub(crate) fn popups(window: &Window) -> impl Iterator<Item = (PopupKind, Point<
         let parent =
             *origin.get_or_insert_with(|| fixed(root).unwrap_or_else(|| window.bbox()).loc);
         let child = popup.wl_surface();
-        let local = fixed(child)
-            .unwrap_or_else(|| bbox_from_surface_tree(child, (0, 0)))
-            .loc;
+        let local = popup_origin(child);
         (popup, parent + location - local)
     })
 }

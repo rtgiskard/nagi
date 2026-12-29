@@ -19,7 +19,7 @@ use smithay::{
         },
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
-        shell::xdg::XDG_POPUP_ROLE,
+        shell::{wlr_layer::LAYER_SURFACE_ROLE, xdg::XDG_POPUP_ROLE},
         shm::{ShmHandler, ShmState},
     },
 };
@@ -183,6 +183,12 @@ impl CompositorHandler for Nagi {
             let root = tree_root(surface);
             redraw = if let Some(id) = self.scene.windows.id_for_surface(&root) {
                 self.update_window_tree(id)
+            } else if get_role(&root) == Some(LAYER_SURFACE_ROLE) {
+                if root.as_ref() == surface {
+                    self.commit_layer(surface)
+                } else {
+                    self.layer_tree_changed(&root)
+                }
             } else {
                 self.scene.overlay_changed(&root, delta)
             };
@@ -231,6 +237,7 @@ impl CompositorHandler for Nagi {
                 }
             }
             Some(XDG_POPUP_ROLE) => self.remove_popup(surface),
+            Some(LAYER_SURFACE_ROLE) => self.remove_layer(surface),
             _ => self.destroy_toplevel(surface),
         }
     }
@@ -281,7 +288,7 @@ impl Nagi {
             if self.update_window_tree(id) {
                 self.request_redraw();
             }
-        } else if self.scene.overlay_changed(&root, None) {
+        } else if self.layer_tree_changed(&root) || self.scene.overlay_changed(&root, None) {
             self.request_redraw();
         }
     }

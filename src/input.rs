@@ -1,4 +1,5 @@
 mod bindings;
+mod focus;
 mod interactive;
 mod press;
 
@@ -228,12 +229,6 @@ impl Nagi {
         pointer.frame(self);
     }
 
-    pub(crate) fn focus_input_window(&mut self, id: crate::window::WindowId, serial: Serial) {
-        self.change_focus(serial, |layout| {
-            layout.focused_window() != Some(id) && layout.focus_window(id)
-        });
-    }
-
     pub(crate) fn pointer_absolute(&mut self, time: InputTime, position: Point<f64, Logical>) {
         self.pointer_motion(time, None, |_, _| position);
     }
@@ -309,12 +304,12 @@ impl Nagi {
                         };
                         pointer.set_grab(self, grab, event.serial, Focus::Keep);
                         if let Some(hit) = &self.pointer_state.hit {
-                            self.focus_input_window(hit.window, event.serial);
+                            self.focus_input_target(hit.target.clone(), event.serial);
                         }
                     }
                     self.popup_trigger = recipient
                         .as_ref()
-                        .and_then(|surface| self.scene.windows.owner(surface))
+                        .and_then(|surface| self.scene.owner(surface))
                         .map(|window| (event.serial, window));
                     self.pointer_state.buttons.push(HeldButton {
                         code: event.button,
@@ -468,10 +463,11 @@ impl Nagi {
                     state.consumed_keys.push(code);
                     return FilterResult::Intercept(None);
                 }
-                if state
-                    .popup_grab
-                    .as_ref()
-                    .is_some_and(|grab| !grab.has_ended())
+                if state.scene.exclusive_layer().is_some()
+                    || state
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| !grab.has_ended())
                 {
                     return FilterResult::Forward;
                 }
@@ -489,7 +485,7 @@ impl Nagi {
         if filtered_press && action.is_none() {
             self.popup_trigger = keyboard
                 .current_focus()
-                .and_then(|surface| self.scene.windows.owner(&surface))
+                .and_then(|surface| self.scene.owner(&surface))
                 .map(|window| (serial, window));
         }
         if let Some(action) = action.flatten() {

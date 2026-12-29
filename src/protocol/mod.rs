@@ -1,5 +1,6 @@
 mod client;
 mod compositor;
+mod layer;
 mod offer;
 pub(crate) mod presentation;
 pub(crate) mod screencopy;
@@ -7,6 +8,7 @@ mod xdg_shell;
 
 #[cfg(test)]
 pub(crate) use client::ClientState;
+pub(crate) use client::DeferredFocus;
 
 use offer::CheckedSource;
 use std::{

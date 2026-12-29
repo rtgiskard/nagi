@@ -126,37 +126,46 @@ pub(super) fn find<T>(
     mut query: impl FnMut(&WlSurface, &SurfaceData, Area, Size<f64, Physical>) -> Option<T>,
 ) -> Option<T> {
     trees(window, origin, scale, |root, origin| {
-        let mut found = None;
-        let done = Cell::new(false);
-        with_surface_tree_downward(
-            root,
-            // Filter and processor share a slot at each depth. Children get
-            // their own slot, so intervening siblings cannot overwrite it.
-            (origin.to_f64(), Cell::new(None)),
-            |_, states, (parent, slot)| {
-                if done.get() {
-                    return TraversalAction::Break;
-                }
-                let area = rect(states, *parent, scale);
-                slot.set(area);
-                match area {
-                    Some(area) => TraversalAction::DoChildren((area.loc, Cell::new(None))),
-                    None => TraversalAction::SkipChildren,
-                }
-            },
-            |surface, states, (_, slot)| {
-                if let Some(rect) = slot.get() {
-                    let area = pixels(rect);
-                    if !area.is_empty() {
-                        found = query(surface, states, area, rect.size);
-                        done.set(found.is_some());
-                    }
-                }
-            },
-            |_, _, _| !done.get(),
-        );
-        found
+        find_tree(root, origin, scale, &mut query)
     })
+}
+
+pub(super) fn find_tree<T>(
+    root: &WlSurface,
+    origin: Pixel,
+    scale: f64,
+    mut query: impl FnMut(&WlSurface, &SurfaceData, Area, Size<f64, Physical>) -> Option<T>,
+) -> Option<T> {
+    let mut found = None;
+    let done = Cell::new(false);
+    with_surface_tree_downward(
+        root,
+        // Filter and processor share a slot at each depth. Children get
+        // their own slot, so intervening siblings cannot overwrite it.
+        (origin.to_f64(), Cell::new(None)),
+        |_, states, (parent, slot)| {
+            if done.get() {
+                return TraversalAction::Break;
+            }
+            let area = rect(states, *parent, scale);
+            slot.set(area);
+            match area {
+                Some(area) => TraversalAction::DoChildren((area.loc, Cell::new(None))),
+                None => TraversalAction::SkipChildren,
+            }
+        },
+        |surface, states, (_, slot)| {
+            if let Some(rect) = slot.get() {
+                let area = pixels(rect);
+                if !area.is_empty() {
+                    found = query(surface, states, area, rect.size);
+                    done.set(found.is_some());
+                }
+            }
+        },
+        |_, _, _| !done.get(),
+    );
+    found
 }
 
 pub(super) fn accepts(states: &SurfaceData, local: Point<f64, Logical>) -> bool {

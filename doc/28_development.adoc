@@ -67,8 +67,9 @@ modeset even if the connector and selected mode have not changed.
 
 Use `nagi msg query workspaces`, `nagi msg query windows` or
 `nagi msg query focused-window` in either session. Add `--json` for scripts.
-The focused window is `null` on an empty workspace. A workspace reports its
-own selection even when inactive. Only materialized workspaces are listed.
+The focused window is `null` on an empty workspace or while a layer surface
+holds keyboard focus. Each workspace still reports its own selection. Only
+materialized workspaces are listed.
 
 Window IDs survive moves within a session. Workspace, column and row numbers
 start at one and can change as items move or disappear. Floating windows have
@@ -84,6 +85,23 @@ lines to infer individual actions. Omit `--json` for human-readable output.
 Up to eight streams can run at once. Each JSON snapshot is limited to 1 MiB.
 A reader that stalls while receiving a snapshot for two seconds is disconnected.
 Reconnect to get the current state; there is no event history to replay.
+
+[[desktop-layers]]
+== Panels, backgrounds and launchers
+
+Run Layer Shell clients on Nagi's Wayland socket. For example, with `swaybg`
+installed, `nagi --command swaybg -c '#243446'` starts a session with a solid
+background. Layer surfaces are not windows and do not appear in window queries.
+
+A mapped panel can reserve space along an output edge. Tiling, floating and
+maximized windows use the remaining area. Fullscreen covers ordinary panels,
+but overlays and top-layer clients requesting exclusive keyboard focus remain
+visible.
+
+Click an on-demand layer to type into it; click a window to return. Exclusive
+launchers on the top or overlay layer receive keys before window shortcuts.
+When they leave, focus returns to the current selection. Window actions such
+as close and resize do not affect the window underneath a focused launcher.
 
 [[window-actions]]
 == Arranging windows
@@ -108,7 +126,7 @@ popup before sending actions.
 |Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
 |Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
 |Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
-|Super+M |`set-maximized toggle` |Toggle maximization up to the output edges.
+|Super+M |`set-maximized toggle` |Toggle maximization up to the usable edges.
 |Super+V |`set-floating toggle` |Detach the selected window or return it to a new column.
 |Super+Space |`focus-layer toggle` |Switch keyboard focus between layers.
 |Super+Tab |`focus-floating next` |Focus and raise the next floating window.
@@ -131,7 +149,7 @@ Dialogs with a mapped parent open floating on the parent's workspace.
 Floating windows stay above the scrolling strip. Click to raise one, or use
 Super+Tab. With a floating window selected, Super+Ctrl+arrows move it by 48
 logical pixels. The width and height controls resize that window relative
-to the display. Move it between workspaces as a window, not as a column.
+to the usable area. Move it between workspaces as a window, not as a column.
 
 For floating, fullscreen, maximization and full column width, use `on` or
 `off` instead of `toggle` to request a specific state. If it already matches,

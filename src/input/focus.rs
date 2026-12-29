@@ -1,0 +1,112 @@
+use crate::{scene::Target, state::Nagi, window::WindowId};
+use smithay::{
+    reexports::wayland_server::protocol::wl_surface::WlSurface, utils::Serial,
+    wayland::shell::wlr_layer::KeyboardInteractivity,
+};
+
+impl Nagi {
+    // The layout retains its selection while a launcher owns the keyboard.
+    // An exclusive layer always wins, including over newly mapped windows.
+    pub(crate) fn focus_input_target(&mut self, target: Target, serial: Serial) {
+        if self.scene.exclusive_layer().is_some() {
+            return;
+        }
+        match target {
+            Target::Window(id) => {
+                if self.scene.layout.focused_window() == Some(id) {
+                    self.focus_selection(serial);
+                } else {
+                    self.change_focus(serial, |layout| layout.focus_window(id));
+                }
+            }
+            Target::Layer(root) => {
+                if self
+                    .scene
+                    .layer_input(&root)
+                    .is_some_and(|mode| mode != KeyboardInteractivity::None)
+                {
+                    self.selected_layer = Some(root.clone());
+                    self.set_keyboard_root(Some(Target::Layer(root)), serial);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn focused_window(&self) -> Option<WindowId> {
+        match self.keyboard_root {
+            Some(Target::Window(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn refresh_keyboard_root(&mut self, serial: Serial) {
+        // A non-focusable panel can own a menu grab without changing the
+        // keyboard root. Fullscreen can hide it while keeping the same window.
+        if let Some(root) = self
+            .popup_grab
+            .as_ref()
+            .and_then(|grab| grab.keyboard_grab_start_data().focus.as_ref())
+            && self.scene.owner(root).is_none()
+        {
+            self.release_popup(serial);
+        }
+        if let Some(layer) = &self.selected_layer
+            && !self
+                .scene
+                .layer_input(layer)
+                .is_some_and(|mode| mode != KeyboardInteractivity::None)
+        {
+            self.selected_layer = None;
+        }
+        let target = self
+            .scene
+            .exclusive_layer()
+            .or(self.selected_layer.as_ref())
+            .cloned()
+            .map(Target::Layer)
+            .or_else(|| self.scene.layout.focused_window().map(Target::Window));
+        self.set_keyboard_root(target, serial);
+    }
+
+    pub(crate) fn focus_selection(&mut self, serial: Serial) {
+        self.selected_layer = None;
+        self.refresh_keyboard_root(serial);
+    }
+
+    fn set_keyboard_root(&mut self, target: Option<Target>, serial: Serial) {
+        if self.keyboard_root == target {
+            return;
+        }
+        self.finish_window_drag();
+        self.popup_trigger = None;
+        self.release_popup(serial);
+        let previous = self.focused_window();
+        self.keyboard_root = target;
+        self.subscriptions.changed();
+        let focused = self.focused_window();
+        self.scene.windows.activate(previous, focused);
+        self.restore_keyboard_root(serial);
+    }
+
+    pub(crate) fn restore_keyboard_root(&mut self, serial: Serial) {
+        if let Some(pending) = &mut self.deferred_focus {
+            pending.keyboard = Some(serial);
+            return;
+        }
+        let focus: Option<WlSurface> = match &self.keyboard_root {
+            Some(Target::Layer(root)) => Some(root.clone()),
+            Some(Target::Window(id)) => self.scene.windows.focus_surface(*id),
+            None => None,
+        };
+        let keyboard = self.seat.get_keyboard().expect("keyboard device");
+        if focus.is_none() {
+            // Smithay reports keyboard entry but not the transition to None.
+            smithay::wayland::selection::data_device::set_data_device_focus(
+                &self.display_handle,
+                &self.seat,
+                None,
+            );
+        }
+        keyboard.set_focus(self, focus, serial);
+    }
+}

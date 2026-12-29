@@ -47,8 +47,13 @@ impl Nagi {
         {
             return false;
         }
-        let id = hit.window;
-        self.focus_input_window(id, event.serial);
+        let crate::scene::Target::Window(id) = hit.target else {
+            return false;
+        };
+        if self.scene.exclusive_layer().is_some() {
+            return false;
+        }
+        self.focus_input_target(crate::scene::Target::Window(id), event.serial);
         let location = pointer.current_location();
         let edges = if event.button == RIGHT {
             let mut point = location;
@@ -134,7 +139,7 @@ impl Nagi {
         id: WindowId,
         edges: Option<Edges>,
     ) -> bool {
-        if self.scene.layout.focused_window() != Some(id) || self.scene.covering().is_some() {
+        if self.focused_window() != Some(id) || self.scene.covering().is_some() {
             return false;
         }
         let Some(drag) = self.scene.layout.begin_drag(edges) else {

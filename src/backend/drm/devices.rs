@@ -291,7 +291,7 @@ impl Nagi {
         };
         let target = self.scene.hit(position).map(|hit| {
             if matches!(change, Change::Tip(TabletToolTipState::Down)) {
-                self.focus_input_window(hit.window, SERIAL_COUNTER.next_serial());
+                self.focus_input_target(hit.target, SERIAL_COUNTER.next_serial());
             }
             (hit.surface, position - hit.event_offset)
         });

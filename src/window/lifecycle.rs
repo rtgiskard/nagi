@@ -376,7 +376,9 @@ impl Nagi {
     pub(crate) fn remove_output(&mut self, output: &Output) {
         self.finish_window_drag();
         self.cancel_frame_timer();
+        self.release_popup(SERIAL_COUNTER.next_serial());
         self.scene.remove_output(output);
+        self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.subscriptions.changed();
         self.invalidate_pointer();
     }
@@ -416,9 +418,6 @@ impl Nagi {
         if previous == focused {
             return;
         }
-        self.finish_window_drag();
-        self.popup_trigger = None;
-        self.release_popup(serial);
         // Leave a hidden workspace's mode intact. Selecting another window
         // on the same workspace restores the old one to its normal position.
         if let Some(id) = previous
@@ -433,31 +432,7 @@ impl Nagi {
                 .restore_mode(Some(size));
             self.scene.snap_to_target();
         }
-        for id in [previous, focused].into_iter().flatten() {
-            if let Some(state) = self.scene.windows.windows.get(&id)
-                && matches!(state.mapping, Mapping::Mapped)
-            {
-                state.window.set_activated(Some(id) == focused);
-                state.toplevel().send_pending_configure();
-            }
-        }
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            let surface = focused.map(|id| {
-                self.scene.windows.windows[&id]
-                    .toplevel()
-                    .wl_surface()
-                    .clone()
-            });
-            keyboard.set_focus(self, surface, serial);
-            if focused.is_none() {
-                // Smithay reports keyboard entry but not the transition to None.
-                smithay::wayland::selection::data_device::set_data_device_focus(
-                    &self.display_handle,
-                    &self.seat,
-                    None,
-                );
-            }
-        }
+        self.focus_selection(serial);
     }
 
     fn unmap_window(&mut self, id: WindowId) {

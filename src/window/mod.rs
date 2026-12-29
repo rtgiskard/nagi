@@ -1,6 +1,6 @@
 mod catalog;
 mod geometry;
-pub(crate) use geometry::{apply_popup_geometry, popups, track_geometry};
+pub(crate) use geometry::{apply_popup_geometry, popup_origin, popups, track_geometry};
 mod lifecycle;
 mod mode;
 pub(crate) use lifecycle::WindowCommit;
@@ -159,6 +159,24 @@ impl WindowRegistry {
                 measured_size: None,
             },
         );
+    }
+
+    pub(crate) fn focus_surface(&self, id: WindowId) -> Option<WlSurface> {
+        self.windows
+            .get(&id)
+            .filter(|state| matches!(state.mapping, Mapping::Mapped))
+            .map(|state| state.toplevel().wl_surface().clone())
+    }
+
+    pub(crate) fn activate(&self, previous: Option<WindowId>, focused: Option<WindowId>) {
+        for id in [previous, focused].into_iter().flatten() {
+            if let Some(state) = self.windows.get(&id)
+                && matches!(state.mapping, Mapping::Mapped)
+            {
+                state.window.set_activated(Some(id) == focused);
+                state.toplevel().send_pending_configure();
+            }
+        }
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {

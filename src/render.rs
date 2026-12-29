@@ -19,11 +19,7 @@ render_elements! {
 }
 
 pub(crate) fn background(scene: &crate::scene::Scene) -> [f32; 4] {
-    if scene
-        .layout
-        .focused_window()
-        .is_some_and(|id| scene.windows.fullscreen(id))
-    {
+    if scene.fullscreen() {
         [0., 0., 0., 1.]
     } else {
         [0.06, 0.07, 0.12, 1.]
@@ -51,7 +47,13 @@ pub(crate) fn append_scene(
     if let Some(icon) = scene.drag_icon() {
         append(&icon.surface, icon.origin(scale));
     }
+    for panel in scene.panels(true) {
+        panel.trees(scale, &mut append);
+    }
     for item in scene.render_candidates() {
         crate::scene::trees(item.window, item.origin, scale, &mut append);
+    }
+    for panel in scene.panels(false) {
+        panel.trees(scale, &mut append);
     }
 }

@@ -131,6 +131,23 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
+        // A layer holding keyboard focus is not permission to close or edit
+        // the window still selected underneath it.
+        if matches!(self.keyboard_root, Some(crate::scene::Target::Layer(_)))
+            && !matches!(
+                action,
+                Action::Spawn(_)
+                    | Action::Focus(_)
+                    | Action::SwitchLayer
+                    | Action::CycleFloating
+                    | Action::Workspace {
+                        transfer: Transfer::Focus,
+                        ..
+                    }
+            )
+        {
+            return false;
+        }
         // Structural actions can invalidate the starting rectangle even when
         // focus follows the same window into another workspace or layer.
         if !matches!(

@@ -156,6 +156,7 @@ impl Nagi {
         }
         if mapped && focused {
             self.scene.snap_to_target();
+            self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
             self.invalidate_scene();
             self.request_redraw();
         }

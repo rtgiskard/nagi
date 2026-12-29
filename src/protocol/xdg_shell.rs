@@ -4,7 +4,7 @@ use smithay::{
     backend::input::InputTime,
     desktop::{
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
-        find_popup_root_surface,
+        find_popup_root_surface, get_popup_toplevel_coords,
     },
     input::pointer::{Focus, MotionEvent},
     reexports::wayland_server::{
@@ -20,6 +20,7 @@ use smithay::{
 
 use crate::{
     input::ButtonGrab,
+    scene::Target,
     state::Nagi,
     window::{Mode, WindowId, tree_root},
 };
@@ -28,6 +29,16 @@ use crate::{
 // Keep the owning tree only until the first unmap, dismissal or destruction.
 #[derive(Default)]
 struct PopupRoot(Cell<Option<Weak<WlSurface>>>);
+
+fn remember_root(surface: &WlSurface, root: &WlSurface) {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get_or_insert(PopupRoot::default)
+            .0
+            .set(Some(root.downgrade()))
+    });
+}
 
 fn take_root(surface: &WlSurface) -> Option<WlSurface> {
     with_states(surface, |states| {
@@ -90,13 +101,7 @@ impl XdgShellHandler for Nagi {
         crate::window::track_geometry(surface.wl_surface());
         let popup = PopupKind::Xdg(surface);
         if let Ok(root) = find_popup_root_surface(&popup) {
-            with_states(popup.wl_surface(), |states| {
-                states
-                    .data_map
-                    .get_or_insert(PopupRoot::default)
-                    .0
-                    .set(Some(root.downgrade()));
-            });
+            remember_root(popup.wl_surface(), &root);
         }
         let _ = self.popups.track_popup(popup);
     }
@@ -113,8 +118,12 @@ impl XdgShellHandler for Nagi {
         positioner: PositionerState,
         token: u32,
     ) {
+        let bounds = self.layer_popup_bounds(&surface);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = bounds.map_or_else(
+                || positioner.get_geometry(),
+                |rect| positioner.get_unconstrained_geometry(rect),
+            );
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
@@ -126,10 +135,20 @@ impl XdgShellHandler for Nagi {
             surface.send_popup_done();
             return;
         };
-        let owner = self.scene.windows.id_for_surface(&root);
+        let owner = self.scene.owner(&root);
+        let eligible = match &owner {
+            Some(Target::Window(_)) => self.keyboard_root == owner,
+            Some(Target::Layer(layer)) => {
+                self.scene.exclusive_layer().is_none_or(|top| top == layer)
+            }
+            None => false,
+        };
         if !self.seat.owns(&seat)
-            || !owner.is_some_and(|id| self.popup_trigger == Some((serial, id)))
-            || owner != self.scene.layout.focused_window()
+            || !eligible
+            || !self
+                .popup_trigger
+                .as_ref()
+                .is_some_and(|(s, t)| *s == serial && Some(t) == owner.as_ref())
             || self.drag.is_some()
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);
@@ -162,6 +181,25 @@ impl XdgShellHandler for Nagi {
 }
 
 impl Nagi {
+    pub(super) fn attach_layer_popup(&mut self, root: &WlSurface, popup: PopupSurface) {
+        remember_root(popup.wl_surface(), root);
+        // Transfer from Smithay's parentless list before an explicit grab can
+        // be denied or dismissed, even before the first wl_surface.commit.
+        self.popups.commit(popup.wl_surface());
+    }
+
+    fn layer_popup_bounds(
+        &self,
+        popup: &PopupSurface,
+    ) -> Option<smithay::utils::Rectangle<i32, Logical>> {
+        let kind = PopupKind::Xdg(popup.clone());
+        let root = find_popup_root_surface(&kind).ok()?;
+        let origin = self.scene.panel_position(&root)? + get_popup_toplevel_coords(&kind);
+        let mut bounds = self.scene.bounds()?;
+        bounds.loc -= origin;
+        Some(bounds)
+    }
+
     pub(super) fn handle_popup_commit(&mut self, surface: &WlSurface) {
         self.popups.commit(surface);
         let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) else {
@@ -187,10 +225,15 @@ impl Nagi {
             let _ = PopupManager::dismiss_popup(&root, &PopupKind::Xdg(popup));
             self.finish_dismissal(&root, before);
             self.cleanup_popup_grab();
-        } else if !popup.is_initial_configure_sent()
-            && let Err(error) = popup.send_configure()
-        {
-            self.fail(error.into());
+        } else if !popup.is_initial_configure_sent() {
+            if let Some(bounds) = self.layer_popup_bounds(&popup) {
+                popup.with_pending_state(|state| {
+                    state.geometry = state.positioner.get_unconstrained_geometry(bounds)
+                });
+            }
+            if let Err(error) = popup.send_configure() {
+                self.fail(error.into());
+            }
         }
     }
 
@@ -205,9 +248,12 @@ impl Nagi {
     }
 
     fn popup_tree_changed(&mut self, root: &WlSurface) {
-        if let Some(id) = self.scene.windows.id_for_surface(root)
-            && self.update_window_tree(id)
-        {
+        let redraw = if let Some(id) = self.scene.windows.id_for_surface(root) {
+            self.update_window_tree(id)
+        } else {
+            self.layer_tree_changed(root)
+        };
+        if redraw {
             self.request_redraw();
         }
     }
@@ -242,18 +288,22 @@ impl Nagi {
             .unwrap()
             .wl_surface()
             .clone();
+        self.dismiss_root_popups(&root);
+    }
+
+    pub(crate) fn dismiss_root_popups(&mut self, root: &WlSurface) {
         if self
             .popup_grab
             .as_ref()
-            .is_some_and(|grab| grab.keyboard_grab_start_data().focus.as_ref() == Some(&root))
+            .is_some_and(|grab| grab.keyboard_grab_start_data().focus.as_ref() == Some(root))
         {
             self.release_popup(SERIAL_COUNTER.next_serial());
         }
-        // The window has already left the output. Ungrabbed popups must not
-        // reappear when the toplevel later maps a new buffer.
-        for (popup, _) in PopupManager::popups_for_surface(&root) {
+        // Do not resurrect ungrabbed menus on a later remap.
+        for (popup, _) in PopupManager::popups_for_surface(root) {
             take_root(popup.wl_surface());
-            let _ = PopupManager::dismiss_popup(&root, &popup);
+            self.leave_surface_tree(popup.wl_surface());
+            let _ = PopupManager::dismiss_popup(root, &popup);
         }
     }
 
@@ -291,7 +341,7 @@ impl Nagi {
         let before = PopupManager::popups_for_surface(&root);
         grab.ungrab(PopupUngrabStrategy::All);
         self.finish_dismissal(&root, before);
-        self.unset_popup_pointer(serial, time);
+        self.end_popup_focus(serial, time);
     }
 
     fn cleanup_popup_grab(&mut self) {
@@ -300,15 +350,33 @@ impl Nagi {
         {
             // A client closing its last popup may already have received a
             // new press for a different menu. Retire only the used serial.
-            if self.popup_trigger.is_some_and(|(s, _)| s == grab.serial()) {
+            if self
+                .popup_trigger
+                .as_ref()
+                .is_some_and(|(s, _)| *s == grab.serial())
+            {
                 self.popup_trigger = None;
             }
             self.popup_grab = None;
-            self.unset_popup_pointer(SERIAL_COUNTER.next_serial(), InputTime::now());
+            self.end_popup_focus(SERIAL_COUNTER.next_serial(), InputTime::now());
         }
     }
 
-    fn unset_popup_pointer(&mut self, serial: Serial, time: InputTime) {
+    fn end_popup_focus(&mut self, serial: Serial, time: InputTime) {
+        // A panel can open a menu without accepting keyboard focus itself.
+        // Do not let the pointer grab restore focus to the panel in that case.
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+        }
+        self.restore_keyboard_root(serial);
+        if let Some(pending) = &mut self.deferred_focus {
+            pending.popup_end = Some((serial, time));
+        } else {
+            self.unset_popup_pointer(serial, time);
+        }
+    }
+
+    pub(super) fn unset_popup_pointer(&mut self, serial: Serial, time: InputTime) {
         // Public unset_grab restores pending_focus, which can still point at
         // the dismissed menu. End from inside the grab without restoring it;
         // hit-test once the current scene update (possibly unmap) is complete.
