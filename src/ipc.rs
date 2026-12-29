@@ -38,11 +38,12 @@ Actions:
   focus-window                                    up|down|ID|urgent
   move-window                                     up|down
   focus-layer toggle | focus-floating next
-  focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down
+  focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
 ID: positive decimal window ID from query windows.
+INDEX: one-based workspace number from query workspaces or the next empty workspace.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
 const LIMIT: u64 = 60_000;
@@ -468,6 +469,24 @@ mod tests {
             "windows\ndrm\n",
         ] {
             assert!(parse(line.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn workspace_numbers_are_unsigned_and_one_based() {
+        use crate::layout::{Transfer, WorkspaceTarget};
+        for (name, expected) in [
+            ("focus-workspace", Transfer::Focus),
+            ("move-window-to-workspace", Transfer::Window),
+            ("move-column-to-workspace", Transfer::Column),
+        ] {
+            assert!(matches!(
+                parse(format!("action {name} 12\n").as_bytes()),
+                Some(Request::Action(Action::Workspace { target: WorkspaceTarget::Index(n), transfer })) if n.get() == 12 && transfer == expected
+            ));
+            for arg in ["", "0", "+1", "-1", "1%", "1 2", "18446744073709551616"] {
+                assert!(parse(format!("action {name} {arg}\n").as_bytes()).is_none());
+            }
         }
     }
 

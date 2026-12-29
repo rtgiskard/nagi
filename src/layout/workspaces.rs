@@ -7,6 +7,13 @@ pub(crate) enum Transfer {
     Column,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WorkspaceTarget {
+    Up,
+    Down,
+    Index(std::num::NonZeroUsize),
+}
+
 pub(super) enum Slot {
     Tiled(usize, usize),
     Floating(usize),
@@ -104,11 +111,31 @@ impl Workspace {
 }
 
 impl LayoutState {
-    pub(crate) fn switch_workspace(&mut self, down: bool, transfer: Transfer) -> bool {
-        let next = if down { &self.below } else { &self.above };
-        // The trailing empty workspace is implicit. Splitting off the entire
-        // workspace would leave its contents and position unchanged.
-        if next.is_empty() && (!down || !self.workspace.can_split(transfer)) {
+    pub(crate) fn switch_workspace(&mut self, target: WorkspaceTarget, transfer: Transfer) -> bool {
+        let (down, end) = match target {
+            WorkspaceTarget::Up => (false, self.above.len()),
+            WorkspaceTarget::Down => (true, self.below.len()),
+            WorkspaceTarget::Index(index) => {
+                let current = self.above.len() + 1;
+                let tail = current + self.below.len() + 1;
+                let destination = index.get();
+                if destination == current || destination > tail {
+                    return false;
+                }
+                if destination < current {
+                    (false, destination)
+                } else {
+                    (true, tail - destination)
+                }
+            }
+        };
+        // Only the lower stack has an implicit empty workspace. Moving the
+        // whole source there is useful only if it changes workspace order.
+        if end == 0
+            && (!down
+                || self.workspace.empty()
+                || (self.below.is_empty() && !self.workspace.can_split(transfer)))
+        {
             return false;
         }
         let moved = if transfer == Transfer::Focus {
@@ -119,7 +146,7 @@ impl LayoutState {
             };
             Some(item)
         };
-        self.enter_workspace(down, next.len());
+        self.enter_workspace(down, end);
         match moved {
             Some(Moved::Column(column)) => self.insert_column(column),
             Some(Moved::Floating(item)) => self.workspace.raise_float(item),
@@ -182,7 +209,7 @@ impl LayoutState {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutState, Transfer::*};
+    use super::{LayoutState, Transfer::*, WorkspaceTarget::*};
     use crate::{
         layout::{Limits, Resize},
         window::WindowId,
@@ -193,13 +220,13 @@ mod tests {
         let mut l = LayoutState::default();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
-        assert!(!l.switch_workspace(true, Focus));
+        assert!(!l.switch_workspace(Down, Focus));
         for i in 1..=3 {
             l.insert_window(id(i), Default::default());
         }
         l.focus_window(id(2));
-        assert!(l.switch_workspace(true, Focus));
-        assert!(!l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
+        assert!(!l.switch_workspace(Down, Focus));
         assert!(!l.focus_window(id(1)));
         assert!(l.geometry(id(2)).is_none());
         l.remove_window(id(1));
@@ -211,14 +238,14 @@ mod tests {
             },
         );
         l.set_viewport((1440., 900.).into());
-        assert!(l.switch_workspace(false, Focus));
+        assert!(l.switch_workspace(Up, Focus));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 950.);
         assert_eq!(l.geometry(id(3)).unwrap().size.w, 688.);
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         l.remove_window(id(2));
         l.remove_window(id(3));
-        assert!(!l.switch_workspace(false, Focus));
+        assert!(!l.switch_workspace(Up, Focus));
     }
 
     #[test]
@@ -228,12 +255,12 @@ mod tests {
         l.set_viewport((1200., 800.).into());
         for n in 1..=4 {
             l.insert_window(id(n), Limits::default());
-            assert!(l.switch_workspace(true, Focus));
+            assert!(l.switch_workspace(Down, Focus));
         }
         l.remove_window(id(2));
         assert!(!l.focus_hidden_window(id(2)));
         assert_eq!(l.focused_window(), None);
-        assert!(!l.switch_workspace(true, Focus));
+        assert!(!l.switch_workspace(Down, Focus));
 
         assert!(l.focus_hidden_window(id(1)));
         assert_eq!(l.focused_window(), Some(id(1)));
@@ -244,13 +271,13 @@ mod tests {
         );
         assert!(l.focus_hidden_window(id(4)));
         assert_eq!(l.focused_view().unwrap().workspace, 3);
-        assert!(l.switch_workspace(false, Focus));
+        assert!(l.switch_workspace(Up, Focus));
         assert_eq!(l.focused_window(), Some(id(3)));
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         assert_eq!(l.focused_window(), Some(id(4)));
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         assert_eq!(l.focused_window(), None);
-        assert!(!l.switch_workspace(true, Focus));
+        assert!(!l.switch_workspace(Down, Focus));
     }
 
     #[test]
@@ -264,7 +291,7 @@ mod tests {
         for n in [3, 4] {
             l.insert_floating(id(n), Limits::default(), (300., 200.).into(), id(2));
         }
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         l.insert_window(id(5), Limits::default());
         l.insert_window(id(6), Limits::default());
         l.set_viewport((1440., 900.).into());
@@ -274,7 +301,7 @@ mod tests {
         assert_eq!(row.id, id(1));
         assert_eq!(row.tile, Some((1, 1)));
         assert_eq!(row.target.unwrap().size.w, 688.);
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         assert_eq!(l.focused_window(), Some(id(6)));
         assert!(l.focus_hidden_window(id(3)));
         assert_eq!(l.floating_placements(0.).next().unwrap().0, id(3));
@@ -289,14 +316,14 @@ mod tests {
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
         l.insert_floating(id(2), Limits::default(), (1100., 780.).into(), id(1));
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         let area = crate::layout::Rectangle::new((90., 40.).into(), (1000., 700.).into());
         l.set_work_area(area);
         l.insert_window(id(3), Limits::default());
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc, (356., 64.).into());
         assert_eq!(target.size, (468., 652.).into());
-        assert!(l.switch_workspace(false, Focus));
+        assert!(l.switch_workspace(Up, Focus));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.focused_view().unwrap().target, Some(area));
         assert!(l.switch_layer());
@@ -313,15 +340,83 @@ mod tests {
         }
         l.consume_or_expel(false);
         l.resize_focused(Resize::SetWidth(400));
-        assert!(l.switch_workspace(true, Column));
+        assert!(l.switch_workspace(Down, Column));
         assert!(l.ids().eq([id(2), id(3)]));
         assert_eq!(l.focused_window(), Some(id(3)));
-        assert!(l.switch_workspace(false, Window));
+        assert!(l.switch_workspace(Up, Window));
         assert!(l.ids().eq([id(1), id(3)]));
         assert_eq!(l.geometry(id(3)).unwrap().size.w, 400.);
-        assert!(l.switch_workspace(true, Focus));
+        assert!(l.switch_workspace(Down, Focus));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(2)).unwrap().size.h, 752.);
-        assert!(!l.switch_workspace(true, Window));
+        assert!(!l.switch_workspace(Down, Window));
+    }
+
+    #[test]
+    fn moving_the_last_column_uses_the_destination_before_renumbering() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        let index = |n| Index(std::num::NonZeroUsize::new(n).unwrap());
+        l.set_viewport((1200., 800.).into());
+        for n in 1..=3 {
+            l.insert_window(id(n), Limits::default());
+            assert!(l.switch_workspace(Down, Focus));
+        }
+        assert!(l.switch_workspace(index(1), Focus));
+        l.insert_window(id(4), Limits::default());
+        assert!(l.consume_or_expel(false));
+        assert!(!l.switch_workspace(index(5), Column));
+        assert!(l.switch_workspace(index(4), Column));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([2, 3, 4].map(|n| Some(id(n))))
+        );
+        assert!(l.ids().eq([id(1), id(4)]));
+        assert!(!l.switch_workspace(index(4), Column));
+        assert!(l.switch_workspace(index(1), Window));
+        assert!(l.ids().eq([id(2), id(4)]));
+        assert!(l.switch_workspace(index(3), Focus));
+        assert_eq!(l.focused_window(), Some(id(1)));
+        assert!(l.switch_workspace(index(1), Focus));
+        assert!(l.switch_workspace(index(3), Column));
+        assert!(l.ids().eq([id(1), id(4)]));
+    }
+
+    #[test]
+    fn indexed_workspace_jumps_cover_boundaries_and_order() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        l.set_viewport((1200., 800.).into());
+        for n in 1..=4 {
+            l.insert_window(id(n), Limits::default());
+            assert!(l.switch_workspace(Down, Focus));
+        }
+
+        let index = |n| Index(std::num::NonZeroUsize::new(n).unwrap());
+        assert!(!l.switch_workspace(index(5), Focus));
+        assert!(!l.switch_workspace(index(6), Focus));
+        assert!(l.switch_workspace(index(2), Focus));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([1, 2, 3, 4].map(|n| Some(id(n))))
+        );
+        assert!(!l.switch_workspace(index(6), Focus));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert!(l.switch_workspace(index(5), Focus));
+        assert_eq!(l.focused_window(), None);
+        assert!(l.switch_workspace(index(2), Focus));
+        l.remove_window(id(2));
+        assert!(!l.switch_workspace(index(5), Focus));
+        assert!(l.switch_workspace(index(4), Focus));
+        let focus = l.focused_view().unwrap();
+        assert_eq!((focus.id, focus.workspace), (id(4), 3));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([1, 3, 4].map(|n| Some(id(n))))
+        );
     }
 }

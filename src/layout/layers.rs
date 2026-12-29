@@ -110,7 +110,10 @@ impl LayoutState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Transfer;
+    use crate::layout::{
+        Transfer,
+        WorkspaceTarget::{Down, Up},
+    };
 
     #[test]
     fn detach_reflows_siblings_and_floating_focus_survives_workspace_changes() {
@@ -129,11 +132,11 @@ mod tests {
         assert!(l.switch_layer());
         assert_eq!(l.focused_window(), Some(id(1)));
         assert!(l.focus_window(id(2)));
-        assert!(!l.switch_workspace(true, Transfer::Column));
-        assert!(l.switch_workspace(true, Transfer::Window));
+        assert!(!l.switch_workspace(Down, Transfer::Column));
+        assert!(l.switch_workspace(Down, Transfer::Window));
         assert_eq!(l.geometry(id(2)), Some(rect));
-        assert!(!l.switch_workspace(true, Transfer::Window));
-        assert!(l.switch_workspace(false, Transfer::Focus));
+        assert!(!l.switch_workspace(Down, Transfer::Window));
+        assert!(l.switch_workspace(Up, Transfer::Focus));
         assert_eq!(l.focused_window(), Some(id(1)));
         l.update_limits(
             id(2),
@@ -142,7 +145,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(l.switch_workspace(true, Transfer::Focus));
+        assert!(l.switch_workspace(Down, Transfer::Focus));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 700.);
         l.toggle_floating();
         assert!(!l.floating_active());
@@ -155,12 +158,12 @@ mod tests {
         let mut l = LayoutState::default();
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
-        l.switch_workspace(true, Transfer::Focus);
+        l.switch_workspace(Down, Transfer::Focus);
         l.insert_window(id(2), Limits::default());
         l.insert_floating(id(3), Limits::default(), (320., 240.).into(), id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert!(l.geometry(id(3)).is_none());
-        l.switch_workspace(false, Transfer::Focus);
+        l.switch_workspace(Up, Transfer::Focus);
         assert_eq!(l.focused_window(), Some(id(3)));
         assert_eq!(l.geometry(id(3)).unwrap().loc, (440., 280.).into());
         l.remove_window(id(3));
@@ -189,8 +192,8 @@ mod tests {
         l.switch_layer();
         l.remove_window(id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
-        l.switch_workspace(true, Transfer::Focus);
+        l.switch_workspace(Down, Transfer::Focus);
         l.remove_window(id(2));
-        assert!(!l.switch_workspace(false, Transfer::Focus));
+        assert!(!l.switch_workspace(Up, Transfer::Focus));
     }
 }

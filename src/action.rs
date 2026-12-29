@@ -1,7 +1,7 @@
 use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
-    layout::{FocusDirection, Resize, Transfer},
+    layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     state::Nagi,
     window::{Mode, WindowId},
 };
@@ -18,11 +18,16 @@ pub enum Action {
     FocusWindow(WindowId),
     FocusUrgent,
     Move(FocusDirection),
-    ConsumeOrExpel { right: bool },
+    ConsumeOrExpel {
+        right: bool,
+    },
     Resize(Resize),
     CenterColumn,
     ExpandColumn,
-    Workspace { down: bool, transfer: Transfer },
+    Workspace {
+        target: WorkspaceTarget,
+        transfer: Transfer,
+    },
 }
 
 impl Action {
@@ -50,9 +55,10 @@ impl Action {
             "focus-layer" if arg == "toggle" => Self::SwitchLayer,
             "focus-floating" if arg == "next" => Self::CycleFloating,
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
-                let down = match arg {
-                    "up" => false,
-                    "down" => true,
+                let target = match arg {
+                    "up" => WorkspaceTarget::Up,
+                    "down" => WorkspaceTarget::Down,
+                    _ if !arg.starts_with('+') => WorkspaceTarget::Index(arg.parse().ok()?),
                     _ => return None,
                 };
                 let transfer = match name {
@@ -60,7 +66,7 @@ impl Action {
                     "move-window-to-workspace" => Transfer::Window,
                     _ => Transfer::Column,
                 };
-                Self::Workspace { down, transfer }
+                Self::Workspace { target, transfer }
             }
             "focus-column" | "move-column" | "consume-or-expel" => {
                 let direction = match arg {
@@ -168,6 +174,7 @@ impl Nagi {
                 | Action::Resize(_)
                 | Action::FocusWindow(_)
                 | Action::FocusUrgent
+                | Action::Workspace { .. }
         ) {
             self.finish_window_drag();
         }
@@ -282,9 +289,12 @@ impl Nagi {
                     self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
                 }
             }
-            Action::Workspace { down, transfer } => {
+            Action::Workspace { target, transfer } => {
+                if self.scene.exclusive_layer().is_some() {
+                    return false;
+                }
                 return self.change_workspace(SERIAL_COUNTER.next_serial(), |layout| {
-                    layout.switch_workspace(down, transfer)
+                    layout.switch_workspace(target, transfer)
                 });
             }
             Action::CenterColumn => {

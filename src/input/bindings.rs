@@ -2,7 +2,7 @@ use smithay::input::keyboard::{ModifiersState, keysyms};
 
 use crate::{
     action::Action,
-    layout::{FocusDirection, Resize, Transfer},
+    layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     window::Mode,
 };
 
@@ -38,7 +38,11 @@ pub(super) fn resolve(
         (false, false, keysyms::KEY_u) => Action::FocusUrgent,
         (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
             Action::Workspace {
-                down: raw == keysyms::KEY_Page_Down,
+                target: if raw == keysyms::KEY_Page_Down {
+                    WorkspaceTarget::Down
+                } else {
+                    WorkspaceTarget::Up
+                },
                 transfer: if shift {
                     Transfer::Window
                 } else if ctrl {

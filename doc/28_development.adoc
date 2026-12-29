@@ -187,10 +187,30 @@ maximized window. Switch workspaces to leave that mode in place, or select
 another window on the same workspace to restore the previous layout. Column
 and row edits are disabled while a window covers the output.
 
-Each workspace remembers its focus and view. Page down with Super from the
-last occupied workspace to reach an empty one. Empty workspaces disappear
-when you leave them. Moving the only remaining column into a new empty
-workspace would leave the order unchanged, so it does nothing.
+The following actions have no default shortcuts. Run them with
+`nagi msg action` or assign them in `keybinds`.
+
+[cols="2,3",options="header"]
+|===
+|Action |Effect
+|`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
+|`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
+|`move-column-to-workspace INDEX` |Move the entire column and follow it.
+|===
+
+Use `nagi msg query workspaces` for the current numbers and
+`nagi msg action focus-workspace 3` to jump to number 3. Numbers start at
+one. Selecting the current workspace does nothing.
+
+To open a new empty workspace, select the number immediately after the last
+occupied workspace or press Super+Page Down from the last occupied workspace.
+Nagi does not fill gaps or open a second empty workspace. Empty workspaces
+disappear when you leave them.
+
+Use the destination number from *before* a move. For example, moving the
+only window on workspace 1 to workspace 3 removes the source. You arrive on
+the old workspace 3, now numbered 2. Moving the entire last workspace to the
+empty one immediately below it does nothing: the order would not change.
 
 For `set-column-width` and `set-window-height`, specify logical pixels (up to
 100000) or a percentage (up to 1000% wide or 100% high). A leading sign

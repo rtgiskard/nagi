@@ -10,7 +10,7 @@ mod view;
 mod workspaces;
 use floating::Floating;
 use workspaces::Slot;
-pub(crate) use workspaces::Transfer;
+pub(crate) use workspaces::{Transfer, WorkspaceTarget};
 
 pub(crate) use sizing::Resize;
 

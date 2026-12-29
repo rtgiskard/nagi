@@ -435,6 +435,9 @@ impl Nagi {
         if !select(&mut self.scene.layout) {
             return false;
         }
+        // A rejected index must leave an active drag intact. A successful
+        // transfer can invalidate the drag even when its window keeps focus.
+        self.finish_window_drag();
         self.scene.workspace_changed();
         self.resize_layout(None);
         self.apply_focus(previous, serial);
