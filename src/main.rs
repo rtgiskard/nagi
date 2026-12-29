@@ -91,7 +91,9 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);
     }
-    ipc::listen(&mut state)?;
+    if !state.direct_session() {
+        ipc::listen(&mut state)?;
+    }
     // libseat may activate asynchronously. Only launch after successful
     // initialization and the initial DRM draw, never again on VT resume.
     let handle = event_loop.handle();
