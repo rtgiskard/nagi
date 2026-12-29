@@ -12,7 +12,6 @@ use smithay::{
         allocator::gbm::GbmDevice,
         drm::{DrmDevice, DrmDeviceFd, DrmError, DrmEvent},
         egl::{EGLContext, EGLDisplay},
-        input::{ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
         session::{Event, Session, libseat::LibSeatSession},
@@ -241,25 +240,6 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
 impl Direct {
     pub(crate) fn has_scanout(&self) -> bool {
         self.active.as_ref().is_some_and(|a| a.scanout.is_some())
-    }
-
-    fn accept_input(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
-        if !self.card.session.is_active() {
-            return false;
-        }
-        // libinput counts each key and button across the entire seat. Forward
-        // only the first press and last release, including across hotplug.
-        match event {
-            InputEvent::Keyboard { event, .. } => {
-                event.count() == u32::from(event.state() == KeyState::Pressed)
-            }
-            InputEvent::PointerButton { event, .. } => {
-                let pressed = event.state() == ButtonState::Pressed;
-                event.seat_button_count() == u32::from(pressed)
-                    && (!pressed || self.active.as_ref().is_some_and(|a| a.monitor.is_some()))
-            }
-            _ => true,
-        }
     }
 
     pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {

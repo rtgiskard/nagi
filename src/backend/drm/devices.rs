@@ -1,10 +1,12 @@
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, Event, InputEvent, ProximityState, TabletToolButtonEvent,
-            TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+            AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
+            Keycode, PointerButtonEvent, ProximityState, TabletToolButtonEvent, TabletToolEvent,
+            TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
         },
         libinput::LibinputInputBackend as Libinput,
+        session::Session,
     },
     reexports::{
         input::{
@@ -31,6 +33,7 @@ mod touch;
 // query udev for a tablet descriptor or a pointer class on the motion path.
 #[derive(Default)]
 pub(super) struct Devices {
+    disabled: Vec<(Device, Vec<Press>)>,
     scroll: Vec<(Device, ScrollScale)>,
     touch: Vec<Device>,
     contacts: touch::Contacts<Device>,
@@ -38,7 +41,84 @@ pub(super) struct Devices {
     pub tablets: Tablets,
 }
 
+#[derive(PartialEq)]
+enum Press {
+    Key(Keycode),
+    Button(u32),
+}
+
+// libinput counts even queued presses from devices disabled at hotplug.
+// Exclude those holds from first-press/last-release decisions on this seat.
+fn seat_transition<D: PartialEq>(
+    disabled: &mut [(D, Vec<Press>)],
+    source: impl FnOnce() -> (D, Press),
+    pressed: bool,
+    count: u32,
+) -> bool {
+    let mut expected = u32::from(pressed);
+    if !disabled.is_empty() {
+        let (device, code) = source();
+        for (d, held) in disabled {
+            if *d == device {
+                if pressed {
+                    held.push(code);
+                } else if let Some(i) = held.iter().position(|c| *c == code) {
+                    held.swap_remove(i);
+                }
+                return false;
+            }
+            expected += u32::from(held.contains(&code));
+        }
+    }
+    count == expected
+}
+
 impl Direct {
+    fn accept_input(&mut self, event: &InputEvent<Libinput>) -> bool {
+        if !self.card.session.is_active() {
+            return false;
+        }
+        let disabled = &mut self.devices.disabled;
+        match event {
+            InputEvent::Keyboard { event } => seat_transition(
+                disabled,
+                || (event.device(), Press::Key(event.key_code())),
+                event.state() == KeyState::Pressed,
+                event.count(),
+            ),
+            InputEvent::PointerButton { event } => {
+                let pressed = event.state() == ButtonState::Pressed;
+                seat_transition(
+                    disabled,
+                    || (event.device(), Press::Button(event.button_code())),
+                    pressed,
+                    event.seat_button_count(),
+                ) && (!pressed || self.active.as_ref().is_some_and(|a| a.monitor.is_some()))
+            }
+            _ if disabled.is_empty() => true,
+            _ => {
+                // Smithay dispatches before delivering DeviceAdded; setting
+                // send-events cannot revoke events already in libinput's queue.
+                let device = match event {
+                    InputEvent::PointerMotion { event } => event.device(),
+                    InputEvent::PointerMotionAbsolute { event } => event.device(),
+                    InputEvent::PointerAxis { event } => event.device(),
+                    InputEvent::TouchDown { event } => event.device(),
+                    InputEvent::TouchMotion { event } => event.device(),
+                    InputEvent::TouchUp { event } => event.device(),
+                    InputEvent::TouchCancel { event } => event.device(),
+                    InputEvent::TouchFrame { event } => event.device(),
+                    InputEvent::TabletToolProximity { event } => event.device(),
+                    InputEvent::TabletToolAxis { event } => event.device(),
+                    InputEvent::TabletToolTip { event } => event.device(),
+                    InputEvent::TabletToolButton { event } => event.device(),
+                    _ => return true,
+                };
+                !disabled.iter().any(|(d, _)| *d == device)
+            }
+        }
+    }
+
     fn project(
         &self,
         event: &impl AbsolutePositionEvent<Libinput>,
@@ -86,6 +166,7 @@ impl Nagi {
             .config_send_events_mode()
             .contains(SendEventsMode::DISABLED)
         {
+            self.direct().devices.disabled.push((device, Vec::new()));
             return;
         }
         if factor != 1.0 {
@@ -110,6 +191,7 @@ impl Nagi {
 
     fn remove_device(&mut self, device: Device) {
         let devices = &mut self.direct().devices;
+        devices.disabled.retain(|(d, _)| *d != device);
         devices.scroll.retain(|(d, _)| *d != device);
         if let Some(i) = devices.touch.iter().position(|d| *d == device) {
             devices.touch.swap_remove(i);
@@ -227,6 +309,29 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_presses_do_not_mask_other_devices_on_the_seat() {
+        let mut disabled = [(1, Vec::new())];
+        let mut button = |device, pressed, count| {
+            seat_transition(
+                &mut disabled,
+                || (device, Press::Button(272)),
+                pressed,
+                count,
+            )
+        };
+        assert!(!button(1, true, 1));
+        assert!(button(2, true, 2));
+        assert!(!button(3, true, 3));
+        assert!(!button(2, false, 2));
+        assert!(button(3, false, 1));
+        assert!(!button(1, false, 0));
+        assert!(button(2, true, 1));
+        assert!(!button(1, true, 2));
+        assert!(!button(1, false, 1));
+        assert!(button(2, false, 0));
+    }
 
     #[test]
     fn absolute_coordinates_use_native_extent_before_fractional_scaling() {
