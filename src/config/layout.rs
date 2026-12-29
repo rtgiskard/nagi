@@ -4,13 +4,14 @@ use kdl::KdlValue;
 use miette::Result;
 
 use super::decode::{Decoder, Group, Setting, duplicate, error};
-use crate::layout::Width;
+use crate::layout::{ColumnDisplay, Width};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutConfig {
     pub gaps: u16,
     pub struts: Struts,
     pub center_focused_column: CenterFocusedColumn,
+    pub default_column_display: ColumnDisplay,
     pub always_center_single_column: bool,
     pub preset_column_widths: Cow<'static, [Width]>,
     pub preset_window_heights: Cow<'static, [Width]>,
@@ -27,6 +28,7 @@ impl Default for LayoutConfig {
             gaps: 16,
             struts: Struts::default(),
             center_focused_column: CenterFocusedColumn::default(),
+            default_column_display: ColumnDisplay::default(),
             always_center_single_column: false,
             preset_column_widths: Cow::Borrowed(PRESETS),
             preset_window_heights: Cow::Borrowed(PRESETS),
@@ -159,6 +161,7 @@ impl Group for LayoutConfig {
             "preset-window-heights" => {
                 self.preset_window_heights = Cow::Owned(presets(setting, 100)?)
             }
+            "default-column-display" => self.default_column_display = setting.parse()?,
             "center-focused-column" => {
                 self.center_focused_column = setting.choice(CenterFocusedColumn::VALUES)?;
             }
@@ -229,6 +232,7 @@ mod tests {
     #[test]
     fn rejects_invalid_spacing_and_presets() {
         for body in [
+            "default-column-display toggle",
             "gaps -1",
             "gaps 65536",
             "gaps 1.0",

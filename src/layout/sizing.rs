@@ -177,6 +177,9 @@ impl Column {
     }
 
     fn set_height(&mut self, area: Area, size: Option<Width>) -> bool {
+        if self.display == super::ColumnDisplay::Tabbed {
+            return false;
+        }
         let row = self.focused;
         let id = self.tiles[row].id;
         if let Some(size) = size {
@@ -252,7 +255,8 @@ impl Column {
 
     pub(super) fn can_drag_height(&self, area: Area) -> bool {
         let tile = &self.tiles[self.focused];
-        self.tiles.len() > 1
+        self.display == super::ColumnDisplay::Normal
+            && self.tiles.len() > 1
             && tile.bound_height(self.row_room(area, self.row_gap(area))) > tile.min_height()
     }
 
@@ -265,6 +269,15 @@ impl Column {
     }
 
     fn arrange_heights(&mut self, area: Area) {
+        // Configure each tab for the same space. Changing selection then needs
+        // no size negotiation, and the normal stack keeps its sizing intent.
+        if self.display == super::ColumnDisplay::Tabbed {
+            for tile in &mut self.tiles {
+                tile.y = area.top;
+                tile.height = tile.bound_height(area.height);
+            }
+            return;
+        }
         let gap = self.row_gap(area);
         if let [tile] = self.tiles.as_mut_slice() {
             let height = match self.manual_height {

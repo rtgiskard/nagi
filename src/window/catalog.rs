@@ -80,6 +80,7 @@ impl Serialize for Window<'_> {
         struct Row<'a> {
             app_id: Option<&'a str>,
             column: Option<usize>,
+            column_display: Option<crate::layout::ColumnDisplay>,
             floating: bool,
             focused: bool,
             fullscreen: bool,
@@ -113,6 +114,7 @@ impl Serialize for Window<'_> {
             Row {
                 app_id: role.app_id.as_deref(),
                 column: entry.tile.map(|p| p.0),
+                column_display: entry.column_display,
                 floating: entry.tile.is_none(),
                 focused: nagi.focused_window() == Some(entry.id),
                 fullscreen,

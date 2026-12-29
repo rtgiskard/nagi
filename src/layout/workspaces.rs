@@ -106,6 +106,7 @@ impl Workspace {
             tile,
             source.width,
             source.full_width,
+            source.display,
         )))
     }
 }

@@ -75,7 +75,8 @@ Window IDs survive moves within a session. Workspace, column and row numbers
 start at one and can change as items move or disappear. Floating windows have
 no column or row. `size` is the committed window geometry in logical pixels;
 `target` is the requested `[x, y, width, height]` relative to the display at
-the end of scrolling, or `null` on inactive workspaces.
+the end of scrolling, or `null` on inactive workspaces and unselected tabs.
+`column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
 
 A background window can request attention via `xdg-activation-v1`. For example,
 with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
@@ -194,12 +195,18 @@ The following actions have no default shortcuts. Run them with
 |===
 |Action |Effect
 |`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
+|`set-column-display normal`, `set-column-display tabbed`, `set-column-display toggle` |Show rows together or give the selected row the column's full height.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
 |`move-column-to-workspace INDEX` |Move the entire column and follow it.
 |`move-workspace up`, `move-workspace down` |Swap the current workspace with an occupied neighbor without leaving it. Empty workspaces cannot be reordered.
 |===
+
+In a tabbed column, use `focus-window up` or `focus-window down` to select a
+tab, or focus a window by ID. Other columns keep their own selection. Height
+changes are disabled until you return to `normal`, which restores the row
+sizes. Moving a column preserves its display mode.
 
 Only windows that held keyboard focus and are still mapped count toward
 `focus-window previous`. From an empty workspace, it returns to the last

@@ -1,7 +1,7 @@
 use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
-    layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
+    layout::{ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceTarget},
     state::Nagi,
     window::{Mode, WindowId},
 };
@@ -19,6 +19,7 @@ pub enum Action {
     Spawn(crate::config::keybinds::Program),
     SetMode(Mode, Option<bool>),
     SetFloating(Option<bool>),
+    SetColumnDisplay(Option<ColumnDisplay>),
     SwitchLayer,
     CycleFloating,
     Focus {
@@ -63,6 +64,10 @@ impl Action {
             _ => None,
         };
         Some(match name {
+            "set-column-display" => Self::SetColumnDisplay(match arg {
+                "toggle" => None,
+                _ => Some(arg.parse().ok()?),
+            }),
             "set-floating" => Self::SetFloating(state()?),
             "set-fullscreen" => Self::SetMode(Mode::Fullscreen, state()?),
             "set-maximized" => Self::SetMode(Mode::Maximize, state()?),
@@ -255,6 +260,7 @@ impl Nagi {
             Action::Move(_)
             | Action::Resize(_)
             | Action::SetFloating(_)
+            | Action::SetColumnDisplay(_)
             | Action::ConsumeOrExpel { .. }
             | Action::CenterColumn
             | Action::ExpandColumn
@@ -288,10 +294,20 @@ impl Nagi {
                 self.finish_window_drag();
                 self.resize_window(self.scene.layout.focused_window().unwrap());
             }
-            Action::ConsumeOrExpel { .. } | Action::CenterColumn | Action::ExpandColumn
+            Action::SetColumnDisplay(_)
+            | Action::ConsumeOrExpel { .. }
+            | Action::CenterColumn
+            | Action::ExpandColumn
                 if self.scene.layout.floating_active() =>
             {
                 return false;
+            }
+            Action::SetColumnDisplay(display) => {
+                if !self.scene.layout.set_column_display(display) {
+                    return false;
+                }
+                self.finish_window_drag();
+                self.resize_layout(Some(self.scene.layout.active_column()));
             }
             Action::Move(direction) => {
                 if !self.scene.layout.move_focused(direction) {

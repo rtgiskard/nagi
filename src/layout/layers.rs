@@ -64,6 +64,7 @@ impl LayoutState {
                 item.tile,
                 Width::Fixed(item.rect.size.w),
                 false,
+                self.options.default_column_display,
             ));
             return None;
         }

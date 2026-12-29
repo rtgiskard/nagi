@@ -137,8 +137,29 @@ impl Tile {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ColumnDisplay {
+    #[default]
+    Normal,
+    Tabbed,
+}
+
+impl std::str::FromStr for ColumnDisplay {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "tabbed" => Ok(Self::Tabbed),
+            _ => Err("expected normal or tabbed"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Column {
+    display: ColumnDisplay,
     tiles: Vec<Tile>,
     focused: usize,
     width: Width,
@@ -158,8 +179,9 @@ fn bounded(value: f64, min: i32, max: i32) -> f64 {
 }
 
 impl Column {
-    fn single(tile: Tile, width: Width, full_width: bool) -> Self {
+    fn single(tile: Tile, width: Width, full_width: bool, display: ColumnDisplay) -> Self {
         Self {
+            display,
             tiles: vec![tile],
             focused: 0,
             width,
@@ -169,6 +191,14 @@ impl Column {
             resolved: 0.,
         }
     }
+
+    fn visible_rows(&self) -> std::ops::Range<usize> {
+        match self.display {
+            ColumnDisplay::Normal => 0..self.tiles.len(),
+            ColumnDisplay::Tabbed => self.focused..self.focused + 1,
+        }
+    }
+
     fn rect(&self, row: usize, area: Area) -> Rectangle<f64, Logical> {
         let t = &self.tiles[row];
         // A stack of minimum heights can exceed the display. Keep its selected
@@ -282,6 +312,7 @@ impl LayoutState {
             Tile::new(id, limits),
             Width::initial(limits),
             false,
+            self.options.default_column_display,
         ));
     }
 
@@ -365,6 +396,22 @@ impl LayoutState {
             .columns
             .get(self.active_column())
             .map(|col| col.resolved)
+    }
+
+    pub(crate) fn set_column_display(&mut self, display: Option<ColumnDisplay>) -> bool {
+        let index = self.active_column();
+        let Some(column) = self.workspace.columns.get_mut(index) else {
+            return false;
+        };
+        if display == Some(column.display) {
+            return false;
+        }
+        column.display = match column.display {
+            ColumnDisplay::Normal => ColumnDisplay::Tabbed,
+            ColumnDisplay::Tabbed => ColumnDisplay::Normal,
+        };
+        column.arrange(self.area);
+        true
     }
 
     pub fn active_rows(&self) -> usize {
@@ -497,7 +544,6 @@ impl LayoutState {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let focused = self.workspace.selected_tile();
         let columns = &self.workspace.columns;
         let active = self.workspace.focused_column;
         let first = first.min(columns.len());
@@ -515,12 +561,10 @@ impl LayoutState {
             .into_iter()
             .chain((first..last).rev().flat_map(move |i| {
                 columns[i]
-                    .tiles
-                    .iter()
-                    .enumerate()
+                    .visible_rows()
                     .rev()
-                    .filter(move |(_, tile)| Some(tile.id) != focused)
-                    .map(move |(row, _)| positions(i, row))
+                    .filter(move |&row| i != active || row != columns[i].focused)
+                    .map(move |row| positions(i, row))
             }))
     }
 
@@ -546,7 +590,13 @@ impl LayoutState {
         view: f64,
     ) -> Option<smithay::utils::Point<f64, Logical>> {
         match self.workspace.find(id)? {
-            Slot::Tiled(index, row) => Some(self.workspace.columns[index].rect(row, self.area).loc),
+            Slot::Tiled(index, row) => {
+                let column = &self.workspace.columns[index];
+                column
+                    .visible_rows()
+                    .contains(&row)
+                    .then(|| column.rect(row, self.area).loc)
+            }
             Slot::Floating(i) => {
                 let mut loc = self.workspace.floating[i].rect.loc;
                 loc.x += view;
@@ -713,6 +763,66 @@ mod tests {
         );
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(1)));
         assert_eq!(layout.focus_direction(FocusDirection::Up, false), None);
+    }
+
+    #[test]
+    fn tab_selection_controls_projection_without_losing_normal_row_sizes() {
+        use super::{ColumnDisplay::*, Resize};
+        let mut l = layout();
+        let id = WindowId::from_raw;
+        assert!(l.consume_or_expel(false));
+        assert!(l.resize_focused(Resize::SetHeight(180)));
+        let old = l.geometry(id(3));
+        assert!(l.set_column_display(Some(Tabbed)));
+        assert!(!l.set_column_display(Some(Tabbed)));
+        assert!(!l.resize_focused(Resize::ResetHeight));
+        assert!(
+            l.begin_drag(Some(super::Edges {
+                bottom: true,
+                ..Default::default()
+            }))
+            .is_none()
+        );
+        assert_eq!(l.geometry(id(3)).unwrap().size.h, 752.);
+        assert_eq!(l.projected_anchor(id(2), l.view_x()), None);
+        assert!(l.focus_window(id(2)));
+        assert!(l.focus_window(id(1)));
+        assert!(
+            l.placements_in_columns(0, 2)
+                .map(|(id, _)| id)
+                .eq([id(1), id(2)])
+        );
+        assert!(l.focus_window(id(3)));
+        assert!(l.set_column_display(Some(Normal)));
+        assert_eq!(l.geometry(id(3)), old);
+    }
+
+    #[test]
+    fn removing_a_selected_tab_reveals_its_neighbor() {
+        let mut l = LayoutState::default();
+        l.options.default_column_display = super::ColumnDisplay::Tabbed;
+        l.set_viewport((1200., 800.).into());
+        let id = WindowId::from_raw;
+        for n in 1..=3 {
+            l.insert_window(id(n), Default::default());
+            if n > 1 {
+                assert!(l.consume_or_expel(false));
+            }
+        }
+        l.focus_window(id(2));
+        l.remove_window(id(2));
+        assert_eq!(l.focused_window(), Some(id(3)));
+        assert!(l.placements_in_columns(0, 1).map(|(id, _)| id).eq([id(3)]));
+        assert_eq!(
+            l.workspaces()
+                .next()
+                .unwrap()
+                .windows()
+                .next()
+                .unwrap()
+                .target,
+            None
+        );
     }
 
     #[test]

@@ -181,6 +181,7 @@ layout {
     gaps 2
     struts top=2 bottom=4 left=8 right=8
     center-focused-column never
+    default-column-display normal
     preset-column-widths "28%" "40%" "50%" "70%" "100%"
     preset-window-heights "28%" "50%" "70%" "100%"
 }
@@ -192,6 +193,10 @@ The defaults are a 16-pixel gap and 8 extra pixels on each edge. When you
 specify `struts`, omitted sides are zero. Margins shrink on small outputs to
 leave at least half of each dimension for tiling. Floating and maximized
 windows use the panel-adjusted area without these margins.
+
+`default-column-display` sets how new columns show multiple windows. `normal`
+(default) stacks rows vertically. `tabbed` shows only the selected row.
+Use `set-column-display toggle` to switch the current column independently.
 
 Width and height presets accept percentages or positive integer pixel sizes.
 `next` and `previous` cycle in the order given, including for floating windows.

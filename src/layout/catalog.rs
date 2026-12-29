@@ -11,6 +11,7 @@ pub(crate) struct WindowView {
     pub id: WindowId,
     pub workspace: usize,
     pub tile: Option<(usize, usize)>,
+    pub column_display: Option<super::ColumnDisplay>,
     pub target: Option<Rectangle<f64, Logical>>,
 }
 
@@ -65,7 +66,7 @@ impl WorkspaceView<'_> {
     // only when reactivated. Do not expose stale rectangles after an output change.
     fn tiled(&self, column: usize, row: usize) -> WindowView {
         let col = &self.workspace.columns[column];
-        let target = self.active.then(|| {
+        let target = (self.active && col.visible_rows().contains(&row)).then(|| {
             let mut rect = col.rect(row, self.layout.area);
             rect.loc.x -= self.layout.view_x();
             rect
@@ -74,6 +75,7 @@ impl WorkspaceView<'_> {
             id: col.tiles[row].id,
             workspace: self.index,
             tile: Some((column + 1, row + 1)),
+            column_display: Some(col.display),
             target,
         }
     }
@@ -83,6 +85,7 @@ impl WorkspaceView<'_> {
             id: item.tile.id,
             workspace: self.index,
             tile: None,
+            column_display: None,
             target: self.active.then_some(item.rect),
         }
     }
