@@ -267,7 +267,7 @@ impl Tablets {
 
 #[test]
 fn hidden_pen_masks_pointer_and_movement_until_visibility_changes() {
-    let mut pointer = Cursor::new();
+    let mut pointer = Cursor::new(&Default::default());
     let mut pen = Pen {
         cursor: pointer.for_tool(),
         position: (1., 2.).into(),

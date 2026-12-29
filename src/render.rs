@@ -1,12 +1,11 @@
 pub(crate) mod capture;
+mod cursor;
 mod surface;
 
+pub(crate) use cursor::PhysicalCursorElement;
 use smithay::{
     backend::renderer::{
-        element::{
-            Kind, memory::MemoryRenderBufferRenderElement, render_elements,
-            surface::render_elements_from_surface_tree,
-        },
+        element::{Kind, render_elements, surface::render_elements_from_surface_tree},
         gles::GlesRenderer,
     },
     output::Output,
@@ -16,7 +15,7 @@ pub(crate) use surface::init_crop_shader;
 render_elements! {
     pub(crate) FrameElement<=GlesRenderer>;
     Surface=surface::Surface,
-    Default=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Default=PhysicalCursorElement,
 }
 
 pub(crate) const BACKGROUND: [f32; 4] = [0.06, 0.07, 0.12, 1.0];

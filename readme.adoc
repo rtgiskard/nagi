@@ -70,6 +70,11 @@ outputs {
     output eDP-1 { scale 2; }
 }
 
+cursor {
+    size 24
+    // theme "Breeze"
+}
+
 drm {
     cursor auto
 }
@@ -136,8 +141,17 @@ be nonempty and have no leading or trailing whitespace.
 
 === DRM cursor
 
-In direct sessions, named cursors use the built-in arrow from niri. Client
-cursor surfaces keep their own artwork and hotspot.
+`cursor.size` sets the nominal size in logical pixels (1–255, default 24).
+Direct sessions scale the arrow and hotspot together, limiting the raster to
+512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
+Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`.
+
+`cursor.theme` selects a theme by name or absolute directory. Nagi looks in
+`XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
+`index.theme` inheritance. It uses the first frame of the scalable SVG arrow
+(`cursors_scalable/default/metadata.json` or an alias), not bitmap cursors.
+Omit the theme to use the embedded niri arrow. An unavailable or invalid SVG
+arrow also falls back to the embedded arrow with a warning.
 
 `drm.cursor` controls cursor presentation in direct sessions only.
 

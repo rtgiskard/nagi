@@ -1,12 +1,17 @@
-use crate::{Result, render::FrameElement};
-use resvg::{tiny_skia, usvg};
+mod theme;
+
+use crate::{
+    Result,
+    render::{FrameElement, PhysicalCursorElement},
+};
+use resvg::tiny_skia;
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
             element::{
                 Kind, RenderElementStates,
-                memory::{MemoryBuffer, MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                memory::{MemoryBuffer, MemoryRenderBuffer},
                 surface::render_elements_from_surface_tree,
             },
             gles::GlesRenderer,
@@ -22,7 +27,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Transform},
     wayland::compositor::with_states,
 };
-use std::{cell::RefCell, rc::Rc, sync::LazyLock};
+use std::{cell::RefCell, rc::Rc};
 
 fn surface_origin(surface: &WlSurface, location: Point<f64, Logical>) -> Point<f64, Logical> {
     let hotspot = with_states(surface, |state| {
@@ -69,47 +74,60 @@ pub(super) enum Presentation {
 
 pub(super) struct Cursor {
     pub image: CursorImageStatus,
-    arrow: Rc<RefCell<Option<Arrow>>>,
+    arrow: Rc<Arrow>,
 }
 
 struct Arrow {
-    side: u32,
+    source: theme::Source,
+    size: u8,
+    raster: RefCell<Option<Raster>>,
+}
+
+struct Raster {
+    scale: f64,
     hotspot: Point<i32, Physical>,
     buffer: MemoryRenderBuffer,
 }
 
 impl Arrow {
-    fn new(side: u32) -> Self {
-        static SVG: LazyLock<usvg::Tree> = LazyLock::new(|| {
-            usvg::Tree::from_data(
-                include_bytes!("../../../resources/cursor/default.svg"),
-                &usvg::Options::default(),
-            )
-            .expect("invalid built-in cursor SVG")
-        });
-        // The monochrome SVG has identical red and blue channels in RGBA and BGRA.
-        let mut memory = MemoryBuffer::new(Fourcc::Argb8888, (side as i32, side as i32));
-        let mut pixels = tiny_skia::PixmapMut::from_bytes(&mut memory, side, side).unwrap();
-        let factor = side as f32 / SVG.size().width();
+    fn rasterize(&self, scale: f64) -> Raster {
+        let svg = &self.source.tree;
+        let size = svg.size();
+        let target = (f64::from(self.size) * scale).round().max(1.);
+        // Limit the shared ARGB raster to 1 MiB, preserving the aspect ratio and hotspot.
+        let factor =
+            (target / self.source.nominal).min(512. / f64::from(size.width().max(size.height())));
+        let dimension = |v: f32| (f64::from(v) * factor).ceil().clamp(1., 512.) as i32;
+        let (w, h) = (dimension(size.width()), dimension(size.height()));
+        let mut memory = MemoryBuffer::new(Fourcc::Argb8888, (w, h));
+        let mut pixels = tiny_skia::PixmapMut::from_bytes(&mut memory, w as u32, h as u32).unwrap();
         resvg::render(
-            &SVG,
-            tiny_skia::Transform::from_scale(factor, factor),
+            svg,
+            tiny_skia::Transform::from_scale(factor as f32, factor as f32),
             &mut pixels,
         );
-        Self {
-            side,
-            // The arrow tip is at (64, 32) in the 256-unit SVG viewBox.
-            hotspot: (((side + 2) / 4) as i32, ((side + 4) / 8) as i32).into(),
+        // tiny-skia produces premultiplied RGBA, DRM ARGB8888 expects BGRA bytes.
+        for pixel in memory.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let (x, y) = self.source.hotspot;
+        Raster {
+            scale,
+            hotspot: ((x * factor).round() as i32, (y * factor).round() as i32).into(),
             buffer: MemoryRenderBuffer::from_memory(memory, 1, Transform::Normal, None),
         }
     }
 }
 
 impl Cursor {
-    pub fn new() -> Self {
+    pub fn new(config: &crate::config::CursorConfig) -> Self {
         Self {
             image: CursorImageStatus::default_named(),
-            arrow: Rc::default(),
+            arrow: Rc::new(Arrow {
+                source: theme::Source::load(config.theme.as_deref()),
+                size: config.size,
+                raster: RefCell::default(),
+            }),
         }
     }
 
@@ -142,25 +160,14 @@ impl Cursor {
         match &self.image {
             CursorImageStatus::Hidden => (),
             CursorImageStatus::Named(_) => {
-                let size = (80.0 / scale).clamp(1.0, 40.0) as i32;
-                let side = (size as f64 * scale).round().max(1.0) as u32;
-                let mut cache = self.arrow.borrow_mut();
+                let mut cache = self.arrow.raster.borrow_mut();
                 let arrow = match &*cache {
-                    Some(arrow) if arrow.side == side => arrow,
-                    _ => cache.insert(Arrow::new(side)),
+                    Some(arrow) if arrow.scale == scale => arrow,
+                    _ => cache.insert(self.arrow.rasterize(scale)),
                 };
                 let origin = location.to_physical_precise_round::<_, i32>(scale) - arrow.hotspot;
                 elements.push(
-                    MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        origin.to_f64(),
-                        &arrow.buffer,
-                        None,
-                        None,
-                        Some((size, size).into()),
-                        Kind::Cursor,
-                    )?
-                    .into(),
+                    PhysicalCursorElement::from_buffer(renderer, origin, &arrow.buffer)?.into(),
                 );
             }
             CursorImageStatus::Surface(surface) => {
@@ -199,5 +206,63 @@ impl Cursor {
             );
         }
         visible
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::CursorConfig;
+    use std::fs;
+
+    #[test]
+    fn cursor_theme_inherits_colored_arrow_and_scales_hotspot() {
+        let root = std::env::temp_dir().join(format!("nagi-cursor-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let child = root.join("child");
+        let parent = root.join("parent");
+        let dir = parent.join("cursors_scalable/default");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(
+            child.join("index.theme"),
+            format!(
+                "[Icon Theme]\nInherits={},{}",
+                child.display(),
+                parent.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("metadata.json"),
+            r#"[{"filename":"arrow.svg","nominal_size":16,"hotspot_x":4,"hotspot_y":3}]"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("arrow.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+                <rect width="16" height="8" fill="red"/>
+            </svg>"#,
+        )
+        .unwrap();
+        let config = CursorConfig {
+            theme: Some(child.to_str().unwrap().into()),
+            size: 32,
+        };
+        let cursor = Cursor::new(&config);
+        fs::remove_dir_all(root).unwrap();
+        let mut raster = cursor.arrow.rasterize(1.25);
+        assert_eq!(raster.hotspot, (10, 8).into());
+        raster
+            .buffer
+            .render()
+            .draw(|pixels| {
+                assert_eq!(pixels.len(), 40 * 20 * 4);
+                assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+                Ok::<_, std::convert::Infallible>(Vec::new())
+            })
+            .unwrap();
+        let fallback = Cursor::new(&config).arrow.rasterize(1.25);
+        assert_eq!(fallback.hotspot, (10, 5).into());
     }
 }

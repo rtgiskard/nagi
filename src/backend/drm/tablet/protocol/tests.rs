@@ -166,7 +166,7 @@ fn stationary_pen_tracks_scrolling_and_replays_only_absolute_state_after_unmap()
     let resource = instances[0].resource.clone();
     let position = (100., 100.).into();
     let mut pen = Pen {
-        cursor: crate::backend::drm::cursor::Cursor::new(),
+        cursor: crate::backend::drm::cursor::Cursor::new(&Default::default()),
         position,
         cursor_owner: None,
         focus: None,

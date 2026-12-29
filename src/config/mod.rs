@@ -17,6 +17,45 @@ pub(crate) struct Config {
     pub input: input::Input,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
+    pub cursor: CursorConfig,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct CursorConfig {
+    pub size: u8,
+    pub theme: Option<String>,
+}
+
+impl Default for CursorConfig {
+    fn default() -> Self {
+        Self {
+            size: 24,
+            theme: None,
+        }
+    }
+}
+
+impl Group for CursorConfig {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        match setting.name() {
+            "size" => {
+                let size = setting.integer(u8::MAX)?;
+                if size == 0 {
+                    return Err(setting.invalid("cursor size must be positive"));
+                }
+                self.size = size;
+            }
+            "theme" => {
+                let name = setting.text()?;
+                if name.trim().is_empty() || name.contains('\0') {
+                    return Err(setting.invalid("expected a cursor theme name"));
+                }
+                self.theme = Some(name.to_owned());
+            }
+            _ => return Err(setting.unknown()),
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -51,6 +90,7 @@ impl Group for Config {
             "input" => decoder.group(setting, &mut self.input),
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),
+            "cursor" => decoder.group(setting, &mut self.cursor),
             _ => Err(setting.unknown()),
         }
     }
@@ -59,6 +99,16 @@ impl Group for Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, CursorMode};
+
+    #[test]
+    fn cursor_appearance_is_independent_of_scanout_policy() {
+        let config =
+            Config::parse("cursor { theme Breeze; size 32; }\ndrm { cursor software; }".into())
+                .unwrap();
+        assert_eq!(config.cursor.theme.as_deref(), Some("Breeze"));
+        assert_eq!(config.cursor.size, 32);
+        assert_eq!(config.drm.cursor, CursorMode::Software);
+    }
 
     #[test]
     fn parses_drm_cursor_policy() {
@@ -75,6 +125,11 @@ mod tests {
     #[test]
     fn rejects_invalid_or_ambiguous_cursor_settings() {
         for source in [
+            "cursor { size 0; }",
+            "cursor { size 256; }",
+            "cursor { size 1.5; }",
+            "cursor { theme \"\"; }",
+            "cursor { theme A; theme B; }",
             r#"drm { cursor "hard"; }"#,
             r#"drm { cursor "hardware"; cursor "software"; }"#,
             r#"drm { cursor "auto";"#,

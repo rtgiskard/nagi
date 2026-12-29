@@ -78,6 +78,12 @@ fn invalid(message: &str) -> ExitCode {
 
 fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
     let config = config::Config::load()?;
+    if let Some(cmd) = &mut command {
+        cmd.env("XCURSOR_SIZE", config.cursor.size.to_string());
+        if let Some(theme) = &config.cursor.theme {
+            cmd.env("XCURSOR_THEME", theme);
+        }
+    }
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &config.input.keyboard)?;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
