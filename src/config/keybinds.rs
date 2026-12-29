@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use smithay::input::keyboard::{ModifiersState, xkb};
 
@@ -6,8 +9,15 @@ use super::decode::{Decoder, Group, Setting, error, string};
 use crate::action::Action;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Chord {
-    key: u32,
+enum Key {
+    Symbol(u32),
+    WheelUp,
+    WheelDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Chord {
+    key: Key,
     logo: bool,
     alt: bool,
     ctrl: bool,
@@ -15,6 +25,20 @@ struct Chord {
 }
 
 impl Chord {
+    fn new(mods: &ModifiersState, key: Key) -> Self {
+        Self {
+            key,
+            logo: mods.logo,
+            alt: mods.alt,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+        }
+    }
+
+    pub fn wheel(mods: &ModifiersState, down: bool) -> Self {
+        Self::new(mods, if down { Key::WheelDown } else { Key::WheelUp })
+    }
+
     fn parse(name: &str) -> Result<Self, &'static str> {
         let mut parts = name.split('+');
         let symbol = parts.next_back().unwrap();
@@ -34,10 +58,17 @@ impl Chord {
         if symbol.is_empty() || symbol.contains('\0') {
             return Err("expected an XKB key name");
         }
-        let key = xkb::keysym_from_name(symbol, xkb::KEYSYM_CASE_INSENSITIVE).raw();
-        if key == 0 {
-            return Err("unknown XKB key name");
-        }
+        let key = match symbol {
+            "WheelScrollUp" => Key::WheelUp,
+            "WheelScrollDown" => Key::WheelDown,
+            _ => {
+                let raw = xkb::keysym_from_name(symbol, xkb::KEYSYM_CASE_INSENSITIVE).raw();
+                if raw == 0 {
+                    return Err("unknown XKB key name");
+                }
+                Key::Symbol(raw)
+            }
+        };
         Ok(Self {
             key,
             logo,
@@ -52,21 +83,61 @@ impl Chord {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Program(usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub action: Action,
+    cooldown: Option<usize>,
+}
+
+impl Binding {
+    pub fn once(action: Action) -> Self {
+        Self {
+            action,
+            cooldown: None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Cooldown {
+    interval: Duration,
+    ready: Option<Instant>,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Keybinds {
-    overrides: BTreeMap<Chord, Option<Action>>,
+    overrides: BTreeMap<Chord, Option<Binding>>,
     programs: Vec<Vec<String>>,
+    cooldowns: Vec<Cooldown>,
+    pub has_wheel: bool,
 }
 
 impl Keybinds {
-    pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<&Option<Action>> {
-        self.overrides.get(&Chord {
-            key,
-            logo: mods.logo,
-            alt: mods.alt,
-            ctrl: mods.ctrl,
-            shift: mods.shift,
-        })
+    pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<Option<Binding>> {
+        self.overrides
+            .get(&Chord::new(mods, Key::Symbol(key)))
+            .copied()
+    }
+
+    pub fn wheel(&self, mods: &ModifiersState, down: bool) -> Option<(Chord, Binding)> {
+        if mods.iso_level3_shift || mods.iso_level5_shift {
+            return None;
+        }
+        let chord = Chord::wheel(mods, down);
+        self.overrides.get(&chord)?.map(|binding| (chord, binding))
+    }
+
+    pub fn admit(&mut self, binding: Binding, now: impl FnOnce() -> Instant) -> bool {
+        let Some(index) = binding.cooldown else {
+            return true;
+        };
+        let cooldown = &mut self.cooldowns[index];
+        let now = now();
+        if cooldown.ready.is_some_and(|deadline| deadline > now) {
+            return false;
+        }
+        cooldown.ready = Some(now + cooldown.interval);
+        true
     }
 
     pub(crate) fn command(&self, program: Program) -> std::process::Command {
@@ -97,24 +168,23 @@ impl Group for Keybinds {
         if self.overrides.contains_key(&chord) {
             return Err(error(setting.span(), "duplicate shortcut"));
         }
-        let (name, entries) = setting.binding()?;
-        let count = entries
-            .iter()
-            .take_while(|entry| entry.name().is_none())
-            .count();
-        let (args, options) = entries.split_at(count);
-        let wrap = match options {
-            [] => None,
-            [entry] if entry.name().is_some_and(|key| key.value() == "wrap") => Some(
-                entry
-                    .value()
-                    .as_bool()
-                    .ok_or_else(|| error(entry.span(), "expected #true or #false"))?,
-            ),
-            [entry, ..] => {
-                return Err(error(entry.span(), "unexpected or duplicate action option"));
+        let mut wrap = None;
+        let mut cooldown = None;
+        let (name, args) = setting.binding(|key, span, entry| {
+            match key {
+                "wrap" => {
+                    wrap = Some(
+                        entry
+                            .value()
+                            .as_bool()
+                            .ok_or_else(|| error(entry.span(), "expected #true or #false"))?,
+                    )
+                }
+                "cooldown-ms" => cooldown = Some(setting.checked_integer(entry, u16::MAX)?),
+                _ => return Err(error(span, "unknown shortcut option")),
             }
-        };
+            Ok(())
+        })?;
         let action = match (name, args) {
             ("spawn", args) if wrap.is_none() => {
                 let args = setting.command(args.iter().map(string))?;
@@ -122,7 +192,7 @@ impl Group for Keybinds {
                 self.programs.push(args);
                 Some(Action::Spawn(index))
             }
-            ("unbind", []) if wrap.is_none() => None,
+            ("unbind", []) if wrap.is_none() && cooldown.is_none() => None,
             (_, [_, extra, ..]) => return Err(error(extra.span(), "unexpected action argument")),
             _ => {
                 let arg = args.first().map(argument).transpose()?;
@@ -134,7 +204,19 @@ impl Group for Keybinds {
                 })?)
             }
         };
-        self.overrides.insert(chord, action);
+        let binding = action.map(|action| {
+            let cooldown = cooldown.filter(|&ms| ms != 0).map(|ms| {
+                let index = self.cooldowns.len();
+                self.cooldowns.push(Cooldown {
+                    interval: Duration::from_millis(ms.into()),
+                    ready: None,
+                });
+                index
+            });
+            Binding { action, cooldown }
+        });
+        self.has_wheel |= binding.is_some() && !matches!(chord.key, Key::Symbol(_));
+        self.overrides.insert(chord, binding);
         Ok(())
     }
 }
@@ -165,26 +247,54 @@ mod tests {
         };
         assert_eq!(
             keys.lookup(&mods, KEY_h),
-            Some(&Some(Action::Resize(Resize::WidthDelta(15))))
+            Some(Some(Binding::once(Action::Resize(Resize::WidthDelta(15)))))
         );
         mods.shift = false;
-        assert_eq!(keys.lookup(&mods, KEY_f), Some(&None));
+        assert_eq!(keys.lookup(&mods, KEY_f), Some(None));
         assert_eq!(
             keys.lookup(&mods, KEY_w),
-            Some(&Some(Action::Resize(Resize::SetWidth(640))))
+            Some(Some(Binding::once(Action::Resize(Resize::SetWidth(640)))))
         );
-        let Some(Some(Action::Spawn(index))) = keys.lookup(&mods, KEY_Return) else {
+        let Some(Some(Binding {
+            action: Action::Spawn(index),
+            ..
+        })) = keys.lookup(&mods, KEY_Return)
+        else {
             panic!()
         };
-        let cmd = keys.command(*index);
+        let cmd = keys.command(index);
         assert_eq!(cmd.get_program(), "foot");
         assert!(cmd.get_args().eq(["--title", "Hello $USER"]));
+    }
+
+    #[test]
+    fn cooldowns_belong_to_chords_and_do_not_slide_on_suppression() {
+        let mut keys = Config::parse("keybinds { Alt+Tab focus-window down wrap=#true cooldown-ms=100; Alt+WheelScrollDown focus-window down cooldown-ms=80 wrap=#true; }".into()).unwrap().keybinds;
+        let mods = ModifiersState {
+            alt: true,
+            ..Default::default()
+        };
+        let tab = keys.lookup(&mods, KEY_Tab).unwrap().unwrap();
+        let (_, wheel) = keys.wheel(&mods, true).unwrap();
+        assert_eq!(tab.action, wheel.action);
+        let start = Instant::now();
+        assert!(keys.admit(tab, || start));
+        assert!(keys.admit(wheel, || start));
+        let later = start + Duration::from_millis(80);
+        assert!(!keys.admit(tab, || later));
+        assert!(keys.admit(wheel, || later));
+        assert!(keys.admit(tab, || start + Duration::from_millis(100)));
     }
 
     #[test]
     fn rejects_ambiguous_chords_and_bad_commands_before_startup() {
         for setting in [
             "Mod+h close-window; Super+h unbind",
+            "Mod+WheelScrollDown focus-column left cooldown-ms=-1",
+            "Mod+WheelScrollUp focus-column left cooldown-ms=65536",
+            "Alt+Tab unbind cooldown-ms=1",
+            "Alt+Tab focus-window down cooldown-ms=80 cooldown-ms=90",
+            "Alt+Tab focus-window cooldown-ms=80 down",
             "Alt+Tab focus-window down wrap=1",
             "Alt+Tab focus-window down wrap=#true wrap=#false",
             "Alt+Tab focus-window urgent wrap=#true",

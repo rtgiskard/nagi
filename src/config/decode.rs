@@ -177,7 +177,10 @@ impl<'a> Setting<'a> {
         Ok(self.0.entries())
     }
 
-    pub fn binding(self) -> Result<(&'a str, &'a [KdlEntry])> {
+    pub fn binding(
+        self,
+        apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
+    ) -> Result<(&'a str, &'a [KdlEntry])> {
         self.leaf()?;
         let Some((action, args)) = self.0.entries().split_first() else {
             return Err(self.invalid("expected an action, spawn or unbind"));
@@ -185,7 +188,12 @@ impl<'a> Setting<'a> {
         if action.name().is_some() {
             return Err(self.invalid("expected an action before options"));
         }
-        Ok((string(action)?, args))
+        let count = args
+            .iter()
+            .position(|entry| entry.name().is_some())
+            .unwrap_or(args.len());
+        self.apply_properties(&args[count..], apply)?;
+        Ok((string(action)?, &args[..count]))
     }
 
     pub fn list(self) -> Result<&'a [KdlEntry]> {
@@ -346,10 +354,17 @@ impl<'a> Setting<'a> {
 
     pub fn properties(
         self,
-        mut apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
+        apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
     ) -> Result<()> {
         self.leaf()?;
-        let entries = self.0.entries();
+        self.apply_properties(self.0.entries(), apply)
+    }
+
+    fn apply_properties(
+        self,
+        entries: &[KdlEntry],
+        mut apply: impl FnMut(&str, SourceSpan, &KdlEntry) -> Result<()>,
+    ) -> Result<()> {
         for (index, entry) in entries.iter().enumerate() {
             let Some(key) = entry.name() else {
                 return Err(error(

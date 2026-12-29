@@ -137,7 +137,9 @@ keybinds {
     Super+h focus-column left
     Super+Shift+h set-column-width "-10%"
     Mod+Ctrl+Up move-workspace up
-    Alt+Tab focus-window down wrap=#true
+    Alt+Tab focus-window down wrap=#true cooldown-ms=100
+    Mod+WheelScrollUp focus-column left cooldown-ms=80
+    Mod+WheelScrollDown focus-column right cooldown-ms=80
     Super+q unbind
 }
 ----
@@ -145,6 +147,16 @@ keybinds {
 Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
 combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
 is intercepted even while typing. `unbind` passes the combination through.
+
+`WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
+trackpad gestures. A bound direction consumes the scroll even at a layout
+boundary. Unbound directions and horizontal scrolling still reach applications.
+`scroll-factor` scales client scrolling, not shortcut steps.
+
+`cooldown-ms` sets the minimum interval between triggers of one binding
+(0–65535 ms, default 0). Suppressed input does not extend the interval or
+pass through to the application. IPC actions are independent of bindings.
+
 Write the action and its argument separately. Use plain decimal numbers for
 absolute pixel sizes and workspace numbers. Quote percentages and signed
 changes, such as `"40%"` and `"+64"`. `spawn` takes a program and

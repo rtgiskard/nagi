@@ -2,6 +2,7 @@ use smithay::input::keyboard::{ModifiersState, keysyms};
 
 use crate::{
     action::{Action, WindowTarget},
+    config::keybinds::Binding,
     layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     window::Mode,
 };
@@ -10,14 +11,18 @@ pub(super) fn resolve(
     keys: &crate::config::keybinds::Keybinds,
     mods: &ModifiersState,
     raw: u32,
-) -> Option<Action> {
+) -> Option<Binding> {
     // Ignore Caps Lock and Num Lock, but never steal alternate-level input.
     if mods.iso_level3_shift || mods.iso_level5_shift {
         return None;
     }
-    if let Some(action) = keys.lookup(mods, raw) {
-        return *action;
+    if let Some(binding) = keys.lookup(mods, raw) {
+        return binding;
     }
+    builtin(mods, raw).map(Binding::once)
+}
+
+fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
     if !mods.logo || mods.alt {
         return None;
     }
@@ -85,7 +90,7 @@ mod tests {
     use keysyms::*;
 
     fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
-        resolve(&Default::default(), mods, raw)
+        resolve(&Default::default(), mods, raw).map(|binding| binding.action)
     }
 
     #[test]

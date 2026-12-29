@@ -24,6 +24,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
+    config::keybinds::{Binding, Chord},
     scene::{Hit, Target},
     state::Nagi,
 };
@@ -73,6 +74,7 @@ pub struct PointerState {
     refresh: Refresh,
     tablets_dirty: bool,
     buttons: Vec<HeldButton>,
+    scroll: ScrollScale,
     window_drag: Option<crate::layout::Drag>,
     // Only consulted inside the synchronous PointerHandle::button callback.
     suppress_release: bool,
@@ -110,10 +112,24 @@ pub(crate) fn clamp_pointer(
 // Preserve fractional wheel ticks separately for each device and axis.
 pub(crate) struct ScrollScale {
     pub factor: f64,
-    pub remainder: [f64; 2],
+    remainder: [f64; 2],
+    wheel: Option<(Chord, u32)>,
+}
+
+impl Default for ScrollScale {
+    fn default() -> Self {
+        Self::new(1.)
+    }
 }
 
 impl ScrollScale {
+    pub fn new(factor: f64) -> Self {
+        Self {
+            factor,
+            remainder: [0.; 2],
+            wheel: None,
+        }
+    }
     fn steps(&mut self, axis: usize, amount: f64) -> i32 {
         let scaled = amount * self.factor + self.remainder[axis];
         let ticks = scaled.round();
@@ -262,11 +278,47 @@ impl Nagi {
         self.pointer_motion(time, None, |_, _| position);
     }
 
-    pub(crate) fn send_axis(&mut self, frame: AxisFrame) {
-        self.refresh_pointer();
-        let pointer = self.seat.get_pointer().expect("pointer device");
-        pointer.axis(self, frame);
-        pointer.frame(self);
+    fn shortcuts_blocked(&self) -> bool {
+        self.scene.exclusive_layer().is_some()
+            || self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| !grab.has_ended())
+    }
+
+    fn trigger(&mut self, binding: Binding) {
+        if self.keybinds.admit(binding, Instant::now) {
+            self.execute_action(binding.action);
+        }
+    }
+
+    pub(crate) fn wheel_binding<I: InputBackend>(
+        &self,
+        event: &I::PointerAxisEvent,
+    ) -> Option<(Chord, Binding)> {
+        if !self.keybinds.has_wheel || event.source() != AxisSource::Wheel {
+            return None;
+        }
+        let ticks = event.amount_v120(Axis::Vertical)?;
+        if ticks == 0. || self.shortcuts_blocked() || self.seat.get_pointer().unwrap().is_grabbed()
+        {
+            return None;
+        }
+        let mods = self.seat.get_keyboard().unwrap().modifier_state();
+        self.keybinds.wheel(&mods, ticks > 0.)
+    }
+
+    pub(crate) fn send_axis(&mut self, scroll: Scroll) {
+        if let Some(frame) = scroll.frame {
+            self.refresh_pointer();
+            let pointer = self.seat.get_pointer().expect("pointer device");
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
+        if let Some(binding) = scroll.binding {
+            self.input_trigger = None;
+            self.trigger(binding);
+        }
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -359,7 +411,11 @@ impl Nagi {
                 self.sync_pointer_drag();
                 pointer.frame(self);
             }
-            InputEvent::PointerAxis { event, .. } => self.send_axis(axis_frame::<I>(&event, None)),
+            InputEvent::PointerAxis { event, .. } => {
+                let binding = self.wheel_binding::<I>(&event);
+                let scroll = axis_frame::<I>(&event, &mut self.pointer_state.scroll, binding);
+                self.send_axis(scroll);
+            }
             _ => {}
         }
     }
@@ -411,6 +467,7 @@ impl Nagi {
 
     pub(crate) fn suspend_input(&mut self) {
         self.input_trigger = None;
+        self.pointer_state.scroll = ScrollScale::default();
         self.cancel_pointer_drag();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let time = InputTime::from_millis(0);
@@ -493,12 +550,7 @@ impl Nagi {
                     state.consumed_keys.push(code);
                     return FilterResult::Intercept(None);
                 }
-                if state.scene.exclusive_layer().is_some()
-                    || state
-                        .popup_grab
-                        .as_ref()
-                        .is_some_and(|grab| !grab.has_ended())
-                {
+                if state.shortcuts_blocked() {
                     return FilterResult::Forward;
                 }
                 if let Some(action) = bindings::resolve(&state.keybinds, mods, raw) {
@@ -525,22 +577,50 @@ impl Nagi {
                     .map(|target| InputTrigger::new(serial, target));
             }
         }
-        if let Some(action) = action.flatten() {
-            self.execute_action(action);
+        if let Some(binding) = action.flatten() {
+            self.trigger(binding);
         }
     }
 }
 
+pub(crate) struct Scroll {
+    frame: Option<AxisFrame>,
+    binding: Option<Binding>,
+}
+
+// Accumulate physical detents, not the scroll distance scaled for clients.
+// A single backend frame can trigger at most one action.
+fn detent(pending: &mut Option<(Chord, u32)>, chord: Chord, ticks: f64) -> bool {
+    let previous = pending
+        .filter(|(key, _)| *key == chord)
+        .map_or(0, |(_, ticks)| ticks);
+    // Winit represents integer v120 steps as fractional f32 lines.
+    let total = previous.saturating_add(ticks.abs().round() as u32);
+    *pending = Some((chord, total % 120));
+    total >= 120
+}
+
 pub(crate) fn axis_frame<I: InputBackend>(
     event: &I::PointerAxisEvent,
-    mut scale: Option<&mut ScrollScale>,
-) -> AxisFrame {
+    scale: &mut ScrollScale,
+    shortcut: Option<(Chord, Binding)>,
+) -> Scroll {
     let source = event.source();
-    let factor = scale.as_ref().map_or(1.0, |s| s.factor);
+    let factor = scale.factor;
     let mut frame = AxisFrame::new(event.time()).source(source);
+    let mut binding = None;
     for (index, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
         frame = frame.relative_direction(axis, event.relative_direction(axis));
         let steps = event.amount_v120(axis);
+        if axis == Axis::Vertical && source == AxisSource::Wheel {
+            if let Some((chord, action)) = shortcut {
+                if detent(&mut scale.wheel, chord, steps.unwrap()) {
+                    binding = Some(action);
+                }
+                continue;
+            }
+            scale.wheel = None;
+        }
         if let Some(amount) = event.amount(axis).or_else(|| steps.map(|s| s / 8.0)) {
             frame = frame.value(axis, amount * factor);
             if source == AxisSource::Finger && amount == 0.0 {
@@ -548,15 +628,17 @@ pub(crate) fn axis_frame<I: InputBackend>(
             }
         }
         if let Some(amount) = steps {
-            let ticks = scale
-                .as_deref_mut()
-                .map_or(amount as i32, |s| s.steps(index, amount));
+            let ticks = scale.steps(index, amount);
             if ticks != 0 {
                 frame = frame.v120(axis, ticks);
             }
         }
     }
-    frame
+    let forward = shortcut.is_none() || frame.axis.0 != 0. || frame.v120.is_some();
+    Scroll {
+        frame: forward.then_some(frame),
+        binding,
+    }
 }
 
 #[cfg(test)]
@@ -588,11 +670,27 @@ mod tests {
     }
 
     #[test]
-    fn fine_wheel_steps_accumulate_independently_across_axes() {
-        let mut wheel = ScrollScale {
-            factor: 0.25,
-            remainder: [0.0; 2],
+    fn partial_notches_do_not_cross_devices_or_modifier_chords() {
+        let mut mods = smithay::input::keyboard::ModifiersState {
+            logo: true,
+            ..Default::default()
         };
+        let column = Chord::wheel(&mods, true);
+        mods.ctrl = true;
+        let workspace = Chord::wheel(&mods, true);
+        let (mut a, mut b) = (None, None);
+        assert!(!detent(&mut a, column, 80.));
+        assert!(!detent(&mut b, column, 40.));
+        assert!(!detent(&mut a, workspace, 80.));
+        assert!(detent(&mut a, workspace, 50.));
+        assert!(!detent(&mut a, workspace, 100.));
+        assert!(detent(&mut a, workspace, 10.));
+        assert!(detent(&mut b, column, 80.));
+    }
+
+    #[test]
+    fn fine_wheel_steps_accumulate_independently_across_axes() {
+        let mut wheel = ScrollScale::new(0.25);
         assert_eq!(wheel.steps(0, 1.0), 0);
         assert_eq!(wheel.steps(1, -1.0), 0);
         assert_eq!((0..3).map(|_| wheel.steps(0, 1.0)).sum::<i32>(), 1);

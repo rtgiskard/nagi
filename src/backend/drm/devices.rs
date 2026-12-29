@@ -169,14 +169,13 @@ impl Nagi {
             self.direct().devices.disabled.push((device, Vec::new()));
             return;
         }
-        if factor != 1.0 {
-            self.direct().devices.scroll.push((
-                device.clone(),
-                ScrollScale {
-                    factor,
-                    remainder: [0.; 2],
-                },
-            ));
+        if factor != 1.0
+            || (self.keybinds.has_wheel && device.has_capability(DeviceCapability::Pointer))
+        {
+            self.direct()
+                .devices
+                .scroll
+                .push((device.clone(), ScrollScale::new(factor)));
         }
         if device.has_capability(DeviceCapability::Touch) {
             if self.direct().devices.touch.is_empty() {
@@ -220,6 +219,7 @@ impl Nagi {
             _ if !self.direct().accept_input(&event) => (),
             InputEvent::DeviceAdded { device } => self.add_device(device),
             InputEvent::PointerAxis { event } => {
+                let binding = self.wheel_binding::<Libinput>(&event);
                 let scroll = &mut self.direct().devices.scroll;
                 let mut scale = None;
                 if !scroll.is_empty() {
@@ -232,7 +232,11 @@ impl Nagi {
                 if scale.as_ref().is_some_and(|s| s.factor == 0.) {
                     return;
                 }
-                let frame = axis_frame::<Libinput>(&event, scale);
+                let frame = axis_frame::<Libinput>(
+                    &event,
+                    scale.unwrap_or(&mut ScrollScale::default()),
+                    binding,
+                );
                 self.send_axis(frame);
             }
             InputEvent::PointerMotionAbsolute { event } => {
