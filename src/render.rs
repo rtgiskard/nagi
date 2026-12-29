@@ -1,20 +1,21 @@
 pub(crate) mod capture;
+mod surface;
+
 use smithay::{
     backend::renderer::{
         element::{
-            Kind,
-            memory::MemoryRenderBufferRenderElement,
-            render_elements,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            Kind, memory::MemoryRenderBufferRenderElement, render_elements,
+            surface::render_elements_from_surface_tree,
         },
         gles::GlesRenderer,
     },
     output::Output,
 };
+pub(crate) use surface::init_crop_shader;
 
 render_elements! {
-    pub FrameElement<=GlesRenderer>;
-    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    pub(crate) FrameElement<=GlesRenderer>;
+    Surface=surface::Surface,
     Default=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 

@@ -97,7 +97,8 @@ pub fn init(
     }
 }
 
-fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) {
+fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) -> Result<()> {
+    crate::render::init_crop_shader(renderer)?;
     let _ = renderer.bind_wl_display(&state.display_handle);
     let formats = renderer.dmabuf_formats();
     let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
@@ -117,11 +118,12 @@ fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) {
             .dmabuf_state
             .create_global::<Nagi>(&state.display_handle, formats.iter().copied());
     }
+    Ok(())
 }
 
 fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()> {
     let (mut backend, winit) = winit::init::<GlesRenderer>()?;
-    init_renderer(state, backend.renderer());
+    init_renderer(state, backend.renderer())?;
     let mode = Mode {
         size: backend.window_size(),
         refresh: 60_000,

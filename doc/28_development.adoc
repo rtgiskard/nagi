@@ -125,6 +125,22 @@ protocol events separately.
   child. It disappears before the parent commits. Position and stacking must
   both take effect on the parent commit, regardless of child synchronization.
 
+=== Smithay GLES viewport sampling to recheck on upgrade
+
+In Smithay `907cdaa`, linear filtering can sample texels outside a
+`wp_viewport` source rectangle. Clipping the destination does not prevent
+this: the affected pixels are inside it. Nagi clamps texture coordinates to
+edge texel centers for cropped surfaces, leaving interior filtering intact.
+
+To check the upstream path without Nagi's clamp, use a 64×64 SHM buffer
+with a solid red 32×24 source at (0, 0). At 125% output scale, change only
+pixels outside the source from green to blue and repaint. All 40×30 output
+pixels must stay red. On i915 the last column and bottom row changed color
+(69 pixels), both on a subsurface and on a software cursor. Use display
+pipe CRCs for the cursor; a cursor-free screenshot cannot verify it.
+Before removing the clamp, also compare a two-color crop with the same
+image in a standalone buffer to verify that interior interpolation matches.
+
 == Nested performance benchmark
 
 Build with `make release` and run inside Wayland or X11. Compare repeated

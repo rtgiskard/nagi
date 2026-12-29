@@ -33,7 +33,7 @@ use smithay::{
 
 use super::{
     Active,
-    cursor::{self, Cursor},
+    cursor::Cursor,
     monitor::Target,
     stats::{CursorPath, Planes, Stats, now},
 };
@@ -391,7 +391,8 @@ impl Scanout {
             FrameFlags::DEFAULT - FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
         } else if self.cursor_mode == CursorMode::Software
             || cursor_count > 1
-            || cursor::cropped(&elements[0])
+            // Smithay can copy the entire SHM buffer even for a top-left crop.
+            || elements[0].is_cropped()
         {
             FrameFlags::empty()
         } else {

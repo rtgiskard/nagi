@@ -168,7 +168,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     let display = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&display)?;
     let mut renderer = unsafe { GlesRenderer::new(context)? };
-    super::init_renderer(state, &mut renderer);
+    super::init_renderer(state, &mut renderer)?;
     let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session));
     input
         .udev_assign_seat(&seat)
