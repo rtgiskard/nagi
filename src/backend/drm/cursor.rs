@@ -183,14 +183,21 @@ impl Cursor {
         output: &Output,
         states: &RenderElementStates,
         feedback: &mut OutputPresentationFeedback,
-    ) {
+    ) -> bool {
+        let mut visible = false;
         if let CursorImageStatus::Surface(surface) = &self.image {
             take_presentation_feedback_surface_tree(
                 surface,
                 feedback,
-                |s, _| states.element_was_presented(s).then(|| output.clone()),
+                |s, _| {
+                    states.element_was_presented(s).then(|| {
+                        visible = true;
+                        output.clone()
+                    })
+                },
                 |_, _| wp_presentation_feedback::Kind::empty(),
             );
         }
+        visible
     }
 }

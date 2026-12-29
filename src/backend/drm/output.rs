@@ -372,7 +372,12 @@ impl Scanout {
         mut stats: Option<&mut Stats>,
     ) -> Result<(RenderElementStates, Option<Planes>)> {
         loop {
-            match self.try_submit(renderer, elements, cursor_count, stats.as_deref_mut())? {
+            // Specialize the render/wait/queue path once per attempt.
+            let submission = match stats.as_deref_mut() {
+                Some(s) => self.try_submit(renderer, elements, cursor_count, || Some(s)),
+                None => self.try_submit(renderer, elements, cursor_count, || None),
+            }?;
+            match submission {
                 Submission::Frame(states, submitted) => return Ok((states, submitted)),
                 Submission::RetryFixedRefresh(err) => {
                     if let Some(stats) = stats.as_deref_mut() {
@@ -400,13 +405,14 @@ impl Scanout {
         }
     }
 
-    fn try_submit(
+    fn try_submit<'a>(
         &mut self,
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
         cursor_count: usize,
-        mut stats: Option<&mut Stats>,
+        measurement: impl FnOnce() -> Option<&'a mut Stats>,
     ) -> Result<Submission> {
+        let mut stats = measurement();
         // Keep a cursor tree together: Smithay can put only one element on
         // the cursor plane. Do not promote its other surfaces to overlays.
         let flags = if cursor_count == 0 {
@@ -431,21 +437,28 @@ impl Scanout {
         if frame.is_empty && self.cursor_mode != CursorMode::Hardware {
             return Ok(Submission::Frame(frame.states, None));
         }
-        let cursor = if frame.cursor_element.is_some() {
-            CursorPath::Hardware
-        } else if elements[..cursor_count].iter().any(|e| {
-            frame.states.states.get(e.id()).is_some_and(|state| {
+        let visible = |element: &render::FrameElement| {
+            frame.states.states.get(element.id()).is_some_and(|state| {
                 state.presentation_state != smithay::backend::renderer::element::RenderElementPresentationState::Skipped
             })
-        }) {
-            if self.cursor_mode == CursorMode::Hardware {
+        };
+        let cursor = if frame.cursor_element.is_some() {
+            CursorPath::Hardware
+        } else if self.cursor_mode == CursorMode::Hardware {
+            if elements[..cursor_count].iter().any(visible) {
                 return Err(
                     "drm.cursor requires hardware, but the visible cursor cannot use the cursor plane"
                         .into(),
                 );
             }
+            CursorPath::Absent
+        } else if cursor_count == 1
+            && matches!(elements[0], render::FrameElement::Default(_))
+            && visible(&elements[0])
+        {
             CursorPath::Software
         } else {
+            // Client cursor visibility is resolved during feedback collection.
             CursorPath::Absent
         };
         if frame.is_empty {
@@ -558,7 +571,7 @@ impl Active {
             s.captures += captures;
             s.capture.record(now() - prepared);
         }
-        let (states, planes) = scanout.submit(
+        let (states, mut planes) = scanout.submit(
             &mut self.renderer,
             &self.elements,
             cursor_count,
@@ -580,7 +593,13 @@ impl Active {
         };
         let (mut feedback, callbacks_pending) = collect_feedback(scene, output, &states, image);
         if !defer {
-            cursor.finish_frame(output, &states, &mut feedback);
+            let visible = cursor.finish_frame(output, &states, &mut feedback);
+            if visible
+                && let Some(planes) = &mut planes
+                && matches!(planes.cursor, CursorPath::Absent)
+            {
+                planes.cursor = CursorPath::Software;
+            }
         }
         scanout.pending = planes.map(|planes| (feedback, planes));
         let frame = FrameOutcome {
