@@ -3,11 +3,13 @@ use smithay::utils::SERIAL_COUNTER;
 use crate::{
     layout::{FocusDirection, Resize, Transfer},
     state::Nagi,
+    window::Mode,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     CloseFocused,
+    SetMode(Mode, Option<bool>),
     Focus(FocusDirection),
     Move(FocusDirection),
     ConsumeOrExpel { right: bool },
@@ -35,6 +37,8 @@ impl Action {
             _ => None,
         };
         Some(match name {
+            "set-fullscreen" => Self::SetMode(Mode::Fullscreen, state()?),
+            "set-maximized" => Self::SetMode(Mode::Maximize, state()?),
             "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
                 let down = match arg {
@@ -121,6 +125,12 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
         match action {
+            Action::SetMode(mode, enable) => {
+                return self.scene.layout.focused_window().is_some_and(|id| {
+                    enable != Some(self.scene.windows.mode_enabled(id, mode))
+                        && self.set_mode(id, mode, enable)
+                });
+            }
             Action::CloseFocused => {
                 let Some(id) = self.scene.layout.focused_window() else {
                     return false;
@@ -135,6 +145,15 @@ impl Nagi {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
                     layout.focus_direction(direction).is_some()
                 });
+            }
+            Action::Move(_)
+            | Action::Resize(_)
+            | Action::ConsumeOrExpel { .. }
+            | Action::CenterColumn
+            | Action::ExpandColumn
+                if self.scene.covering().is_some() =>
+            {
+                return false;
             }
             Action::Move(direction) => {
                 if !self.scene.layout.move_focused(direction) {

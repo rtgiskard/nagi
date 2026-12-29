@@ -150,7 +150,12 @@ impl WindowState {
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
                 toplevel.with_pending_state(|state| {
-                    state.size = layout.new_window_size(self.limits);
+                    self.modes.apply(state);
+                    state.size = if self.modes.active() {
+                        layout.cover_size()
+                    } else {
+                        layout.new_window_size(self.limits)
+                    };
                 });
                 self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
             }
@@ -176,6 +181,7 @@ impl WindowState {
                 });
                 self.window.set_activated(false);
                 self.mapping = Mapping::AwaitingCommit;
+                self.modes = Default::default();
                 self.resize = None;
                 self.measured_size = None;
             }
@@ -235,13 +241,12 @@ impl Nagi {
             if mapped {
                 self.scene.layout.insert_window(id, limits);
                 // The output and constraints can change after initial configure.
-                let size = self.scene.layout.new_window_size(limits);
-                self.scene
-                    .windows
-                    .windows
-                    .get_mut(&id)
-                    .unwrap()
-                    .resize_to(size);
+                let window = self.scene.windows.windows.get_mut(&id).unwrap();
+                window.resize_to(if window.modes.active() {
+                    self.scene.layout.cover_size()
+                } else {
+                    self.scene.layout.new_window_size(limits)
+                });
             } else {
                 self.unmap_window(id);
             }
@@ -250,6 +255,7 @@ impl Nagi {
             if let Some(column) = self.scene.layout.update_limits(id, limits) {
                 self.resize_layout(Some(column));
                 self.invalidate_scene();
+                self.request_redraw();
             }
         } else if mapped && input_changed {
             self.window_input_changed(id);
@@ -310,13 +316,22 @@ impl Nagi {
     }
 
     pub(crate) fn resize_layout(&mut self, column: Option<usize>) {
-        for (id, size) in self.scene.layout.sizes(column) {
-            self.scene
+        let layout = &self.scene.layout;
+        for (id, size) in layout.sizes(column) {
+            let window = self
+                .scene
                 .windows
                 .windows
                 .get_mut(&id)
-                .expect("mapped window")
-                .resize_to(size);
+                .expect("mapped window");
+            if !window.modes.active() {
+                window.resize_to(size);
+            } else if layout.focused_window() == Some(id) {
+                window.resize_to(layout.cover_size());
+            } else {
+                // A transfer can displace the destination's covering window.
+                window.restore_mode(size);
+            }
         }
     }
 
@@ -362,6 +377,20 @@ impl Nagi {
         }
         self.popup_trigger = None;
         self.release_popup(serial);
+        // Leave a hidden workspace's mode intact. Selecting another window
+        // on the same workspace restores the old one to its normal position.
+        if let Some(id) = previous
+            && self.scene.windows.covers_output(id)
+            && let Some(size) = self.scene.layout.target_size(id)
+        {
+            self.scene
+                .windows
+                .windows
+                .get_mut(&id)
+                .unwrap()
+                .restore_mode(Some(size));
+            self.scene.snap_to_target();
+        }
         for id in [previous, focused].into_iter().flatten() {
             if let Some(state) = self.scene.windows.windows.get(&id)
                 && matches!(state.mapping, Mapping::Mapped)

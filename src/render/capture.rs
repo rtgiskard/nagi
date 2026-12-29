@@ -19,6 +19,7 @@ pub(crate) fn render(
     renderer: &mut GlesRenderer,
     output: &Output,
     elements: &[super::FrameElement],
+    background: [f32; 4],
     texture: &mut Option<GlesTexture>,
     rect: Rectangle<i32, Physical>,
     buffer: &WlBuffer,
@@ -40,7 +41,7 @@ pub(crate) fn render(
             &mut target,
             0,
             elements,
-            super::BACKGROUND,
+            background,
         )?;
     }
     let region = Rectangle::new(

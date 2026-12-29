@@ -18,7 +18,17 @@ render_elements! {
     Default=PhysicalCursorElement,
 }
 
-pub(crate) const BACKGROUND: [f32; 4] = [0.06, 0.07, 0.12, 1.0];
+pub(crate) fn background(scene: &crate::scene::Scene) -> [f32; 4] {
+    if scene
+        .layout
+        .focused_window()
+        .is_some_and(|id| scene.windows.fullscreen(id))
+    {
+        [0., 0., 0., 1.]
+    } else {
+        [0.06, 0.07, 0.12, 1.]
+    }
+}
 
 pub(crate) fn append_scene(
     output: &Output,

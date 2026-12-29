@@ -1,7 +1,9 @@
 mod geometry;
 pub(crate) use geometry::{apply_popup_geometry, popups, track_geometry};
 mod lifecycle;
+mod mode;
 pub(crate) use lifecycle::WindowCommit;
+pub(crate) use mode::Mode;
 
 use std::{borrow::Cow, collections::HashMap};
 
@@ -82,6 +84,7 @@ enum RootSurface {
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    modes: mode::Modes,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
     geometry: Option<WindowGeometry>,
@@ -144,6 +147,7 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                modes: Default::default(),
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
                 geometry: None,

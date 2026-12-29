@@ -333,6 +333,14 @@ impl LayoutState {
         )
     }
 
+    pub(crate) fn cover_size(&self) -> Option<Size<i32, Logical>> {
+        (self.viewport.w > 0. && self.viewport.h > 0.).then(|| self.viewport.to_i32_ceil())
+    }
+
+    pub(crate) fn target_size(&self, id: WindowId) -> Option<Size<i32, Logical>> {
+        self.request_size(self.geometry(id)?.size)
+    }
+
     fn request_size(&self, size: Size<f64, Logical>) -> Option<Size<i32, Logical>> {
         (self.viewport.w > 0. && self.viewport.h > 0.)
             .then(|| (size.w.floor().max(1.) as i32, size.h.round().max(1.) as i32).into())

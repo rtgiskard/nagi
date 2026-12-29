@@ -84,6 +84,8 @@ popup before sending actions.
 |Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
 |Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
 |Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
+|Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
+|Super+M |`set-maximized toggle` |Toggle maximization up to the output edges.
 |Super+C |`center-column` |Center the current column without resizing it.
 |Super+Page Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
 |Super+Shift+Page Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the focused window and follow it.
@@ -93,14 +95,20 @@ popup before sending actions.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
 
+For fullscreen, maximization and full column width, use `on` or
+`off` instead of `toggle` to request a specific state. If it already matches,
+the action returns `applied: false`.
+
+Maximizing or going fullscreen shows just one window without changing its
+column or row. Fullscreen uses a black backdrop and can be toggled over a
+maximized window. Switch workspaces to leave that mode in place, or select
+another window on the same workspace to restore the previous layout. Column
+and row edits are disabled while a window covers the output.
+
 Each workspace remembers its focus and view. Page down with Super from the
 last occupied workspace to reach an empty one. Empty workspaces disappear
 when you leave them. Moving the only remaining column into a new empty
 workspace would leave the order unchanged, so it does nothing.
-
-For full column width, use `on` or
-`off` instead of `toggle` to request a specific state. If it already matches,
-the action returns `applied: false`.
 
 For `set-column-width` and `set-window-height`, specify logical pixels (up to
 100000) or a percentage (up to 1000% wide or 100% high). A leading sign

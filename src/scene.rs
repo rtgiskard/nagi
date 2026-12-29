@@ -74,6 +74,23 @@ pub(crate) struct Placement<'a> {
     pub origin: Point<i32, Physical>,
 }
 
+// A covering window overrides projection, not its saved position in the strip.
+struct Visible {
+    columns: (usize, usize),
+    cover: Option<(WindowId, Rectangle<f64, Logical>)>,
+}
+
+impl Visible {
+    fn placements(
+        self,
+        layout: &LayoutState,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        self.cover
+            .into_iter()
+            .chain(layout.placements_in_columns(self.columns.0, self.columns.1))
+    }
+}
+
 struct Projection {
     id: WindowId,
     origin: Point<i32, Physical>,
@@ -281,6 +298,9 @@ impl Scene {
     ) -> bool {
         let view = self.view_x();
         let width = f64::from(bounds.size.w) / self.scale;
+        if let Some(cover) = self.covering() {
+            return id == cover;
+        }
         // Search only columns this window could reach, not the whole layout.
         let (first, last) =
             Reach::extent(geometry).columns(&self.layout, self.scale, view, view + width);
@@ -343,8 +363,34 @@ impl Scene {
         self.candidates.iter().map(|p| p.id)
     }
 
-    pub fn windows(&self) -> impl Iterator<Item = &Window> {
-        self.layout.ids().map(|id| self.windows.get(id))
+    pub(crate) fn covering(&self) -> Option<WindowId> {
+        self.layout
+            .focused_window()
+            .filter(|&id| self.windows.covers_output(id))
+    }
+
+    fn cover_rect(&self, id: WindowId) -> Rectangle<f64, Logical> {
+        let size = self
+            .bounds
+            .expect("configured output")
+            .size
+            .to_f64()
+            .to_logical(self.scale);
+        let visual = self
+            .windows
+            .projected_window(id)
+            .geometry
+            .visual
+            .size
+            .to_f64();
+        Rectangle::new(
+            (
+                self.view_x() + ((size.w - visual.w) * 0.5).max(0.),
+                ((size.h - visual.h) * 0.5).max(0.),
+            )
+                .into(),
+            size,
+        )
     }
 
     pub fn feedback_windows(&self, include_departed: bool) -> impl Iterator<Item = &Window> {
@@ -358,7 +404,13 @@ impl Scene {
             .map(|id| self.windows.get(id))
     }
 
-    fn columns(&self, min: f64, max: f64) -> (usize, usize) {
+    fn visible(&self, min: f64, max: f64) -> Visible {
+        if let Some(id) = self.covering() {
+            return Visible {
+                columns: (0, 0),
+                cover: Some((id, self.cover_rect(id))),
+            };
+        }
         let reach = self.reach.get().unwrap_or_else(|| {
             let mut reach = Reach::default();
             for id in self.layout.ids() {
@@ -367,7 +419,10 @@ impl Scene {
             self.reach.set(Some(reach));
             reach
         });
-        reach.columns(&self.layout, self.scale, min, max)
+        Visible {
+            columns: reach.columns(&self.layout, self.scale, min, max),
+            cover: None,
+        }
     }
 
     // An implicit grab keeps its original recipient even after it scrolls
@@ -381,7 +436,11 @@ impl Scene {
         let origin = match cached {
             Some(p) => p.origin,
             None => {
-                let anchor = self.layout.geometry(id)?.loc;
+                let anchor = match self.covering() {
+                    Some(cover) if cover == id => self.cover_rect(id).loc,
+                    Some(_) => return None,
+                    None => self.layout.geometry(id)?.loc,
+                };
                 self.windows
                     .projected_window(id)
                     .geometry
@@ -411,8 +470,7 @@ impl Scene {
             let view = self.view_x();
             let bounds = self.bounds.expect("configured output");
             let width = f64::from(bounds.size.w) / self.scale;
-            let (first, last) = self.columns(view, view + width);
-            for (id, rect) in self.layout.placements_in_columns(first, last) {
+            for (id, rect) in self.visible(view, view + width).placements(&self.layout) {
                 let entry = self.windows.projected_window(id);
                 let candidate = entry
                     .geometry
@@ -448,9 +506,8 @@ impl Scene {
         // without changing the previous frame's callback eligibility.
         let view = self.view_x();
         let point = view + position.x;
-        let (first, last) = self.columns(point, point);
-        self.layout
-            .placements_in_columns(first, last)
+        self.visible(point, point)
+            .placements(&self.layout)
             .find_map(|(id, rect)| {
                 let entry = self.windows.projected_window(id);
                 entry
@@ -475,12 +532,12 @@ impl Scene {
             return;
         };
         let view = self.view_x();
-        let (first, last) = self.columns(view, view + f64::from(bounds.size.w) / self.scale);
+        let visible = self.visible(view, view + f64::from(bounds.size.w) / self.scale);
         let previous = self.synced.len();
         // Only compare against the immediately preceding set. One bit is
         // enough to distinguish survivors without a pass to clear marks.
         self.output_epoch = !self.output_epoch;
-        for (id, rect) in self.layout.placements_in_columns(first, last) {
+        for (id, rect) in visible.placements(&self.layout) {
             let entry = self.windows.projected_window(id);
             self.synced.push(id);
             if !entry.sync_overlap(self.output_epoch, all) {
@@ -520,8 +577,10 @@ impl Scene {
         for overlay in self.overlays_mut() {
             overlay.leave(output);
         }
-        for window in self.windows() {
-            window.with_surfaces(|surface, _| output.leave(surface));
+        for &id in &self.synced {
+            self.windows
+                .get(id)
+                .with_surfaces(|surface, _| output.leave(surface));
         }
         output.cleanup();
         for item in &self.candidates {

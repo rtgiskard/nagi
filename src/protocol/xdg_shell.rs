@@ -21,7 +21,7 @@ use smithay::{
 use crate::{
     input::ButtonGrab,
     state::Nagi,
-    window::{WindowId, tree_root},
+    window::{Mode, WindowId, tree_root},
 };
 
 // Smithay clears the role's parent *before* the null-buffer commit callback.
@@ -48,21 +48,20 @@ impl XdgShellHandler for Nagi {
         self.destroy_toplevel(surface.wl_surface());
     }
 
-    // Decline these requests without sending a configure before the initial commit.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        decline(surface);
+        self.client_mode(surface, Mode::Maximize, true);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        decline(surface);
+        self.client_mode(surface, Mode::Maximize, false);
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
-        decline(surface);
+        self.client_mode(surface, Mode::Fullscreen, true);
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        decline(surface);
+        self.client_mode(surface, Mode::Fullscreen, false);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -304,11 +303,5 @@ impl Nagi {
             pointer.motion(self, None, &motion);
         }
         self.invalidate_pointer();
-    }
-}
-
-fn decline(surface: ToplevelSurface) {
-    if surface.is_initial_configure_sent() {
-        surface.send_configure();
     }
 }

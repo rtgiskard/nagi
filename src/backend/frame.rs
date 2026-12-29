@@ -59,13 +59,16 @@ impl WinitFrame {
         let result = {
             let (renderer, mut framebuffer) = backend.bind()?;
             crate::render::append_scene(output, &mut state.scene, renderer, &mut self.elements);
-            state.screencopy.draw(output, renderer, &self.elements);
+            let background = crate::render::background(&state.scene);
+            state
+                .screencopy
+                .draw(output, renderer, &self.elements, background);
             let result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,
                 age,
                 &self.elements,
-                crate::render::BACKGROUND,
+                background,
             );
             self.elements.clear();
             result?

@@ -4,6 +4,7 @@ use smithay::{
     input::{Seat, SeatState},
     reexports::{
         calloop::{EventLoop, LoopHandle, LoopSignal},
+        wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities,
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{ClockSource, Monotonic},
@@ -88,7 +89,10 @@ impl Nagi {
             touch_drag_dirty: false,
             compositor_state: CompositorState::new::<Self>(&display_handle),
             fractional_surfaces: Default::default(),
-            xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(&display_handle, []),
+            xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(
+                &display_handle,
+                [WmCapabilities::Maximize, WmCapabilities::Fullscreen],
+            ),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             seat_state,

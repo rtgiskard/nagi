@@ -1,0 +1,152 @@
+use super::{Mapping, WindowId, WindowRegistry, WindowState};
+use crate::state::Nagi;
+use smithay::{
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
+    utils::{Logical, Size},
+    wayland::shell::xdg::{ToplevelState, ToplevelSurface},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Maximize,
+    Fullscreen,
+}
+
+// Fullscreen temporarily overrides maximization, not the underlying tile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Modes {
+    maximized: bool,
+    fullscreen: bool,
+}
+
+impl Modes {
+    pub(super) fn active(self) -> bool {
+        self.maximized || self.fullscreen
+    }
+
+    fn change(&mut self, mode: Mode, enable: Option<bool>) {
+        let flag = match mode {
+            Mode::Maximize => &mut self.maximized,
+            Mode::Fullscreen => &mut self.fullscreen,
+        };
+        *flag = enable.unwrap_or(!*flag);
+    }
+
+    pub(super) fn apply(self, state: &mut ToplevelState) {
+        for (flag, set) in [
+            (State::Fullscreen, self.fullscreen),
+            (State::Maximized, self.maximized && !self.fullscreen),
+        ] {
+            if set {
+                state.states.set(flag);
+            } else {
+                state.states.unset(flag);
+            }
+        }
+    }
+}
+
+impl WindowRegistry {
+    pub(crate) fn fullscreen(&self, id: WindowId) -> bool {
+        self.windows[&id].modes.fullscreen
+    }
+
+    pub(crate) fn mode_enabled(&self, id: WindowId, mode: Mode) -> bool {
+        let modes = self.windows[&id].modes;
+        match mode {
+            Mode::Fullscreen => modes.fullscreen,
+            Mode::Maximize => modes.maximized,
+        }
+    }
+
+    pub(crate) fn covers_output(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|s| s.modes.active())
+    }
+}
+
+impl WindowState {
+    pub(super) fn restore_mode(&mut self, size: Option<Size<i32, Logical>>) {
+        self.modes = Modes::default();
+        self.configure_mode(size);
+    }
+
+    // State transitions require a configure even with a size-only request
+    // in flight. Its replacement must retire the old queued resize target.
+    pub(super) fn configure_mode(&mut self, size: Option<Size<i32, Logical>>) {
+        let surface = self.toplevel();
+        surface.with_pending_state(|pending| {
+            self.modes.apply(pending);
+            pending.size = size;
+        });
+        surface.send_configure();
+        // Clients need not commit a new buffer in response to a state change.
+        // Only a size-only configure can start the coalescing wait.
+        self.resize = None;
+    }
+}
+
+impl Nagi {
+    pub(crate) fn client_mode(&mut self, surface: ToplevelSurface, mode: Mode, enable: bool) {
+        if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
+            self.set_mode(id, mode, Some(enable));
+        }
+    }
+
+    pub(crate) fn set_mode(&mut self, id: WindowId, mode: Mode, enable: Option<bool>) -> bool {
+        let focused = self.scene.layout.focused_window() == Some(id);
+        let window = self.scene.windows.windows.get_mut(&id).unwrap();
+        let mapped = matches!(window.mapping, Mapping::Mapped);
+        if mapped && !focused && enable == Some(true) {
+            // A background request is not permission to activate a window.
+            window.toplevel().send_configure();
+            return false;
+        }
+        let old = window.modes;
+        window.modes.change(mode, enable);
+        if matches!(window.mapping, Mapping::AwaitingCommit) {
+            return true;
+        }
+        if old == window.modes || (old.fullscreen && window.modes.fullscreen) {
+            if enable.is_some() {
+                window.toplevel().send_configure();
+            }
+            return true;
+        }
+        let size = if window.modes.active() {
+            self.scene.layout.cover_size()
+        } else if mapped {
+            self.scene.layout.target_size(id)
+        } else {
+            self.scene.layout.new_window_size(window.limits)
+        };
+        window.configure_mode(size);
+        if mapped && focused {
+            self.scene.snap_to_target();
+            self.invalidate_scene();
+            self.request_redraw();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exiting_fullscreen_restores_maximization_until_the_client_unsets_it() {
+        let mut modes = Modes::default();
+        let mut state = ToplevelState::default();
+        modes.change(Mode::Maximize, Some(true));
+        modes.change(Mode::Fullscreen, None);
+        modes.apply(&mut state);
+        assert!(state.states.contains(State::Fullscreen));
+        assert!(!state.states.contains(State::Maximized));
+        modes.change(Mode::Fullscreen, Some(false));
+        modes.apply(&mut state);
+        assert!(!state.states.contains(State::Fullscreen));
+        assert!(state.states.contains(State::Maximized));
+        modes.change(Mode::Maximize, None);
+        modes.apply(&mut state);
+        assert!(!state.states.contains(State::Maximized));
+    }
+}

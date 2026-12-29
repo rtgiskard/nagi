@@ -34,6 +34,7 @@ pub(crate) struct Screencopy(Vec<Pending>);
 pub(crate) struct History(Mutex<Option<Damage>>);
 
 struct Damage {
+    background: [f32; 4],
     output: WeakOutput,
     region: Rectangle<i32, Physical>,
     tracker: OutputDamageTracker,
@@ -258,6 +259,7 @@ impl Screencopy {
         output: &Output,
         renderer: &mut GlesRenderer,
         elements: &[FrameElement],
+        background: [f32; 4],
     ) -> usize {
         let mut captures = 0;
         let mut texture = None;
@@ -276,13 +278,16 @@ impl Screencopy {
                     .is_some_and(|last| last.output.upgrade().as_ref() == Some(output))
                 {
                     *history = Some(Damage {
+                        background,
                         output: output.downgrade(),
                         region: info.region,
                         tracker: OutputDamageTracker::from_output(output),
                     });
                 }
                 let damage = history.as_mut().unwrap();
-                let age = usize::from(damage.region == info.region);
+                let age =
+                    usize::from(damage.region == info.region && damage.background == background);
+                damage.background = background;
                 damage.region = info.region;
                 match damage.tracker.damage_output(age, elements) {
                     Ok((damage, _))
@@ -304,6 +309,7 @@ impl Screencopy {
                 renderer,
                 output,
                 elements,
+                background,
                 &mut texture,
                 rect,
                 &request.buffer,

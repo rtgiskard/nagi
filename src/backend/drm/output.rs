@@ -369,13 +369,16 @@ impl Scanout {
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
         cursor_count: usize,
+        background: [f32; 4],
         mut stats: Option<&mut Stats>,
     ) -> Result<(RenderElementStates, Option<Planes>)> {
         loop {
             // Specialize the render/wait/queue path once per attempt.
             let submission = match stats.as_deref_mut() {
-                Some(s) => self.try_submit(renderer, elements, cursor_count, || Some(s)),
-                None => self.try_submit(renderer, elements, cursor_count, || None),
+                Some(s) => {
+                    self.try_submit(renderer, elements, cursor_count, background, || Some(s))
+                }
+                None => self.try_submit(renderer, elements, cursor_count, background, || None),
             }?;
             match submission {
                 Submission::Frame(states, submitted) => return Ok((states, submitted)),
@@ -410,6 +413,7 @@ impl Scanout {
         renderer: &mut GlesRenderer,
         elements: &[render::FrameElement],
         cursor_count: usize,
+        background: [f32; 4],
         measurement: impl FnOnce() -> Option<&'a mut Stats>,
     ) -> Result<Submission> {
         let mut stats = measurement();
@@ -429,7 +433,7 @@ impl Scanout {
         let start = stats.as_ref().map(|_| now());
         let frame = self
             .compositor
-            .render_frame(renderer, elements, render::BACKGROUND, flags)?;
+            .render_frame(renderer, elements, background, flags)?;
         if let (Some(s), Some(start)) = (stats.as_deref_mut(), start) {
             s.attempts += 1;
             s.render.record(now() - start);
@@ -564,7 +568,13 @@ impl Active {
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
         let prepared = stats.as_deref_mut().map(Stats::prepared);
-        let captures = screencopy.draw(output, &mut self.renderer, &self.elements[cursor_count..]);
+        let background = render::background(scene);
+        let captures = screencopy.draw(
+            output,
+            &mut self.renderer,
+            &self.elements[cursor_count..],
+            background,
+        );
         if captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
         {
@@ -575,6 +585,7 @@ impl Active {
             &mut self.renderer,
             &self.elements,
             cursor_count,
+            background,
             stats.as_deref_mut(),
         )?;
         let submitted = planes.is_some();
