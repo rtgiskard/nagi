@@ -363,6 +363,7 @@ appearance { ... }
 animations { ... }
 cursor { ... }
 keybinds { ... }
+environment { ... }
 startup { ... }
 capture { ... }
 debug { ... }
@@ -381,7 +382,7 @@ position is external to the output-local scene and its input coordinates.
 software cursor affects scanout, not pointer motion (`input`) or the image
 and hotspot (`cursor`).
 
-Properties such as `screenshot-path`, `prefer-no-csd`, `spawn-at-startup`, and
+Properties such as `screenshot-path`, `prefer-no-csd`, `input-method`, and
 blur parameters must live inside their owning group. `misc` is intentionally not
 a configuration group: it hides ownership and becomes a dumping ground.
 

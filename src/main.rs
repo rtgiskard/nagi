@@ -24,7 +24,7 @@ use state::Nagi;
 use std::{
     env,
     os::{fd::AsRawFd, unix::process::CommandExt},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
 };
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -97,11 +97,15 @@ fn invalid(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
+fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
     let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
-    let mut input_method = config.startup.input_method.take();
+    let mut pending = Some((
+        config.startup.input_method.take(),
+        std::mem::take(&mut config.startup.programs),
+        command,
+    ));
     state.scene.layout.options = config.layout;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
@@ -110,21 +114,28 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     if !state.direct_session() {
         ipc::listen(&mut state)?;
     }
-    // libseat may activate asynchronously. Only launch after successful
-    // initialization and the initial DRM draw, never again on VT resume.
+    // libseat may activate asynchronously. Consume the whole batch once,
+    // after initial scanout and IPC setup, never on a later VT resume.
     let mut launch = |state: &mut Nagi| -> Result<()> {
-        if (command.is_none() && input_method.is_none())
-            || state.failure.is_some()
+        if state.failure.is_some()
             || matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
         {
             return Ok(());
         }
-        if let Some(args) = input_method.take()
+        let Some((input_method, startup, command)) = pending.take() else {
+            return Ok(());
+        };
+        if let Some(args) = input_method
             && let Err(error) = state.launch_input_method(&args)
         {
             eprintln!("nagi: launching input method {:?}: {error}", args[0]);
         }
-        if let Some(mut cmd) = command.take() {
+        for args in startup {
+            if let Err(error) = state.launch(&mut configured_command(&args), true) {
+                eprintln!("nagi: launching startup command {:?}: {error}", args[0]);
+            }
+        }
+        if let Some(mut cmd) = command {
             state.launch(&mut cmd, true)?;
         }
         Ok(())
@@ -139,14 +150,20 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     state.failure.take().map_or(Ok(()), Err)
 }
 
+fn configured_command(args: &[String]) -> Command {
+    let mut command = Command::new(&args[0]);
+    command
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .env_remove("DISPLAY");
+    command
+}
+
 impl Nagi {
     fn launch_input_method(&mut self, args: &[String]) -> Result<()> {
         let socket = self.input_method_socket()?;
-        let mut command = Command::new(&args[0]);
-        command
-            .args(&args[1..])
-            .env_remove("DISPLAY")
-            .env("WAYLAND_SOCKET", socket.as_raw_fd().to_string());
+        let mut command = configured_command(args);
+        command.env("WAYLAND_SOCKET", socket.as_raw_fd().to_string());
         // Keep CLOEXEC in the compositor. Only the forked child clears it,
         // using async-signal-safe fcntl on the socket owned by the closure.
         unsafe {
@@ -164,6 +181,7 @@ impl Nagi {
     }
 
     fn launch_session_child(&self, command: &mut Command, startup: bool) -> Result<()> {
+        command.envs(&self.environment);
         command.env("XCURSOR_SIZE", self.cursor_config.size.to_string());
         if let Some(theme) = &self.cursor_config.theme {
             command.env("XCURSOR_THEME", theme);

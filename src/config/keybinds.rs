@@ -62,10 +62,7 @@ impl Keybinds {
     }
 
     pub(crate) fn command(&self, program: Program) -> std::process::Command {
-        let args = &self.programs[program.0];
-        let mut cmd = std::process::Command::new(&args[0]);
-        cmd.args(&args[1..]);
-        cmd
+        crate::configured_command(&self.programs[program.0])
     }
 }
 

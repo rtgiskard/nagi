@@ -45,7 +45,7 @@ or invalid file stops startup. Restart Nagi to apply changes.
 Run `nagi validate` to check the active configuration and compile its XKB
 keymap without starting a session. Use `nagi validate PATH` to check a
 candidate file; an explicit path must exist. Validation does not probe
-hardware or run programs bound to shortcuts.
+hardware or launch any configured programs.
 
 The file uses https://kdl.dev/[KDL v2]. Quote strings that start with a digit,
 including display modes and rotations such as `"90"`.
@@ -85,6 +85,41 @@ drm {
     cursor auto
 }
 ----
+
+=== Session startup
+
+Use `environment` for variables shared by session children and `startup`
+for programs that should run for the session:
+
+[source,kdl]
+----
+environment {
+    LANG "zh_CN.UTF-8"
+    QT_IM_MODULES "wayland;fcitx"
+}
+
+startup {
+    spawn "swaybg" "-c" "#243446"
+    spawn "foot" "--title" "Notes"
+}
+----
+
+Each variable takes one literal string, without shell expansion. It overrides
+an inherited value for startup programs, the input method, `--command` and
+shortcut launches, not for Nagi itself or benchmarks. Do not set `DISPLAY`,
+`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `NAGI_SOCKET`,
+`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
+here. Use the `cursor` block for cursor settings.
+
+Nagi starts the input method first, then each `spawn` in file order, then
+`--command` if supplied. Each line runs once, even if repeated. The Wayland
+and IPC sockets are ready, but Nagi does not wait for one application to
+become ready before starting the next. A failed `spawn` is reported without
+skipping later entries. Benchmarks do not run startup commands.
+
+As with shortcut commands, arguments are literal, without shell expansion.
+Use foreground programs: Nagi stops the direct startup children when the
+session ends. Programs started by shortcuts are not stopped by Nagi.
 
 === Keyboard shortcuts
 
@@ -137,8 +172,9 @@ In applications that support Wayland primary selection, select text and
 middle-click in another window to paste it. This selection is independent
 of the regular clipboard. Nagi does not keep a copy after the source exits.
 
-For native Wayland text input, configure a trusted foreground input method.
-For example, with Fcitx 5 and a Chinese engine installed:
+For native Wayland text input, declare one trusted foreground input method
+in the same `startup` block as your other programs. For example, with Fcitx 5
+and a Chinese engine installed:
 
 [source,kdl]
 ----
@@ -212,8 +248,8 @@ be nonempty and have no leading or trailing whitespace.
 `cursor.size` sets the nominal size in logical pixels (1–255, default 24).
 Direct sessions scale the arrow and hotspot together, limiting the raster to
 512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
-Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`
-and programs launched by shortcuts.
+Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`,
+the input method and programs launched at startup or by shortcuts.
 
 `cursor.theme` selects a theme by name or absolute directory. Nagi looks in
 `XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following

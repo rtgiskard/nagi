@@ -6,6 +6,7 @@ pub(crate) mod layout;
 pub(crate) mod outputs;
 
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
 };
@@ -17,6 +18,7 @@ pub(crate) use drm::CursorMode;
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
     pub startup: Startup,
+    pub environment: BTreeMap<String, String>,
     pub input: input::Input,
     pub keybinds: keybinds::Keybinds,
     pub layout: layout::LayoutConfig,
@@ -28,6 +30,7 @@ pub(crate) struct Config {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Startup {
     pub input_method: Option<Vec<String>>,
+    pub programs: Vec<Vec<String>>,
 }
 
 impl Startup {
@@ -37,6 +40,7 @@ impl Startup {
         for node in nodes {
             let result = Setting::new(node).and_then(|item| {
                 match item.name() {
+                    "spawn" => self.programs.push(item.command(item.words()?)?),
                     "input-method" => {
                         if let Some(first) = input_method {
                             return Err(decode::duplicate(
@@ -56,6 +60,44 @@ impl Startup {
                 decoder.report(err);
             }
         }
+        Ok(())
+    }
+}
+
+impl Group for BTreeMap<String, String> {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        let name = setting.name();
+        let mut bytes = name.bytes();
+        if !matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+            || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(decode::error(
+                setting.span(),
+                "expected an environment variable name matching [A-Za-z_][A-Za-z0-9_]*",
+            ));
+        }
+        if matches!(
+            name,
+            "WAYLAND_DISPLAY"
+                | "WAYLAND_SOCKET"
+                | "DISPLAY"
+                | "NAGI_SOCKET"
+                | "XDG_RUNTIME_DIR"
+                | "XDG_ACTIVATION_TOKEN"
+                | "DESKTOP_STARTUP_ID"
+                | "XCURSOR_SIZE"
+                | "XCURSOR_THEME"
+        ) {
+            return Err(decode::error(
+                setting.span(),
+                format!("environment variable `{name}` is reserved"),
+            ));
+        }
+        let value = setting.text()?;
+        if value.contains('\0') {
+            return Err(setting.invalid("environment values cannot contain NUL bytes"));
+        }
+        self.insert(name.to_owned(), value.to_owned());
         Ok(())
     }
 }
@@ -151,6 +193,7 @@ impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "startup" => self.startup.decode(decoder, setting),
+            "environment" => decoder.group(setting, &mut self.environment),
             "input" => decoder.group(setting, &mut self.input),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
             "layout" => decoder.group(setting, &mut self.layout),
@@ -167,10 +210,13 @@ mod tests {
     use super::{Config, CursorMode};
 
     #[test]
-    fn startup_preserves_input_method_arguments() {
+    fn startup_preserves_order_duplicates_and_literal_arguments() {
         let config = Config::parse(
             r#"startup {
+                spawn "foot"
                 input-method "fcitx5" "-D" "a b" ""
+                spawn "notify-send" "Hello $USER" ""
+                spawn "foot"
             }"#
             .into(),
         )
@@ -178,6 +224,14 @@ mod tests {
         assert_eq!(
             config.startup.input_method.unwrap(),
             ["fcitx5", "-D", "a b", ""]
+        );
+        assert_eq!(
+            config.startup.programs,
+            [
+                vec!["foot"],
+                vec!["notify-send", "Hello $USER", ""],
+                vec!["foot"]
+            ]
         );
     }
 
@@ -193,9 +247,77 @@ mod tests {
             r#"startup { input-method "fc\u{0}itx5"; }"#,
             r#"startup { input-method "fcitx5" "-\u{0}D"; }"#,
             r#"startup { input-method "fcitx5" 1; }"#,
-            "startup { input-method fcitx5; input-method other; }",
+            "startup { input-method fcitx5; spawn foot; input-method other; }",
+            "startup { spawn 1; }",
+            "startup { spawn foot { extra; } }",
+            r#"startup { spawn "  "; }"#,
+            r#"startup { spawn foot "a\u{0}b"; }"#,
         ] {
             assert!(Config::parse(source.into()).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn startup_reports_independent_errors_across_entries() {
+        let source = "startup { spawn; typo; spawn foot arg=bad; }";
+        let err = Config::parse(source.into()).unwrap_err().render();
+        for expected in [
+            "expected a program",
+            "unknown setting `typo`",
+            "unexpected property `arg`",
+        ] {
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn environment_preserves_case_empty_values_and_literal_text() {
+        let config = Config::parse(
+            r#"environment { LANG "en_US.UTF-8"; lang ""; _path2 "$HOME/a b=c"; }"#.into(),
+        )
+        .unwrap();
+        assert_eq!(config.environment["LANG"], "en_US.UTF-8");
+        assert_eq!(config.environment["lang"], "");
+        assert_eq!(config.environment["_path2"], "$HOME/a b=c");
+    }
+
+    #[test]
+    fn environment_rejects_invalid_names_values_and_duplicates() {
+        for entry in [
+            r#""" value"#,
+            r#""1VAR" value"#,
+            r#""A=B" value"#,
+            "bad-name value",
+            "LANG",
+            "LANG 1",
+            "LANG en de",
+            r#"LANG "a\u{0}b""#,
+            "LANG en; LANG de",
+        ] {
+            assert!(
+                Config::parse(format!("environment {{ {entry}; }}")).is_err(),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_rejects_session_owned_variables() {
+        for name in [
+            "WAYLAND_DISPLAY",
+            "WAYLAND_SOCKET",
+            "DISPLAY",
+            "NAGI_SOCKET",
+            "XDG_RUNTIME_DIR",
+            "XDG_ACTIVATION_TOKEN",
+            "DESKTOP_STARTUP_ID",
+            "XCURSOR_SIZE",
+            "XCURSOR_THEME",
+        ] {
+            let err = Config::parse(format!("environment {{ {name} override; }}"))
+                .unwrap_err()
+                .render();
+            assert!(err.contains("reserved"), "{err}");
         }
     }
 

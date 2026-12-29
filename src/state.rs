@@ -49,6 +49,7 @@ pub struct Nagi {
     pub seat: Seat<Self>,
     pub consumed_keys: Vec<smithay::backend::input::Keycode>,
     pub(crate) ime_keys: Option<crate::input::ImeKeys>,
+    pub(crate) environment: std::collections::BTreeMap<String, String>,
     pub keybinds: crate::config::keybinds::Keybinds,
     pub cursor_config: crate::config::CursorConfig,
 }
@@ -121,6 +122,7 @@ impl Nagi {
             seat,
             consumed_keys: Vec::new(),
             ime_keys: has_input_method.then(Default::default),
+            environment: std::mem::take(&mut config.environment),
             keybinds: std::mem::take(&mut config.keybinds),
             cursor_config: std::mem::take(&mut config.cursor),
         })

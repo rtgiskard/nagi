@@ -163,9 +163,6 @@ impl Nagi {
         match action {
             Action::Spawn(program) => {
                 let mut command = self.keybinds.command(program);
-                command
-                    .stdin(std::process::Stdio::null())
-                    .env_remove("DISPLAY");
                 if let Err(error) = self.launch(&mut command, false) {
                     eprintln!("nagi: launching {:?}: {error}", command.get_program());
                     return false;
