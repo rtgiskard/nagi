@@ -255,9 +255,8 @@ impl Scanout {
                 Ok(VrrSupport::NotSupported) => {
                     eprintln!("nagi: {name}: variable refresh rate is not supported");
                 }
-                Err(err) => {
-                    eprintln!("nagi: {name}: cannot query variable refresh rate: {err}");
-                }
+                // Legacy KMS also returns NotSupported; a query error is a device failure.
+                Err(err) => return Err(err.into()),
                 Ok(_) => match compositor.use_vrr(true) {
                     Ok(()) => {}
                     Err(FrameError::DrmError(err)) if vrr_rejected(&err) => {
