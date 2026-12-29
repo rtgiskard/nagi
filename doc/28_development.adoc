@@ -96,8 +96,10 @@ runs with the same backend, build profile, window size and workload.
 ----
 
 `--warmup` and `--duration` accept integer `ms` or `s` values and default to
-`0s` and `5s`. External commands run through warmup and measurement. Omit the
-command to measure idle behavior. Warmup is excluded from server counters.
+`0s` and `5s`. An external command must stay running through warmup and
+measurement. An early exit, even with status zero, fails the run. Nagi stops
+the command at the deadline. Omit the command to measure idle behavior.
+Warmup is excluded from server counters.
 
 Built-in clients start after warmup. For them, `--duration` is a timeout;
 timeout or client failure fails the run. Each workload waits for the initial
@@ -109,10 +111,13 @@ buffer's presentation before measuring updates:
   damage. Compare elapsed time with redraws and submissions. Callback-only
   commits may remain pending or be discarded when the window closes.
 * `windows COUNT` maps 1 to 256 windows, including one foreground window that
-  submits 24 full-damage updates at 640 by 240, one per presentation. Hold
-  `on_output` constant to isolate the cost of off-screen windows. It counts
-  distinct surfaces on at least one output, not unoccluded windows. The client
-  waits for late output bindings before counting, outside the update timings.
+  submits 24 full-damage updates at 640 by 240, one per presentation. To
+  compare off-screen costs, use runs with the same final `on_output` and
+  `membership_changed=false`. The former counts distinct surfaces on at least
+  one output, not unoccluded windows. The latter flags any observed change in
+  surface/output membership during the updates, even if later reversed. Output
+  binding and synchronization before and after the updates are outside the
+  individual update timings.
 
 === Reading the results
 

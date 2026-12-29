@@ -129,6 +129,9 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
         timestamps[index] = timestamp;
         if index > 0 {
             latencies[index - 1] = latency;
+        } else if matches!(workload, super::Builtin::Windows(_)) {
+            // The initial presentation can precede the first surface enters.
+            state.begin_updates(|state| queue.roundtrip(state).map_err(Into::into))?;
         }
     }
     pool.destroy();
@@ -152,11 +155,12 @@ pub fn run(workload: super::Builtin) -> crate::Result<()> {
         return Ok(());
     }
     if let super::Builtin::Windows(total) = workload {
-        let on_output = state.on_output(|state| {
-            queue.roundtrip(state)?;
-            Ok(())
-        })?;
-        println!("NAGI_CLIENT_BENCHMARK windows total={total} on_output={on_output}");
+        state.sync_outputs(|state| queue.roundtrip(state).map_err(Into::into))?;
+        println!(
+            "NAGI_CLIENT_BENCHMARK windows total={total} on_output={} membership_changed={}",
+            state.on_output(),
+            state.membership_changed
+        );
     }
     let count = updates.len();
     let latencies = &mut latencies[..count];
@@ -183,29 +187,60 @@ struct ClientState {
     outputs: Option<HashMap<u32, wl_output::WlOutput>>,
     output_bind_pending: bool,
     memberships: HashSet<(ObjectId, ObjectId)>,
+    membership_changed: bool,
     frame_done: bool,
     presented: Option<(u128, u128)>,
     error: Option<&'static str>,
 }
 
 impl ClientState {
-    fn on_output(
+    fn begin_updates(
         &mut self,
-        mut roundtrip: impl FnMut(&mut Self) -> crate::Result<()>,
-    ) -> crate::Result<usize> {
-        // A global can arrive with the last presentation or during the sync itself.
-        while std::mem::take(&mut self.output_bind_pending) {
+        roundtrip: impl FnMut(&mut Self) -> crate::Result<usize>,
+    ) -> crate::Result<()> {
+        self.sync_outputs(roundtrip)?;
+        self.membership_changed = false;
+        Ok(())
+    }
+
+    fn sync_outputs(
+        &mut self,
+        mut roundtrip: impl FnMut(&mut Self) -> crate::Result<usize>,
+    ) -> crate::Result<()> {
+        // Drain enters/leaves after presentation, including any new output
+        // bindings requested while processing the barrier itself.
+        loop {
+            self.output_bind_pending = false;
             roundtrip(self)?;
             if let Some(error) = self.error {
                 return Err(error.into());
             }
+            if !self.output_bind_pending {
+                return Ok(());
+            }
         }
-        Ok(self
-            .memberships
+    }
+
+    fn on_output(&self) -> usize {
+        self.memberships
             .iter()
             .map(|(surface, _)| surface)
             .collect::<HashSet<_>>()
-            .len())
+            .len()
+    }
+
+    fn membership(&mut self, surface: ObjectId, output: ObjectId, entered: bool) {
+        self.membership_changed |= if entered {
+            self.memberships.insert((surface, output))
+        } else {
+            self.memberships.remove(&(surface, output))
+        };
+    }
+
+    fn remove_output(&mut self, id: ObjectId) {
+        let before = self.memberships.len();
+        self.memberships.retain(|(_, output)| *output != id);
+        self.membership_changed |= self.memberships.len() != before;
     }
 }
 
@@ -239,10 +274,10 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
     ) {
         match event {
             wl_surface::Event::Enter { output } => {
-                state.memberships.insert((surface.id(), output.id()));
+                state.membership(surface.id(), output.id(), true);
             }
             wl_surface::Event::Leave { output } => {
-                state.memberships.remove(&(surface.id(), output.id()));
+                state.membership(surface.id(), output.id(), false);
             }
             _ => {}
         }
@@ -285,8 +320,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ClientState {
             }
             wl_registry::Event::GlobalRemove { name } => {
                 if let Some(output) = outputs.remove(&name) {
-                    let id = output.id();
-                    state.memberships.retain(|(_, output)| *output != id);
+                    state.remove_output(output.id());
                     if output.version() >= 3 {
                         output.release();
                     }
@@ -387,21 +421,43 @@ mod tests {
             ..ClientState::default()
         };
         let mut syncs = 0;
-        let count = state
-            .on_output(|state| {
+        state
+            .sync_outputs(|state| {
                 syncs += 1;
                 match syncs {
                     1 => state.output_bind_pending = true,
-                    2 => {
-                        state
-                            .memberships
-                            .insert((ObjectId::null(), ObjectId::null()));
-                    }
+                    2 => state.membership(ObjectId::null(), ObjectId::null(), true),
                     _ => panic!("unexpected sync without a new bind"),
                 }
-                Ok(())
+                Ok(1)
             })
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(state.on_output(), 1);
+        assert!(state.membership_changed);
+    }
+
+    #[test]
+    fn returning_to_the_initial_membership_does_not_erase_disruption() {
+        let mut state = ClientState::default();
+        let enter =
+            |state: &mut ClientState| state.membership(ObjectId::null(), ObjectId::null(), true);
+        state
+            .begin_updates(|state| {
+                enter(state);
+                Ok(1)
+            })
+            .unwrap();
+        assert_eq!(state.on_output(), 1);
+        enter(&mut state);
+        assert!(!state.membership_changed);
+        state.membership(ObjectId::null(), ObjectId::null(), false);
+        assert!(state.membership_changed);
+        enter(&mut state);
+        assert_eq!(state.on_output(), 1);
+        assert!(state.membership_changed);
+        state.membership_changed = false;
+        state.remove_output(ObjectId::null());
+        assert!(state.membership_changed);
+        assert_eq!(state.on_output(), 0);
     }
 }
