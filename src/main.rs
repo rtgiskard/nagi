@@ -14,12 +14,16 @@ mod window;
 
 use smithay::reexports::{
     calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
-    rustix::process::{Pid, PidfdFlags, pidfd_open},
+    rustix::{
+        io::{FdFlags, fcntl_setfd},
+        process::{Pid, PidfdFlags, pidfd_open},
+    },
     wayland_server::Display,
 };
 use state::Nagi;
 use std::{
     env,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, ExitCode},
 };
 
@@ -97,6 +101,7 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
+    let mut input_method = config.startup.input_method.take();
     state.scene.layout.options = config.layout;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
@@ -107,17 +112,24 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     }
     // libseat may activate asynchronously. Only launch after successful
     // initialization and the initial DRM draw, never again on VT resume.
-    let mut launch = |state: &Nagi| -> Result<()> {
-        if let Some(cmd) = &mut command
-            && state.failure.is_none()
-            && !matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
+    let mut launch = |state: &mut Nagi| -> Result<()> {
+        if (command.is_none() && input_method.is_none())
+            || state.failure.is_some()
+            || matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
         {
-            state.launch(cmd, true)?;
-            command = None;
+            return Ok(());
+        }
+        if let Some(args) = input_method.take()
+            && let Err(error) = state.launch_input_method(&args)
+        {
+            eprintln!("nagi: launching input method {:?}: {error}", args[0]);
+        }
+        if let Some(mut cmd) = command.take() {
+            state.launch(&mut cmd, true)?;
         }
         Ok(())
     };
-    launch(&state)?;
+    launch(&mut state)?;
     event_loop.run(None, &mut state, |state| {
         finish_dispatch(state);
         if let Err(error) = launch(state) {
@@ -128,17 +140,40 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
 }
 
 impl Nagi {
+    fn launch_input_method(&mut self, args: &[String]) -> Result<()> {
+        let socket = self.input_method_socket()?;
+        let mut command = Command::new(&args[0]);
+        command
+            .args(&args[1..])
+            .env_remove("DISPLAY")
+            .env("WAYLAND_SOCKET", socket.as_raw_fd().to_string());
+        // Keep CLOEXEC in the compositor. Only the forked child clears it,
+        // using async-signal-safe fcntl on the socket owned by the closure.
+        unsafe {
+            command.pre_exec(move || {
+                fcntl_setfd(&socket, FdFlags::empty())?;
+                Ok(())
+            });
+        }
+        self.launch_session_child(&mut command, true)
+    }
+
     fn launch(&self, command: &mut Command, startup: bool) -> Result<()> {
+        command.env_remove("WAYLAND_SOCKET");
+        self.launch_session_child(command, startup)
+    }
+
+    fn launch_session_child(&self, command: &mut Command, startup: bool) -> Result<()> {
         command.env("XCURSOR_SIZE", self.cursor_config.size.to_string());
         if let Some(theme) = &self.cursor_config.theme {
             command.env("XCURSOR_THEME", theme);
         }
         let mut child = SessionChild {
-            process: spawn(command, self)?,
+            process: session_env(command, self).spawn()?,
             startup: true,
         };
         let fd = pidfd_open(Pid::from_child(&child.process), PidfdFlags::empty())?;
-        // Only the startup command is tied to compositor shutdown. Applications
+        // Startup children are tied to compositor shutdown. Applications
         // launched by the user may have unsaved work or outlive the connection.
         child.startup = startup;
         self.events.insert_source(
@@ -183,11 +218,15 @@ fn finish_dispatch(state: &mut Nagi) {
 }
 
 fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::Child> {
-    command
+    session_env(command, state)
         .env_remove("WAYLAND_SOCKET")
+        .spawn()
+}
+
+fn session_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
+    command
         .env_remove("NAGI_SOCKET")
         .env("WAYLAND_DISPLAY", &state.socket_name)
-        .spawn()
 }
 
 fn stop(child: &mut std::process::Child) -> std::io::Result<()> {

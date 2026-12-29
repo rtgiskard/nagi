@@ -1,0 +1,191 @@
+use super::{Hit, Scene, SurfaceMapping, surfaces};
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    desktop::utils::with_surfaces_surface_tree,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Physical, Point, Rectangle, Size},
+    wayland::input_method::PopupSurface,
+};
+
+type Pixel = Point<i32, Physical>;
+
+// One input method per seat. Unlike xdg_popup, this role survives disable,
+// reactivation and a change of parent, and must never take keyboard focus.
+pub(super) struct InputPopup {
+    role: PopupSurface,
+    caret: Rectangle<i32, Logical>,
+    size: Option<Size<i32, Logical>>,
+    synced: Option<Pixel>,
+    synced_epoch: Option<u64>,
+}
+
+fn position(
+    caret: Rectangle<f64, Logical>,
+    size: Size<f64, Logical>,
+    output: Size<f64, Logical>,
+) -> Point<f64, Logical> {
+    let below = caret.loc.y + caret.size.h;
+    let above = caret.loc.y - size.h;
+    let y = if below + size.h <= output.h || (above < 0. && output.h - below >= caret.loc.y) {
+        below
+    } else {
+        above
+    };
+    (
+        caret.loc.x.clamp(0., (output.w - size.w).max(0.)),
+        y.clamp(0., (output.h - size.h).max(0.)),
+    )
+        .into()
+}
+
+fn size(surface: &WlSurface) -> Option<Size<i32, Logical>> {
+    with_renderer_surface_state(surface, |s| s.surface_size()).flatten()
+}
+
+impl Scene {
+    pub(crate) fn set_input_popup(&mut self, role: PopupSurface) -> bool {
+        let removed = self.clear_input_popup();
+        if !role.alive() || role.get_parent().is_none() {
+            return removed;
+        }
+        let size = size(role.wl_surface());
+        self.input_popup = Some(InputPopup {
+            caret: role.text_input_rectangle(),
+            role,
+            size,
+            synced: None,
+            synced_epoch: None,
+        });
+        removed || size.is_some()
+    }
+
+    pub(crate) fn input_popup_role(&self) -> Option<&PopupSurface> {
+        self.input_popup.as_ref().map(|p| &p.role)
+    }
+
+    pub(crate) fn clear_input_popup(&mut self) -> bool {
+        let Some(old) = self.input_popup.take() else {
+            return false;
+        };
+        if let Some(output) = &self.output
+            && old.synced.is_some()
+        {
+            with_surfaces_surface_tree(old.role.wl_surface(), |s, _| output.leave(s));
+        }
+        old.size.is_some()
+    }
+
+    pub(crate) fn reposition_input_popup(&mut self, role: &PopupSurface) -> bool {
+        let Some(popup) = self.input_popup.as_mut().filter(|p| &p.role == role) else {
+            return false;
+        };
+        // Preedit can grow horizontally without moving either anchor.
+        let rect = role.text_input_rectangle();
+        let old = std::mem::replace(&mut popup.caret, rect);
+        popup.size.is_some() && (old.loc != rect.loc || old.size.h != rect.size.h)
+    }
+
+    pub(crate) fn commit_input_popup(&mut self, root: &WlSurface) -> bool {
+        let Some(popup) = self
+            .input_popup
+            .as_mut()
+            .filter(|p| p.role.wl_surface() == root)
+        else {
+            return false;
+        };
+        let was_mapped = popup.size.is_some();
+        popup.size = size(root);
+        was_mapped || popup.size.is_some()
+    }
+
+    pub(crate) fn input_popup_tree(&self) -> Option<(&WlSurface, Pixel)> {
+        let popup = self.input_popup.as_ref()?;
+        let size = popup.size?;
+        if popup.synced_epoch == Some(self.geometry_epoch) {
+            return Some((popup.role.wl_surface(), popup.synced?));
+        }
+        let parent = &popup.role.get_parent()?.surface;
+        let mapping = self.surface_mapping(parent)?;
+        let rect = popup.caret.to_f64();
+        let start = mapping.global(rect.loc);
+        let end = mapping.global(rect.loc + rect.size.to_point());
+        let caret = Rectangle::new(start, (end - start).to_size());
+        let output = self.bounds?.size.to_f64().to_logical(self.scale);
+        let origin = position(caret, size.to_f64(), output).to_physical_precise_round(self.scale);
+        Some((popup.role.wl_surface(), origin))
+    }
+
+    pub(super) fn leave_input_popup(&mut self, output: &smithay::output::Output) {
+        if let Some(popup) = &mut self.input_popup
+            && popup.synced.take().is_some()
+        {
+            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+        }
+    }
+
+    pub(super) fn sync_input_popup(&mut self) {
+        let Some(popup) = self.input_popup.as_ref() else {
+            return;
+        };
+        if popup.synced_epoch == Some(self.geometry_epoch) {
+            return;
+        }
+        let origin = self.input_popup_tree().map(|(_, origin)| origin);
+        let Some(output) = &self.output else {
+            return;
+        };
+        let popup = self.input_popup.as_mut().unwrap();
+        if let Some(origin) = origin {
+            surfaces::sync_tree(
+                popup.role.wl_surface(),
+                origin,
+                self.scale,
+                self.bounds.unwrap(),
+                output,
+            );
+        } else if popup.synced.is_some() {
+            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+        }
+        popup.synced = origin;
+        popup.synced_epoch = Some(self.geometry_epoch);
+    }
+
+    pub(super) fn input_popup_hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
+        let (root, origin) = self.input_popup_tree()?;
+        surfaces::find_tree(root, origin, self.scale, |surface, states, area, dst| {
+            Hit::at(surface, states, area, dst, position, self.scale, || None)
+        })
+    }
+
+    pub(super) fn input_popup_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
+        let (root, origin) = self.input_popup_tree()?;
+        surfaces::find_tree(root, origin, self.scale, |s, _, area, dst| {
+            (s == surface).then(|| SurfaceMapping::new(area, dst, self.scale))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_avoids_caret_and_stays_on_fractional_output() {
+        let size = (304., 110.).into();
+        let output = (853.5, 640.).into();
+        let caret = |x, y| Rectangle::new((x, y).into(), (0., 21.).into());
+        assert_eq!(
+            position(caret(60.5, 114.), size, output),
+            (60.5, 135.).into()
+        );
+        assert_eq!(
+            position(caret(813., 585.5), size, output),
+            (549.5, 475.5).into()
+        );
+        assert_eq!(position(caret(-6., -30.), size, output), (0., 0.).into());
+        assert_eq!(
+            position(caret(12., 31.), size, (150., 71.).into()),
+            (0., 0.).into()
+        );
+    }
+}

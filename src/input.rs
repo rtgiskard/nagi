@@ -3,6 +3,7 @@ mod focus;
 mod interactive;
 mod press;
 
+pub(crate) use focus::ImeKeys;
 pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
@@ -483,10 +484,19 @@ impl Nagi {
         // A popup keyboard grab can change focus while forwarding this key.
         // Absorbed repeats never ran our filter; don't mint a serial for them.
         if filtered_press && action.is_none() {
-            self.popup_trigger = keyboard
-                .current_focus()
-                .and_then(|surface| self.scene.owner(&surface))
-                .map(|window| (serial, window));
+            if let Some(keys) = &mut self.ime_keys
+                && keyboard.with_grab(|_, g| {
+                    g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
+                }) == Some(true)
+            {
+                keys.sent(code);
+                self.popup_trigger = None;
+            } else {
+                self.popup_trigger = keyboard
+                    .current_focus()
+                    .and_then(|surface| self.scene.owner(&surface))
+                    .map(|target| (serial, target));
+            }
         }
         if let Some(action) = action.flatten() {
             self.execute_action(action);

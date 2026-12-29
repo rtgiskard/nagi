@@ -249,10 +249,6 @@ impl Scene {
         self.layers.remove(root, self.output.as_ref())
     }
 
-    pub(crate) fn invalidate_layer_input(&mut self) {
-        self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
-    }
-
     pub(crate) fn panel_position(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
         let panel = self.layers.mapped().find(|p| p.root() == root)?;
         Some(panel.origin.to_f64().to_logical(self.scale).to_i32_round())
@@ -307,7 +303,7 @@ impl Scene {
             panel.trees(self.scale, |root, origin| {
                 surfaces::find_tree(root, origin, self.scale, |surface, states, area, dst| {
                     Hit::at(surface, states, area, dst, position, self.scale, || {
-                        Target::Layer(panel.root().clone())
+                        Some(Target::Layer(panel.root().clone()))
                     })
                 })
             })

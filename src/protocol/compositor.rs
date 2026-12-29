@@ -17,6 +17,10 @@ use smithay::{
             SubsurfaceUserData, SurfaceAttributes, add_destruction_hook, get_parent, get_role,
             is_sync_subsurface, with_states,
         },
+        input_method::{
+            INPUT_POPUP_SURFACE_ROLE, InputMethodPopupSurfaceUserData, InputMethodSeat,
+            InputMethodUserData,
+        },
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
         shell::{wlr_layer::LAYER_SURFACE_ROLE, xdg::XDG_POPUP_ROLE},
@@ -93,6 +97,16 @@ impl<I: Resource<Request: 'static>, U: Dispatch2<I, Self> + Any> Dispatch<I, U> 
                 get_parent(child).map(|parent| (child, parent))
             });
         data.destroyed(state, client, resource);
+        if ((data as &dyn Any).is::<InputMethodPopupSurfaceUserData>()
+            && state
+                .scene
+                .input_popup_role()
+                .is_some_and(|role| !role.alive()))
+            || ((data as &dyn Any).is::<InputMethodUserData<Self>>()
+                && !state.seat.input_method().has_instance())
+        {
+            state.dismiss_input_popup();
+        }
         if let Some((child, parent)) = removed {
             state.leave_surface_tree(child);
             state.subsurface_removed(&parent);
@@ -183,6 +197,9 @@ impl CompositorHandler for Nagi {
             let root = tree_root(surface);
             redraw = if let Some(id) = self.scene.windows.id_for_surface(&root) {
                 self.update_window_tree(id)
+            } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
+                self.input_popup_commit(&root);
+                false
             } else if get_role(&root) == Some(LAYER_SURFACE_ROLE) {
                 if root.as_ref() == surface {
                     self.commit_layer(surface)
@@ -238,6 +255,15 @@ impl CompositorHandler for Nagi {
             }
             Some(XDG_POPUP_ROLE) => self.remove_popup(surface),
             Some(LAYER_SURFACE_ROLE) => self.remove_layer(surface),
+            Some(INPUT_POPUP_SURFACE_ROLE) => {
+                if self
+                    .scene
+                    .input_popup_role()
+                    .is_some_and(|role| role.wl_surface() == surface)
+                {
+                    self.dismiss_input_popup();
+                }
+            }
             _ => self.destroy_toplevel(surface),
         }
     }
@@ -288,6 +314,8 @@ impl Nagi {
             if self.update_window_tree(id) {
                 self.request_redraw();
             }
+        } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
+            self.input_popup_commit(&root);
         } else if self.layer_tree_changed(&root) || self.scene.overlay_changed(&root, None) {
             self.request_redraw();
         }

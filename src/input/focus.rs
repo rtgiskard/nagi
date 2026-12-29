@@ -1,13 +1,44 @@
 use crate::{scene::Target, state::Nagi, window::WindowId};
 use smithay::{
-    reexports::wayland_server::protocol::wl_surface::WlSurface, utils::Serial,
+    backend::input::{KeyState, Keycode},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::Serial,
     wayland::shell::wlr_layer::KeyboardInteractivity,
 };
+
+// Some IMEs return a release even when they consumed the matching press.
+// Track only unresolved keycodes in this focus, never the typed text.
+#[derive(Default)]
+pub(crate) struct ImeKeys(Vec<Keycode>);
+
+impl ImeKeys {
+    pub(crate) fn sent(&mut self, code: Keycode) {
+        if !self.0.contains(&code) {
+            self.0.push(code);
+        }
+    }
+
+    pub(crate) fn forward(&mut self, code: Keycode, state: KeyState) -> bool {
+        if let Some(index) = self.0.iter().position(|key| *key == code) {
+            self.0.swap_remove(index);
+            return state == KeyState::Pressed;
+        }
+        true
+    }
+
+    pub(crate) fn entered(&mut self) {
+        // wl_keyboard.enter carries keys still down across a focus transfer.
+        self.0.clear();
+    }
+}
 
 impl Nagi {
     // The layout retains its selection while a launcher owns the keyboard.
     // An exclusive layer always wins, including over newly mapped windows.
-    pub(crate) fn focus_input_target(&mut self, target: Target, serial: Serial) {
+    pub(crate) fn focus_input_target(&mut self, target: Option<Target>, serial: Serial) {
+        let Some(target) = target else {
+            return;
+        };
         if self.scene.exclusive_layer().is_some() {
             return;
         }
@@ -108,5 +139,28 @@ impl Nagi {
             );
         }
         keyboard.set_focus(self, focus, serial);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composition_does_not_leak_orphan_releases_to_the_editor() {
+        let mut keys = ImeKeys::default();
+        let letter = Keycode::from(38u32);
+        let ctrl = Keycode::from(37u32);
+        keys.sent(ctrl);
+        assert!(keys.forward(ctrl, KeyState::Pressed));
+        keys.sent(letter);
+        assert!(!keys.forward(letter, KeyState::Released));
+        assert!(keys.forward(ctrl, KeyState::Released));
+        keys.sent(letter);
+        assert!(keys.forward(letter, KeyState::Pressed));
+        assert!(keys.forward(letter, KeyState::Released));
+        keys.sent(ctrl);
+        keys.entered();
+        assert!(keys.forward(ctrl, KeyState::Released));
     }
 }

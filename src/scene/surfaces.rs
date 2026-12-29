@@ -109,6 +109,10 @@ impl SurfaceMapping {
         }
     }
 
+    pub(crate) fn global(self, point: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.origin + Point::from((point.x / self.ratio.w, point.y / self.ratio.h))
+    }
+
     pub(crate) fn local(self, position: Point<f64, Logical>) -> Point<f64, Logical> {
         let delta = position - self.origin;
         (delta.x * self.ratio.w, delta.y * self.ratio.h).into()

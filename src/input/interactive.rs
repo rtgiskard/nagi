@@ -47,13 +47,13 @@ impl Nagi {
         {
             return false;
         }
-        let crate::scene::Target::Window(id) = hit.target else {
+        let Some(crate::scene::Target::Window(id)) = hit.target else {
             return false;
         };
         if self.scene.exclusive_layer().is_some() {
             return false;
         }
-        self.focus_input_target(crate::scene::Target::Window(id), event.serial);
+        self.focus_input_target(Some(crate::scene::Target::Window(id)), event.serial);
         let location = pointer.current_location();
         let edges = if event.button == RIGHT {
             let mut point = location;

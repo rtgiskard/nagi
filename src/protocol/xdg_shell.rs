@@ -13,6 +13,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
     wayland::compositor::with_states,
+    wayland::input_method::InputMethodKeyboardGrab,
     wayland::shell::xdg::{
         PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
@@ -161,14 +162,19 @@ impl XdgShellHandler for Nagi {
             // Retire the old keyboard grab before its pointer counterpart can
             // restore root focus or unset a submenu using the same serial.
             let keyboard = self.seat.get_keyboard().expect("keyboard device");
-            if self.popup_grab.is_some() {
+            let ime = keyboard.with_grab(|_, g| g.is::<InputMethodKeyboardGrab>()) == Some(true);
+            if !ime && self.popup_grab.is_some() {
                 keyboard.unset_grab(self);
             }
             if let Some(pointer) = self.seat.get_pointer() {
                 let popup = ButtonGrab::Popup(PopupPointerGrab::new(&grab));
                 pointer.set_grab(self, popup, serial, Focus::Keep);
             }
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            // An IME grab forwards focus changes. Do not replace it: it can
+            // remain active while the application opens a menu.
+            if !ime {
+                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            }
             keyboard.set_focus(
                 self,
                 grab.current_grab(),
@@ -365,7 +371,9 @@ impl Nagi {
     fn end_popup_focus(&mut self, serial: Serial, time: InputTime) {
         // A panel can open a menu without accepting keyboard focus itself.
         // Do not let the pointer grab restore focus to the panel in that case.
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        if let Some(keyboard) = self.seat.get_keyboard()
+            && keyboard.with_grab(|_, g| g.is::<PopupKeyboardGrab<Self>>()) == Some(true)
+        {
             keyboard.unset_grab(self);
         }
         self.restore_keyboard_root(serial);

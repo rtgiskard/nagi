@@ -88,7 +88,7 @@ impl Nagi {
             self.resize_layout(None);
             self.invalidate_scene();
         } else {
-            self.scene.invalidate_layer_input();
+            self.scene.invalidate_surface_input();
             self.invalidate_pointer();
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
@@ -98,7 +98,7 @@ impl Nagi {
         if !self.scene.layers.tree_changed(root) {
             return false;
         }
-        self.scene.invalidate_layer_input();
+        self.scene.invalidate_surface_input();
         self.invalidate_pointer();
         self.scene.layer_input(root).is_some()
     }

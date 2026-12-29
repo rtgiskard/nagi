@@ -1,5 +1,6 @@
 mod client;
 mod compositor;
+mod ime;
 mod layer;
 mod offer;
 pub(crate) mod presentation;
@@ -75,6 +76,9 @@ impl SeatHandler for Nagi {
         }
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if let Some(keys) = &mut self.ime_keys {
+            keys.entered();
+        }
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
         set_data_device_focus(&self.display_handle, seat, client);
     }

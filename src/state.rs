@@ -47,6 +47,7 @@ pub struct Nagi {
     pub seat_state: SeatState<Self>,
     pub seat: Seat<Self>,
     pub consumed_keys: Vec<smithay::backend::input::Keycode>,
+    pub(crate) ime_keys: Option<crate::input::ImeKeys>,
     pub keybinds: crate::config::keybinds::Keybinds,
     pub cursor_config: crate::config::CursorConfig,
 }
@@ -68,6 +69,10 @@ impl Nagi {
             keyboard.repeat_rate.into(),
         )?;
         seat.add_pointer();
+        let has_input_method = config.startup.input_method.is_some();
+        if has_input_method {
+            Self::register_input_method(&display_handle);
+        }
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         crate::protocol::screencopy::Screencopy::register(&display_handle);
@@ -113,6 +118,7 @@ impl Nagi {
             seat_state,
             seat,
             consumed_keys: Vec::new(),
+            ime_keys: has_input_method.then(Default::default),
             keybinds: std::mem::take(&mut config.keybinds),
             cursor_config: std::mem::take(&mut config.cursor),
         })

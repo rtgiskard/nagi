@@ -16,12 +16,48 @@ pub(crate) use drm::CursorMode;
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
+    pub startup: Startup,
     pub input: input::Input,
     pub keybinds: keybinds::Keybinds,
     pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Startup {
+    pub input_method: Option<Vec<String>>,
+}
+
+impl Startup {
+    fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        let nodes = setting.group()?;
+        let mut input_method = None;
+        for node in nodes {
+            let result = Setting::new(node).and_then(|item| {
+                match item.name() {
+                    "input-method" => {
+                        if let Some(first) = input_method {
+                            return Err(decode::duplicate(
+                                first,
+                                item.span(),
+                                "duplicate setting `input-method`".into(),
+                            ));
+                        }
+                        input_method = Some(item.span());
+                        self.input_method = Some(item.command(item.words()?)?);
+                    }
+                    _ => return Err(item.unknown()),
+                }
+                Ok(())
+            });
+            if let Err(err) = result {
+                decoder.report(err);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -114,6 +150,7 @@ impl Config {
 impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
+            "startup" => self.startup.decode(decoder, setting),
             "input" => decoder.group(setting, &mut self.input),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
             "layout" => decoder.group(setting, &mut self.layout),
@@ -128,6 +165,39 @@ impl Group for Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, CursorMode};
+
+    #[test]
+    fn startup_preserves_input_method_arguments() {
+        let config = Config::parse(
+            r#"startup {
+                input-method "fcitx5" "-D" "a b" ""
+            }"#
+            .into(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.startup.input_method.unwrap(),
+            ["fcitx5", "-D", "a b", ""]
+        );
+    }
+
+    #[test]
+    fn startup_rejects_invalid_groups_and_commands() {
+        for source in [
+            "startup {}\nstartup {}",
+            "startup foot",
+            r#"input { input-method "fcitx5"; }"#,
+            "startup { input-method; }",
+            r#"startup { input-method "" "-D"; }"#,
+            r#"startup { input-method "  "; }"#,
+            r#"startup { input-method "fc\u{0}itx5"; }"#,
+            r#"startup { input-method "fcitx5" "-\u{0}D"; }"#,
+            r#"startup { input-method "fcitx5" 1; }"#,
+            "startup { input-method fcitx5; input-method other; }",
+        ] {
+            assert!(Config::parse(source.into()).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn cursor_appearance_is_independent_of_scanout_policy() {

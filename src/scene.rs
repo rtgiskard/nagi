@@ -1,3 +1,4 @@
+mod ime;
 mod layers;
 pub(crate) use layers::Change as LayerChange;
 mod overlay;
@@ -25,7 +26,8 @@ pub(crate) enum Target {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Hit {
-    pub target: Target,
+    // A candidate click targets the IME without transferring keyboard focus.
+    pub target: Option<Target>,
     pub surface: WlSurface,
     pub mapping: SurfaceMapping,
     pub event_offset: Point<f64, Logical>,
@@ -57,6 +59,7 @@ pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
     pub(crate) layers: layers::Layers,
+    input_popup: Option<ime::InputPopup>,
     output: Option<Output>,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
@@ -120,7 +123,7 @@ impl Projection {
         }
         surfaces::find(window, self.origin, scale, |surface, states, area, dst| {
             Hit::at(surface, states, area, dst, position, scale, || {
-                Target::Window(self.id)
+                Some(Target::Window(self.id))
             })
         })
     }
@@ -134,7 +137,7 @@ impl Hit {
         dst: smithay::utils::Size<f64, Physical>,
         position: Point<f64, Logical>,
         scale: f64,
-        target: impl FnOnce() -> Target,
+        target: impl FnOnce() -> Option<Target>,
     ) -> Option<Self> {
         if !area.to_f64().contains(position.to_physical(scale)) {
             return None;
@@ -284,8 +287,12 @@ impl Scene {
         self.geometry_epoch
     }
 
-    pub fn invalidate_layout(&mut self) {
+    pub(crate) fn invalidate_surface_input(&mut self) {
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
+    }
+
+    pub fn invalidate_layout(&mut self) {
+        self.invalidate_surface_input();
         self.overlap_dirty = true;
         self.projection_dirty = true;
     }
@@ -298,7 +305,7 @@ impl Scene {
         was_candidate: bool,
     ) {
         // An implicit grab can still target an offscreen surface.
-        self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
+        self.invalidate_surface_input();
         if old == new {
             // Internal movement can change individual surface overlaps.
             self.local_changes |= self.projection_dirty || was_candidate;
@@ -475,6 +482,12 @@ impl Scene {
         self.output.as_ref()?;
         let root = crate::window::tree_root(surface);
         let Some(id) = self.windows.id_for_surface(&root) else {
+            if self
+                .input_popup_role()
+                .is_some_and(|role| role.wl_surface() == root.as_ref())
+            {
+                return self.input_popup_mapping(surface);
+            }
             return self.panel_mapping(surface, &root, previous);
         };
         let cached = (!self.projection_dirty)
@@ -550,7 +563,8 @@ impl Scene {
         {
             return None;
         }
-        self.panel_hit(true, position)
+        self.input_popup_hit(position)
+            .or_else(|| self.panel_hit(true, position))
             .or_else(|| self.window_hit(position))
             .or_else(|| self.panel_hit(false, position))
     }
@@ -578,6 +592,7 @@ impl Scene {
     }
 
     pub fn sync_outputs(&mut self) {
+        self.sync_input_popup();
         if let (Some(output), Some(bounds)) = (&self.output, self.bounds) {
             self.layers
                 .sync(output, bounds, self.scale, self.fullscreen());
@@ -636,6 +651,7 @@ impl Scene {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        self.leave_input_popup(output);
         self.layers.close(output);
         for overlay in self.overlays_mut() {
             overlay.leave(output);

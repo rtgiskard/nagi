@@ -185,6 +185,11 @@ impl<'a> Setting<'a> {
         Ok((string(action)?, args))
     }
 
+    pub fn words(self) -> Result<impl Iterator<Item = Result<&'a str>>> {
+        self.leaf()?;
+        Ok(self.positional()?.iter().map(string))
+    }
+
     pub fn command(self, words: impl Iterator<Item = Result<&'a str>>) -> Result<Vec<String>> {
         let args = words
             .map(|word| word.map(str::to_owned))

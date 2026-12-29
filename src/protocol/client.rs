@@ -2,11 +2,11 @@ use crate::state::Nagi;
 use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
-        wayland_server::{Display, backend::ClientData},
+        wayland_server::{Client, Display, backend::ClientData},
     },
     wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
 };
-use std::{ffi::OsString, sync::Arc};
+use std::{ffi::OsString, os::unix::net::UnixStream, sync::Arc};
 
 // During wl_client_destroy a keyboard or pointer can outlive its client ID.
 // Never send leave to a sibling resource partway through that destruction.
@@ -17,6 +17,16 @@ pub(crate) struct DeferredFocus {
 }
 
 impl Nagi {
+    pub(crate) fn input_method_socket(&mut self) -> std::io::Result<UnixStream> {
+        let (server, socket) = UnixStream::pair()?;
+        let data = ClientState {
+            input_method: true,
+            ..Default::default()
+        };
+        self.display_handle.insert_client(server, Arc::new(data))?;
+        Ok(socket)
+    }
+
     pub(crate) fn init_wayland_listener(
         display: Display<Self>,
         event_loop: &mut EventLoop<Self>,
@@ -74,6 +84,13 @@ impl Nagi {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    input_method: bool,
 }
 
 impl ClientData for ClientState {}
+
+pub(crate) fn is_input_method(client: &Client) -> bool {
+    client
+        .get_data::<ClientState>()
+        .is_some_and(|state| state.input_method)
+}

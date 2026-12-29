@@ -47,6 +47,9 @@ pub(crate) fn append_scene(
     if let Some(icon) = scene.drag_icon() {
         append(&icon.surface, icon.origin(scale));
     }
+    if let Some((root, origin)) = scene.input_popup_tree() {
+        append(root, origin);
+    }
     for panel in scene.panels(true) {
         panel.trees(scale, &mut append);
     }

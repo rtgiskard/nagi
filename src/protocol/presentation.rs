@@ -35,6 +35,9 @@ impl Nagi {
                 )
             });
         }
+        if let Some((root, _)) = self.scene.input_popup_tree() {
+            send_frames_surface_tree(root, output, elapsed, None, surface_primary_scanout_output);
+        }
         for surface in self.scene.overlay_surfaces() {
             send_frames_surface_tree(
                 surface,
@@ -125,6 +128,9 @@ pub(crate) fn collect_feedback(
     };
     if let Some(icon) = scene.drag_icon() {
         take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
+    }
+    if let Some((root, _)) = scene.input_popup_tree() {
+        take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags);
     }
     for panel in scene.layers.mapped() {
         panel.roots(|root| {
