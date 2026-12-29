@@ -90,6 +90,7 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);
     }
+    ipc::listen(&mut state)?;
     // libseat may activate asynchronously. Only launch after successful
     // initialization and the initial DRM draw, never again on VT resume.
     let handle = event_loop.handle();
@@ -150,6 +151,7 @@ fn finish_dispatch(state: &mut Nagi) {
 fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::Child> {
     command
         .env_remove("WAYLAND_SOCKET")
+        .env_remove("NAGI_SOCKET")
         .env("WAYLAND_DISPLAY", &state.socket_name)
         .spawn()
 }

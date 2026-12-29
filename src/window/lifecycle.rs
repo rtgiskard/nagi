@@ -309,7 +309,7 @@ impl Nagi {
         self.invalidate_scene();
     }
 
-    fn resize_layout(&mut self, column: Option<usize>) {
+    pub(crate) fn resize_layout(&mut self, column: Option<usize>) {
         for (id, size) in self.scene.layout.sizes(column) {
             self.scene
                 .windows
@@ -388,7 +388,9 @@ impl Nagi {
         self.scene.invalidate_window(id, old, None, was_candidate);
         self.scene.leave(id);
         self.dismiss_window_popups(id);
-        self.scene.layout.remove_window(id);
+        if let Some(column) = self.scene.layout.remove_window(id) {
+            self.resize_layout(Some(column));
+        }
         if let Some(metrics) = &mut self.benchmark {
             metrics.remove_window(id);
         }

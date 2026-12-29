@@ -1,0 +1,481 @@
+use super::{Area, Column, DEFAULT_GAP, LayoutState, Tile, Width, bounded};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Resize {
+    PresetWidth(bool),
+    PresetHeight(bool),
+    WidthDelta(i32),
+    HeightDelta(i32),
+    WidthPercent(i32),
+    HeightPercent(i32),
+    SetWidth(i32),
+    SetHeight(i32),
+    WidthPixels(i32),
+    HeightPixels(i32),
+    ResetWidth,
+    ResetHeight,
+    FullWidth(Option<bool>),
+}
+
+impl Width {
+    fn fixed(px: i32) -> Self {
+        Self::Fixed(px.clamp(1, 100_000).into())
+    }
+
+    fn adjusted(current: f64, delta: i32) -> Self {
+        Self::fixed((current.round() as i32).saturating_add(delta))
+    }
+
+    fn percent(points: f64, max: f64) -> Self {
+        Self::Proportion(points.clamp(0., max) / 100.)
+    }
+
+    fn fraction(self, length: f64, gap: f64) -> f64 {
+        match self {
+            Self::Proportion(p) => p,
+            Self::Fixed(px) => (px + gap) / (length + gap).max(1.),
+        }
+    }
+
+    fn preset(self, length: f64, gap: f64, forward: bool) -> Self {
+        const PRESETS: [f64; 3] = [1. / 3., 0.5, 2. / 3.];
+        let current = self.fraction(length, gap);
+        // Automatic rows and fixed sizes may be one logical pixel off a preset.
+        // Proportions instead cycle by intent, even if every preset is clamped.
+        let tolerance = match self {
+            Self::Fixed(_) => 1. / (length + gap).max(1.),
+            Self::Proportion(_) => f64::EPSILON,
+        };
+        let next = if forward {
+            PRESETS
+                .into_iter()
+                .find(|&p| p > current + tolerance)
+                .unwrap_or(PRESETS[0])
+        } else {
+            PRESETS
+                .into_iter()
+                .rfind(|&p| p < current - tolerance)
+                .unwrap_or(PRESETS[2])
+        };
+        Self::Proportion(next)
+    }
+}
+
+impl LayoutState {
+    pub(crate) fn resize_focused(&mut self, change: Resize) -> bool {
+        let index = self.workspace.focused_column;
+        let Some(col) = self.workspace.columns.get_mut(index) else {
+            return false;
+        };
+        let area = self.area;
+        let width = col.width_intent();
+        let next = match change {
+            Resize::WidthDelta(0) | Resize::HeightDelta(0) => return false,
+            Resize::FullWidth(enable) => {
+                if enable == Some(col.full_width) {
+                    return false;
+                }
+                col.full_width = !col.full_width;
+                None
+            }
+            Resize::ResetWidth => Some(Width::initial(col.tiles[col.focused].limits)),
+            Resize::WidthPixels(delta) => Some(Width::adjusted(col.resolved, delta)),
+            Resize::HeightPixels(delta) => {
+                let size = Width::adjusted(col.tiles[col.focused].height, delta);
+                return col.set_height(area, Some(size));
+            }
+            Resize::SetWidth(px) => Some(Width::fixed(px)),
+            Resize::WidthPercent(p) => Some(Width::percent(p.into(), 1000.)),
+            Resize::WidthDelta(delta) => {
+                let points = width.fraction(area.width, area.gap) * 100.;
+                if points >= 1000. && delta > 0 {
+                    return false;
+                }
+                Some(Width::percent(points + f64::from(delta), 1000.))
+            }
+            Resize::PresetWidth(forward) => Some(width.preset(area.width, area.gap, forward)),
+            Resize::ResetHeight => return col.set_height(area, None),
+            Resize::SetHeight(px) => return col.set_height(area, Some(Width::fixed(px))),
+            Resize::HeightPercent(p) => {
+                return col.set_height(area, Some(Width::percent(p.into(), 100.)));
+            }
+            Resize::HeightDelta(delta) => {
+                let points = col.height_intent().fraction(area.height, col.row_gap(area)) * 100.;
+                let size = Width::percent(points + f64::from(delta), 100.);
+                return col.set_height(area, Some(size));
+            }
+            Resize::PresetHeight(forward) => {
+                let size = col
+                    .height_intent()
+                    .preset(area.height, col.row_gap(area), forward);
+                return col.set_height(area, Some(size));
+            }
+        };
+        if let Some(size) = next {
+            if !col.full_width && col.width == size {
+                return false;
+            }
+            col.full_width = false;
+            col.width = size;
+        }
+        let old = col.resolved;
+        col.arrange_width(area);
+        if old != col.resolved {
+            self.position_from(index + 1);
+        }
+        true
+    }
+}
+
+impl Column {
+    fn width_intent(&self) -> Width {
+        if self.full_width {
+            Width::Proportion(1.)
+        } else {
+            self.width
+        }
+    }
+
+    fn height_intent(&self) -> Width {
+        let tile = &self.tiles[self.focused];
+        match self.manual_height {
+            Some((id, size)) if tile.id == id => size,
+            _ => Width::Fixed(tile.height),
+        }
+    }
+
+    fn set_height(&mut self, area: Area, size: Option<Width>) -> bool {
+        let row = self.focused;
+        let id = self.tiles[row].id;
+        if let Some(size) = size {
+            if self.manual_height == Some((id, size)) {
+                return false;
+            }
+            if self.manual_height.is_some_and(|(old, _)| old != id) {
+                // Restore the previous manual row to the automatic pool. Use the
+                // mean as unit weight so that a new row gets an ordinary share.
+                let others = self.tiles.iter().filter(|t| t.id != id);
+                let mean = others.map(|t| t.height).sum::<f64>() / (self.tiles.len() - 1) as f64;
+                for tile in &mut self.tiles {
+                    tile.weight = tile.height / mean;
+                }
+            }
+            self.manual_height = Some((id, size));
+        } else if self.manual_height.is_some_and(|(old, _)| old == id) {
+            self.manual_height = None;
+        } else if self.tiles[row].weight == 1. {
+            return false;
+        }
+        self.tiles[row].weight = 1.;
+        self.arrange_heights(area);
+        true
+    }
+
+    pub(super) fn arrange(&mut self, area: Area) {
+        self.arrange_width(area);
+        self.arrange_heights(area);
+    }
+
+    fn arrange_width(&mut self, area: Area) {
+        let mut min = 1;
+        let mut max = 0;
+        for tile in &self.tiles {
+            min = min.max(tile.limits.min.w);
+            let limit = tile.limits.max.w;
+            if limit > 0 && (max == 0 || limit < max) {
+                max = limit;
+            }
+        }
+        self.resolved = bounded(self.width_intent().resolve(area), min, max);
+    }
+
+    fn row_gap(&self, area: Area) -> f64 {
+        DEFAULT_GAP.min(area.height / self.tiles.len() as f64)
+    }
+
+    fn arrange_heights(&mut self, area: Area) {
+        let gap = self.row_gap(area);
+        if let [tile] = self.tiles.as_mut_slice() {
+            let height = match self.manual_height {
+                Some((_, size)) => size.pixels(area.height, gap).min(area.height),
+                None => area.height,
+            };
+            tile.y = area.top;
+            tile.height = tile.bound_height(height);
+            return;
+        }
+
+        let mut left = (area.height - gap * (self.tiles.len() - 1) as f64).round();
+        let mut minimum = 0.;
+        let mut weight = 0.;
+        let mut manual = None;
+        for tile in &mut self.tiles {
+            if let Some((id, size)) = self.manual_height
+                && tile.id == id
+            {
+                manual = Some((tile, size));
+                continue;
+            }
+            tile.height = 0.;
+            minimum += f64::from(tile.limits.min.h.max(1));
+            weight += tile.weight;
+        }
+        if let Some((tile, size)) = manual {
+            // The user's target may consume spare space, never a sibling's minimum.
+            let target = size.pixels(area.height, gap).round().min(left - minimum);
+            tile.height = tile.bound_height(target);
+            left -= tile.height;
+        }
+        let unit = self.auto_height_unit(left, weight);
+        let mut y = area.top;
+        let mut remainder = 0.;
+        for tile in &mut self.tiles {
+            tile.y = y;
+            if tile.height == 0. {
+                let exact = unit * tile.weight + remainder;
+                tile.height = tile.bound_height(exact.round());
+                remainder = exact - tile.height;
+            }
+            y += tile.height + gap;
+        }
+    }
+
+    // Zero height marks an unresolved row. If clamping all shares needs extra
+    // room, only minimums are certain to bind; if it frees room, only maximums
+    // are. Pin that side and redistribute until the remaining shares fit.
+    fn auto_height_unit(&mut self, mut left: f64, mut weight: f64) -> f64 {
+        while weight > 0. {
+            let unit = left / weight;
+            let mut deficit = 0.;
+            let mut surplus = 0.;
+            for tile in self.tiles.iter().filter(|t| t.height == 0.) {
+                let share = unit * tile.weight;
+                let diff = tile.bound_height(share) - share;
+                deficit += diff.max(0.);
+                surplus += (-diff).max(0.);
+            }
+            if deficit == 0. && surplus == 0. {
+                return unit;
+            }
+            let bind_min = deficit >= surplus;
+            weight = 0.;
+            for tile in self.tiles.iter_mut().filter(|t| t.height == 0.) {
+                let share = unit * tile.weight;
+                let h = tile.bound_height(share);
+                if (bind_min && h > share) || (!bind_min && h < share) {
+                    tile.height = h;
+                    left -= h;
+                } else {
+                    weight += tile.weight;
+                }
+            }
+        }
+        0.
+    }
+}
+
+impl Tile {
+    fn bound_height(&self, value: f64) -> f64 {
+        bounded(value, self.limits.min.h, self.limits.max.h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LayoutState, Resize::*};
+    use crate::layout::Limits;
+    use crate::window::WindowId;
+
+    fn stack(count: u64) -> LayoutState {
+        let mut layout = LayoutState::default();
+        layout.set_viewport((1232., 800.).into());
+        for n in 1..=count {
+            layout.insert_window(WindowId::from_raw(n), Limits::default());
+            if n > 1 {
+                assert!(layout.consume_or_expel(false));
+            }
+        }
+        layout
+    }
+
+    fn heights(layout: &LayoutState) -> [f64; 3] {
+        [1, 2, 3].map(|n| layout.geometry(WindowId::from_raw(n)).unwrap().size.h)
+    }
+
+    #[test]
+    fn integral_percentages_and_oversized_fixed_widths_keep_their_direction() {
+        let mut l = stack(1);
+        l.resize_focused(SetWidth(13000));
+        assert!(!l.resize_focused(WidthDelta(10)));
+        assert_eq!(l.active_width(), Some(13000.));
+        l.set_viewport((1632., 800.).into());
+        l.resize_focused(WidthPercent(29));
+        assert_eq!(l.sizes(None).next().unwrap().1.unwrap().w, 448);
+    }
+
+    #[test]
+    fn overflowing_minimums_keep_focused_rows_visible_without_resizing() {
+        let mut l = stack(3);
+        for (index, h) in [(1, 400), (2, 400), (3, 100)] {
+            l.update_limits(
+                WindowId::from_raw(index),
+                Limits {
+                    min: (0, h).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let sizes = heights(&l);
+        for index in [3, 2, 1, 3] {
+            let id = WindowId::from_raw(index);
+            l.focus_window(id);
+            let rect = l.geometry(id).unwrap();
+            assert!(rect.loc.y >= 24. && rect.loc.y + rect.size.h <= 776.);
+            assert_eq!(heights(&l), sizes);
+        }
+    }
+
+    #[test]
+    fn presets_cycle_by_intent_even_at_a_client_limit() {
+        let id = WindowId::from_raw;
+        let mut l = stack(1);
+        l.insert_window(id(2), Limits::default());
+        l.focus_window(id(1));
+        l.update_limits(
+            id(1),
+            Limits {
+                max: (300, 0).into(),
+                ..Default::default()
+            },
+        );
+        assert!(l.resize_focused(PresetWidth(true)));
+        assert!(l.resize_focused(PresetWidth(true)));
+        assert_eq!(l.geometry(id(2)).unwrap().loc.x, 316.);
+        l.update_limits(id(1), Limits::default());
+        assert_eq!(l.geometry(id(2)).unwrap().loc.x, 400.);
+        l.resize_focused(PresetWidth(false));
+        assert_eq!(l.geometry(id(2)).unwrap().loc.x, 800.);
+        assert_eq!(l.geometry(id(2)).unwrap().size.w, 584.);
+    }
+
+    #[test]
+    fn full_width_restores_the_fixed_size_and_deltas_keep_proportion() {
+        let mut l = stack(1);
+        let id = l.focused_window().unwrap();
+        l.resize_focused(SetWidth(284));
+        l.resize_focused(FullWidth(None));
+        l.set_viewport((1632., 800.).into());
+        assert_eq!(l.geometry(id).unwrap().size.w, 1584.);
+        l.resize_focused(FullWidth(None));
+        assert_eq!(l.geometry(id).unwrap().size.w, 284.);
+        l.resize_focused(WidthDelta(10));
+        l.set_viewport((1232., 800.).into());
+        assert_eq!(l.geometry(id).unwrap().size.w, 329.);
+        l.resize_focused(FullWidth(None));
+        l.resize_focused(WidthDelta(-10));
+        assert_eq!(l.geometry(id).unwrap().size.w, 1064.);
+    }
+
+    #[test]
+    fn changing_the_manual_row_preserves_the_other_rows_ratio() {
+        let mut l = stack(3);
+        l.focus_window(WindowId::from_raw(2));
+        l.resize_focused(SetHeight(360));
+        assert_eq!(heights(&l), [180., 360., 180.]);
+        l.focus_window(WindowId::from_raw(3));
+        l.resize_focused(SetHeight(120));
+        assert_eq!(heights(&l), [200., 400., 120.]);
+        l.resize_focused(SetHeight(718));
+        assert_eq!(heights(&l), [1., 1., 718.]);
+        l.resize_focused(SetHeight(120));
+        assert_eq!(heights(&l), [200., 400., 120.]);
+        assert!(l.resize_focused(ResetHeight));
+        assert_eq!(heights(&l), [160., 320., 240.]);
+        assert!(!l.resize_focused(ResetHeight));
+    }
+
+    #[test]
+    fn row_presets_survive_rounding_and_reserve_sibling_minimums() {
+        let mut l = stack(3);
+        l.set_viewport((1200., 801.5).into());
+        assert_eq!(heights(&l), [241., 240., 241.]);
+        l.resize_focused(PresetHeight(false));
+        assert_eq!(heights(&l), [113., 112., 497.]);
+        l.update_limits(
+            WindowId::from_raw(1),
+            Limits {
+                min: (0, 400).into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(heights(&l), [400., 1., 321.]);
+        l.resize_focused(PresetHeight(false));
+        l.update_limits(WindowId::from_raw(1), Limits::default());
+        l.set_viewport((1200., 1032.).into());
+        assert_eq!(heights(&l), [234., 234., 484.]);
+        l.resize_focused(HeightDelta(10));
+        assert_eq!(heights(&l), [184., 184., 584.]);
+    }
+
+    #[test]
+    fn automatic_rows_redistribute_only_binding_constraints() {
+        let mut l = stack(3);
+        let id = WindowId::from_raw;
+        let mut min = Limits::default();
+        min.min.h = 300;
+        let mut max = Limits::default();
+        max.max.h = 60;
+        l.update_limits(id(1), min);
+        l.update_limits(id(2), max);
+        assert_eq!(heights(&l), [330., 60., 330.]);
+        min.min.h = 500;
+        max.max.h = 150;
+        l.update_limits(id(1), min);
+        l.update_limits(id(2), max);
+        assert_eq!(heights(&l), [500., 110., 110.]);
+        l.update_limits(id(3), min);
+        assert_eq!(heights(&l), [500., 1., 500.]);
+        l.update_limits(id(1), max);
+        l.update_limits(id(3), max);
+        assert_eq!(heights(&l), [150., 150., 150.]);
+    }
+
+    #[test]
+    fn relative_pixels_use_the_resolved_size_and_reset_restores_proportions() {
+        let mut l = stack(2);
+        let id = l.focused_window().unwrap();
+        let initial = l.geometry(id).unwrap().size;
+        assert!(l.resize_focused(HeightPixels(-64)));
+        assert!(l.resize_focused(WidthPixels(64)));
+        assert_eq!(
+            l.geometry(id).unwrap().size,
+            (initial.w + 64., initial.h - 64.).into()
+        );
+        assert!(l.resize_focused(ResetHeight));
+        assert!(l.resize_focused(ResetWidth));
+        assert_eq!(l.geometry(id).unwrap().size, initial);
+        assert!(l.resize_focused(FullWidth(Some(true))));
+        assert!(!l.resize_focused(FullWidth(Some(true))));
+        assert!(l.resize_focused(FullWidth(Some(false))));
+        assert_eq!(l.geometry(id).unwrap().size.w, initial.w);
+    }
+
+    #[test]
+    fn empty_zero_and_saturated_changes_are_noops() {
+        let mut l = stack(0);
+        assert!(!l.resize_focused(FullWidth(None)));
+        let id = WindowId::from_raw(1);
+        l.insert_window(id, Limits::default());
+        assert!(!l.resize_focused(HeightDelta(0)));
+        assert!(!l.resize_focused(ResetHeight));
+        assert!(l.resize_focused(WidthPercent(i32::MAX)));
+        assert!(!l.resize_focused(WidthDelta(1)));
+        assert!(l.resize_focused(HeightPercent(50)));
+        assert_eq!(l.geometry(id).unwrap().size, (11984., 368.).into());
+        assert!(l.resize_focused(SetHeight(i32::MIN)));
+        assert!(!l.resize_focused(SetHeight(1)));
+        assert_eq!(l.geometry(id).unwrap().size.h, 1.);
+        l.resize_focused(ResetHeight);
+        assert_eq!(l.geometry(id).unwrap().size.h, 752.);
+    }
+}

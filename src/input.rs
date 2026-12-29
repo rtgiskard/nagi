@@ -1,3 +1,4 @@
+mod bindings;
 mod press;
 
 pub(crate) use press::ButtonGrab;
@@ -18,7 +19,7 @@ use smithay::{
     utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
-use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit, state::Nagi};
+use crate::{backend::Backend, scene::Hit, state::Nagi};
 
 #[derive(Default, PartialEq)]
 enum Refresh {
@@ -437,10 +438,13 @@ impl Nagi {
                     return FilterResult::Forward;
                 }
                 filtered_press = true;
-                let sym = key.modified_sym();
+                // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n, and
+                // Shift changes the symbols for punctuation shortcuts.
+                let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
+                    return FilterResult::Forward;
+                };
+                let raw = sym.raw();
                 if direct && mods.ctrl && mods.alt {
-                    // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n.
-                    let raw = key.raw_latin_sym_or_raw_current_sym().unwrap_or(sym).raw();
                     match raw {
                         keysyms::KEY_F1..=keysyms::KEY_F12 => {
                             state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32)
@@ -458,26 +462,10 @@ impl Nagi {
                 {
                     return FilterResult::Forward;
                 }
-                let action = match sym {
-                    value if value == keysyms::KEY_Escape.into() => Some(Action::CloseFocused),
-                    value if value == keysyms::KEY_Left.into() => {
-                        Some(Action::Focus(FocusDirection::Left))
-                    }
-                    value if value == keysyms::KEY_Right.into() => {
-                        Some(Action::Focus(FocusDirection::Right))
-                    }
-                    value if value == keysyms::KEY_Up.into() => {
-                        Some(Action::Focus(FocusDirection::Up))
-                    }
-                    value if value == keysyms::KEY_Down.into() => {
-                        Some(Action::Focus(FocusDirection::Down))
-                    }
-                    _ => None,
-                };
-                if action.is_some() {
+                if let Some(action) = bindings::action(mods, raw) {
                     state.popup_trigger = None;
                     state.consumed_keys.push(code);
-                    FilterResult::Intercept(action)
+                    FilterResult::Intercept(Some(action))
                 } else {
                     FilterResult::Forward
                 }

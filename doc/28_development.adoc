@@ -35,8 +35,8 @@ Two default columns fit side by side including gaps and margins. Focus still
 centers a column, so its neighbors may be only partly visible. A column wider
 than the display aligns to the left instead.
 
-Use the arrow keys to switch columns and Escape to request that the focused
-window close. While a popup holds the keyboard grab, these keys go to the
+Use the arrow keys to switch columns or move between rows, and Escape to
+request that the focused window close. While a popup holds the keyboard grab, these keys go to the
 popup instead. Clicking or touching outside the grabbing client dismisses
 its menus without activating the window underneath. The next click or touch
 works normally. Unmapping a submenu returns keyboard focus to its parent.
@@ -61,6 +61,54 @@ then unplug it while the client is drawing. Check that the client survives
 and the original display resumes. Repeat with the cable change on another
 VT. Check `link_status` after a link failure: a `bad` link calls for a new
 modeset even if the connector and selected mode have not changed.
+
+[[window-actions]]
+== Arranging windows
+
+Use `nagi msg action NAME [ARGUMENT]` in either session. From outside Nagi, set
+`NAGI_SOCKET` to the absolute path printed at startup. An action reports
+`applied: false` if it cannot run, for example at the end of a row. A true
+result does not wait for a client to resize or close. Dismiss any grabbing
+popup before sending actions.
+
+[cols="2,3,4",options="header"]
+|===
+|Binding |Action |Effect
+|Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
+|Up / Down |`focus-window up`, `focus-window down` |Select another row.
+|Escape |`close-window` |Request close.
+|Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
+|Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
+|Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
+|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through thirds, half and two thirds.
+|Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
+|Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
+|Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
+|Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
+|Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
+|===
+
+For full column width, use `on` or
+`off` instead of `toggle` to request a specific state. If it already matches,
+the action returns `applied: false`.
+
+For `set-column-width` and `set-window-height`, specify logical pixels (up to
+100000) or a percentage (up to 1000% wide or 100% high). A leading sign
+changes the current size by pixels or percentage points. `reset` restores
+default column width or automatic row height. For example:
+
+[source,sh]
+----
+nagi msg action set-column-width 800
+nagi msg action set-window-height 40%
+nagi msg action set-column-width +10%
+nagi msg action set-window-height -64
+----
+
+Proportions account for gaps and margins and follow the output size. Only
+one row in each column has a manual height. Adjusting a different row shares
+the remaining space among the others using their previous relative heights.
+Client size limits can override the requested dimensions.
 
 [[drm-diagnostics]]
 == Inspecting a running DRM session

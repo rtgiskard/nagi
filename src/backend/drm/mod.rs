@@ -329,8 +329,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     {
         return Err("no enabled, usable output on the primary DRM card".into());
     }
-    state.draw_scanout()?;
-    crate::ipc::listen(state)
+    state.draw_scanout()
 }
 
 impl Active {

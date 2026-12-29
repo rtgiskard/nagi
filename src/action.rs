@@ -1,11 +1,103 @@
 use smithay::utils::SERIAL_COUNTER;
 
-use crate::{layout::FocusDirection, state::Nagi};
+use crate::{
+    layout::{FocusDirection, Resize},
+    state::Nagi,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     CloseFocused,
     Focus(FocusDirection),
+    Move(FocusDirection),
+    ConsumeOrExpel { right: bool },
+    Resize(Resize),
+}
+
+impl Action {
+    pub(crate) fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
+        use FocusDirection::*;
+        let Some(arg) = arg else {
+            return Some(match name {
+                "close-window" => Self::CloseFocused,
+                _ => return None,
+            });
+        };
+        let state = || match arg {
+            "on" => Some(Some(true)),
+            "off" => Some(Some(false)),
+            "toggle" => Some(None),
+            _ => None,
+        };
+        Some(match name {
+            "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
+            "focus-column" | "move-column" | "consume-or-expel" => {
+                let direction = match arg {
+                    "left" => Left,
+                    "right" => Right,
+                    _ => return None,
+                };
+                match name {
+                    "focus-column" => Self::Focus(direction),
+                    "move-column" => Self::Move(direction),
+                    _ => Self::ConsumeOrExpel {
+                        right: direction == Right,
+                    },
+                }
+            }
+            "focus-window" => match arg {
+                "up" => Self::Focus(Up),
+                "down" => Self::Focus(Down),
+                _ => return None,
+            },
+            "move-window" => Self::Move(match arg {
+                "up" => Up,
+                "down" => Down,
+                _ => return None,
+            }),
+            "set-column-width" => Self::Resize(size(arg, true)?),
+            "set-window-height" => Self::Resize(size(arg, false)?),
+            _ => return None,
+        })
+    }
+}
+
+fn size(arg: &str, width: bool) -> Option<Resize> {
+    use Resize::*;
+    match arg {
+        "next" | "previous" => {
+            return Some(if width {
+                PresetWidth(arg == "next")
+            } else {
+                PresetHeight(arg == "next")
+            });
+        }
+        "reset" => return Some(if width { ResetWidth } else { ResetHeight }),
+        _ => {}
+    }
+    let percent = arg.strip_suffix('%');
+    let n = percent.unwrap_or(arg).parse::<i32>().ok()?;
+    let limit = if percent.is_none() {
+        100_000
+    } else if width {
+        1000
+    } else {
+        100
+    };
+    if n == 0 || !(-limit..=limit).contains(&n) {
+        return None;
+    }
+    let relative = arg.starts_with(['+', '-']);
+    Some(match (width, percent.is_some(), relative) {
+        (true, true, true) => WidthDelta(n),
+        (false, true, true) => HeightDelta(n),
+        (true, true, false) => WidthPercent(n),
+        (false, true, false) => HeightPercent(n),
+        (true, false, true) => WidthPixels(n),
+        (false, false, true) => HeightPixels(n),
+        (true, false, false) => SetWidth(n),
+        (false, false, false) => SetHeight(n),
+    })
 }
 
 impl Nagi {
@@ -19,11 +111,56 @@ impl Nagi {
                     return false;
                 };
                 toplevel.send_close();
-                true
+                return true;
             }
-            Action::Focus(direction) => self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
-                layout.focus_direction(direction).is_some()
-            }),
+            Action::Focus(direction) => {
+                return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
+                    layout.focus_direction(direction).is_some()
+                });
+            }
+            Action::Move(direction) => {
+                if !self.scene.layout.move_focused(direction) {
+                    return false;
+                }
+                if matches!(direction, FocusDirection::Up | FocusDirection::Down) {
+                    self.resize_layout(Some(self.scene.layout.active_column()));
+                }
+            }
+            Action::ConsumeOrExpel { right } => {
+                let layout = &mut self.scene.layout;
+                let split = layout.active_rows() > 1;
+                if !layout.consume_or_expel(right) {
+                    return false;
+                }
+                let current = layout.active_column();
+                self.resize_layout(Some(current));
+                if split {
+                    self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
+                }
+            }
+            Action::Resize(change) => {
+                let layout = &mut self.scene.layout;
+                let old = layout.active_width();
+                if !layout.resize_focused(change) {
+                    return false;
+                }
+                let unchanged_width = !matches!(
+                    change,
+                    Resize::SetHeight(_)
+                        | Resize::HeightPixels(_)
+                        | Resize::HeightDelta(_)
+                        | Resize::HeightPercent(_)
+                        | Resize::PresetHeight(_)
+                        | Resize::ResetHeight
+                ) && old == layout.active_width();
+                if unchanged_width {
+                    return true;
+                }
+                self.resize_layout(Some(self.scene.layout.active_column()));
+            }
         }
+        self.invalidate_scene();
+        self.request_redraw();
+        true
     }
 }

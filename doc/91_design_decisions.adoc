@@ -16,8 +16,9 @@ The scene shares placement between rendering and input. Frame callbacks grant
 clients another drawing opportunity; presentation feedback requires a Winit
 swap or a completed DRM page flip. See <<DEC-017>> for the distinction.
 
-Direct sessions expose read-only link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
-Layer Shell, action IPC, multiple simultaneous outputs and custom shader effects
+Both sessions support link:28_development.adoc#window-actions[window actions over IPC].
+Direct sessions also expose link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
+Layer Shell, multiple simultaneous outputs and custom shader effects
 remain design targets.
 
 == Project direction
@@ -428,7 +429,7 @@ Status: retained.
 
 Keyboard bindings, pointer gestures, IPC requests, and command-line messages
 should all resolve to the same action definitions. Nagi should not maintain
-parallel implementations of `focus-column-left`, `toggle-tag`, or workspace
+parallel implementations of `focus-column left`, `tag toggle`, or workspace
 movement for each entry point.
 
 The command-line surface should follow niri's shallow help hierarchy:

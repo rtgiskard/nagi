@@ -1,3 +1,8 @@
+mod movement;
+mod sizing;
+
+pub(crate) use sizing::Resize;
+
 use smithay::utils::{Logical, Rectangle, Size};
 
 use crate::window::WindowId;
@@ -19,7 +24,7 @@ pub(crate) struct Limits {
     pub max: Size<i32, Logical>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Width {
     Proportion(f64),
     Fixed(f64),
@@ -35,9 +40,22 @@ impl Width {
     }
 
     fn resolve(self, area: Area) -> f64 {
+        self.pixels(area.width, area.gap)
+    }
+
+    fn pixels(self, length: f64, gap: f64) -> f64 {
         match self {
-            Self::Fixed(w) => w,
-            Self::Proportion(p) => ((area.width + area.gap) * p - area.gap).max(1.),
+            Self::Fixed(px) => px,
+            Self::Proportion(p) => {
+                let product = (length + gap) * p;
+                let value = (product - gap).max(1.);
+                // Avoid flooring a mathematically integral request one pixel short.
+                if (value - value.round()).abs() <= 4. * f64::EPSILON * product {
+                    value.round()
+                } else {
+                    value
+                }
+            }
         }
     }
 }
@@ -91,6 +109,8 @@ struct Column {
     tiles: Vec<Tile>,
     focused: usize,
     width: Width,
+    full_width: bool,
+    manual_height: Option<(WindowId, Width)>,
     x: f64,
     resolved: f64,
 }
@@ -105,80 +125,18 @@ fn bounded(value: f64, min: i32, max: i32) -> f64 {
 }
 
 impl Column {
-    fn arrange(&mut self, area: Area) {
-        if let [tile] = self.tiles.as_mut_slice() {
-            let limits = tile.limits;
-            self.resolved = bounded(self.width.resolve(area), limits.min.w, limits.max.w);
-            tile.y = area.top;
-            tile.height = bounded(area.height, limits.min.h, limits.max.h);
-            return;
-        }
-        let mut min = 1;
-        let mut max = 0;
-        for tile in &self.tiles {
-            min = min.max(tile.limits.min.w);
-            let limit = tile.limits.max.w;
-            if limit > 0 && (max == 0 || limit < max) {
-                max = limit;
-            }
-        }
-        self.resolved = bounded(self.width.resolve(area), min, max);
-        let count = self.tiles.len();
-        let gap = DEFAULT_GAP.min(area.height / count as f64);
-        let mut left = area.height - gap * (count - 1) as f64;
-        let mut weight = 0.;
-        for tile in &mut self.tiles {
-            tile.height = 0.;
-            weight += tile.weight;
-        }
-        // Resolve the binding side first: minimums reduce the remaining share,
-        // maximums increase it. A zero height denotes an unassigned tile.
-        for _ in 0..count {
-            let unit = left / weight;
-            let mut total = 0.;
-            for t in &self.tiles {
-                if t.height == 0. {
-                    total += bounded(unit * t.weight, t.limits.min.h, t.limits.max.h);
-                }
-            }
-            let mut changed = false;
-            let constrain_min = total >= left;
-            for t in &mut self.tiles {
-                if t.height != 0. {
-                    continue;
-                }
-                let share = unit * t.weight;
-                let h = bounded(share, t.limits.min.h, t.limits.max.h);
-                if (constrain_min && h > share) || (!constrain_min && h < share) {
-                    t.height = h;
-                    left -= h;
-                    weight -= t.weight;
-                    changed = true;
-                }
-            }
-            if !changed {
-                for t in &mut self.tiles {
-                    if t.height == 0. {
-                        t.height = unit * t.weight;
-                    }
-                }
-                break;
-            }
-        }
-        let mut y = area.top;
-        let mut remainder = 0.;
-        for t in &mut self.tiles {
-            t.y = y;
-            let exact = t.height + remainder;
-            t.height = bounded(exact.round(), t.limits.min.h, t.limits.max.h);
-            remainder = exact - t.height;
-            y += t.height + gap;
-        }
-    }
-
-    fn rect(&self, row: usize) -> Rectangle<f64, Logical> {
+    fn rect(&self, row: usize, area: Area) -> Rectangle<f64, Logical> {
         let t = &self.tiles[row];
-        Rectangle::new((self.x, t.y).into(), (self.resolved, t.height).into())
+        // A stack of minimum heights can exceed the display. Keep its selected
+        // row visible without redistributing sizes or issuing new configures.
+        let selected = &self.tiles[self.focused];
+        let shift = (selected.y - area.top + selected.height - area.height.round())
+            .max(0.)
+            .min(selected.y - area.top);
+        Rectangle::new(
+            (self.x, t.y - shift).into(),
+            (self.resolved, t.height).into(),
+        )
     }
 }
 
@@ -227,6 +185,8 @@ impl LayoutState {
             tiles: vec![Tile::new(id, limits)],
             focused: 0,
             width: Width::initial(limits),
+            full_width: false,
+            manual_height: None,
             x: 0.,
             resolved: 0.,
         };
@@ -250,14 +210,13 @@ impl LayoutState {
         index
     }
 
-    pub fn remove_window(&mut self, id: WindowId) -> bool {
-        let Some((column_index, window_index)) = self.find_window(id) else {
-            return false;
-        };
-
+    /// Return the surviving column that needs new client sizes, if any.
+    pub fn remove_window(&mut self, id: WindowId) -> Option<usize> {
+        let (column_index, window_index) = self.find_window(id).expect("mapped window");
         let column = &mut self.workspace.columns[column_index];
-        column.tiles.remove(window_index);
-        if column.tiles.is_empty() {
+        column.take_tile(window_index);
+        let empty = column.tiles.is_empty();
+        if empty {
             self.workspace.columns.remove(column_index);
             if self.workspace.columns.is_empty() {
                 self.workspace.focused_column = 0;
@@ -267,13 +226,28 @@ impl LayoutState {
                 self.workspace.focused_column -= 1;
             }
         } else {
-            if window_index < column.focused || column.focused == column.tiles.len() {
-                column.focused -= 1;
-            }
             column.arrange(self.area);
         }
         self.position_from(column_index);
-        true
+        (!empty).then_some(column_index)
+    }
+
+    pub fn active_column(&self) -> usize {
+        self.workspace.focused_column
+    }
+
+    pub fn active_width(&self) -> Option<f64> {
+        self.workspace
+            .columns
+            .get(self.active_column())
+            .map(|col| col.resolved)
+    }
+
+    pub fn active_rows(&self) -> usize {
+        self.workspace
+            .columns
+            .get(self.active_column())
+            .map_or(0, |c| c.tiles.len())
     }
 
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -373,7 +347,10 @@ impl LayoutState {
         let first = first.min(columns.len());
         let last = last.min(columns.len()).max(first);
         let positions = move |index: usize, row: usize| {
-            (columns[index].tiles[row].id, columns[index].rect(row))
+            (
+                columns[index].tiles[row].id,
+                columns[index].rect(row, self.area),
+            )
         };
         let front = (first..last)
             .contains(&active)
@@ -402,7 +379,7 @@ impl LayoutState {
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
         let (index, row) = self.find_window(id)?;
-        Some(self.workspace.columns[index].rect(row))
+        Some(self.workspace.columns[index].rect(row, self.area))
     }
 
     fn find_window(&self, id: WindowId) -> Option<(usize, usize)> {
@@ -588,7 +565,7 @@ mod tests {
     #[test]
     fn removing_a_window_repairs_the_focused_column() {
         let mut layout = layout();
-        assert!(layout.remove_window(WindowId::from_raw(3)));
+        layout.remove_window(WindowId::from_raw(3));
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(2)));
         assert!(layout.geometry(WindowId::from_raw(3)).is_none());
     }

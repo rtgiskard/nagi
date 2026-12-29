@@ -1,4 +1,4 @@
-use crate::{Result, state::Nagi};
+use crate::{Result, action::Action, state::Nagi};
 use serde_json::{Value, json};
 use smithay::reexports::calloop::{
     Interest, Mode, PostAction,
@@ -20,7 +20,18 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "Usage: nagi msg query drm|outputs [--json]\n       nagi msg stats [--warmup TIME] [--duration TIME] [--json]\nTIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
+const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
+       nagi msg query drm|outputs [--json]
+       nagi msg stats [--warmup TIME] [--duration TIME] [--json]
+Actions:
+  close-window
+  focus-column | move-column | consume-or-expel    left|right
+  focus-window                                    up|down
+  move-window                                     up|down
+  set-column-full-width  on|off|toggle
+  set-column-width | set-window-height            SIZE|next|previous|reset
+SIZE: logical pixels or percentage; a leading + or - makes a relative change.
+DRM only: query and stats. TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
 const LIMIT: u64 = 60_000;
 
 struct SocketPath(PathBuf);
@@ -132,6 +143,17 @@ fn serve(state: &Nagi, stream: UnixStream, client: Connection) -> Result<()> {
                 busy.set(false);
             } else if bytes != 0 {
                 match parse(&buf[..len]) {
+                    Some(Request::Action(action)) => {
+                        if state.popup_grab.as_ref().is_some_and(|g| !g.has_ended()) {
+                            reply(socket, json!({"error":"popup owns keyboard focus"}));
+                        } else {
+                            let applied = state.execute_action(action);
+                            reply(socket, json!({"applied":applied}));
+                        }
+                    }
+                    Some(_) if !state.direct_session() => {
+                        reply(socket, json!({"error":"DRM session required"}))
+                    }
                     Some(Request::Query(outputs)) => reply(socket, state.drm_query(outputs)),
                     Some(Request::Stats(_, _)) if busy.get() => {
                         reply(socket, json!({"error":"stats already pending"}))
@@ -187,6 +209,7 @@ fn serve(state: &Nagi, stream: UnixStream, client: Connection) -> Result<()> {
 }
 
 enum Request {
+    Action(Action),
     Query(bool),
     Stats(Duration, Duration),
 }
@@ -196,6 +219,13 @@ fn parse(buf: &[u8]) -> Option<Request> {
     match line {
         "drm" => Some(Request::Query(false)),
         "outputs" => Some(Request::Query(true)),
+        _ if line.starts_with("action ") => {
+            let action = line.strip_prefix("action ")?;
+            let (name, arg) = action
+                .split_once(' ')
+                .map_or((action, None), |(name, arg)| (name, Some(arg)));
+            Action::parse(name, arg).map(Request::Action)
+        }
         _ => {
             let (warm, duration) = line.strip_prefix("stats ")?.split_once(' ')?;
             let warm = warm.parse::<u64>().ok()?;
@@ -226,6 +256,24 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         Some("-h" | "--help") => {
             println!("{HELP}");
             return Ok(());
+        }
+        Some("action") => {
+            let name = args.next().ok_or(HELP)?;
+            let name = name.to_str().ok_or(HELP)?;
+            let arg = args.next();
+            let arg = match arg.as_deref() {
+                Some(v) if v == "--json" => {
+                    json_out = true;
+                    None
+                }
+                Some(v) => Some(v.to_str().ok_or(HELP)?),
+                None => None,
+            };
+            Action::parse(name, arg).ok_or(HELP)?;
+            match arg {
+                Some(arg) => format!("action {name} {arg}"),
+                None => format!("action {name}"),
+            }
         }
         Some("query") => match args.next().as_deref().and_then(OsStr::to_str) {
             Some(q @ ("drm" | "outputs")) => q.to_owned(),
@@ -317,6 +365,34 @@ fn print_human(value: &Value, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn action_sizes_distinguish_absolute_values_from_deltas() {
+        use crate::layout::Resize;
+        for (arg, change) in [
+            ("37%", Resize::WidthPercent(37)),
+            ("+37%", Resize::WidthDelta(37)),
+            ("-37%", Resize::WidthDelta(-37)),
+            ("37", Resize::SetWidth(37)),
+            ("+37", Resize::WidthPixels(37)),
+            ("-37", Resize::WidthPixels(-37)),
+        ] {
+            assert!(
+                matches!(parse(format!("action set-column-width {arg}\n").as_bytes()), Some(Request::Action(Action::Resize(value))) if value == change)
+            );
+        }
+        for arg in [
+            "-100001",
+            "+0",
+            "0%",
+            "+0%",
+            "101%",
+            "100001",
+            "800\naction close-window",
+        ] {
+            assert!(parse(format!("action set-window-height {arg}\n").as_bytes()).is_none());
+        }
+    }
+
     #[test]
     fn reject_excessive_times_instead_of_silently_shortening() {
         assert_eq!(millis("60s"), Some(60000));

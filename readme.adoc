@@ -30,7 +30,8 @@ libudev, libseat and libinput. Running Nagi requires EGL/GLES.
 
 Try Nagi inside Wayland or X11 before starting a direct DRM session from a
 Linux VT. See link:doc/28_development.adoc[Building and development] for
-commands, session controls and benchmarks.
+commands, link:doc/28_development.adoc#window-actions[window shortcuts and IPC],
+session controls and benchmarks.
 
 Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].
 
