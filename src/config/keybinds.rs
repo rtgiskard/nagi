@@ -86,6 +86,7 @@ pub(crate) struct Program(usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub action: Action,
+    pub repeat: bool,
     cooldown: Option<usize>,
 }
 
@@ -93,6 +94,7 @@ impl Binding {
     pub fn once(action: Action) -> Self {
         Self {
             action,
+            repeat: false,
             cooldown: None,
         }
     }
@@ -140,6 +142,13 @@ impl Keybinds {
         true
     }
 
+    pub fn repeat_at(&self, binding: Binding, deadline: Instant) -> Instant {
+        binding
+            .cooldown
+            .and_then(|i| self.cooldowns[i].ready)
+            .map_or(deadline, |ready| ready.max(deadline))
+    }
+
     pub(crate) fn command(&self, program: Program) -> std::process::Command {
         crate::session::configured_command(&self.programs[program.0])
     }
@@ -169,17 +178,19 @@ impl Group for Keybinds {
             return Err(error(setting.span(), "duplicate shortcut"));
         }
         let mut wrap = None;
+        let mut repeat = None;
         let mut cooldown = None;
         let (name, args) = setting.binding(|key, span, entry| {
+            let boolean = || {
+                entry
+                    .value()
+                    .as_bool()
+                    .ok_or_else(|| error(entry.span(), "expected #true or #false"))
+            };
             match key {
-                "wrap" => {
-                    wrap = Some(
-                        entry
-                            .value()
-                            .as_bool()
-                            .ok_or_else(|| error(entry.span(), "expected #true or #false"))?,
-                    )
-                }
+                "wrap" => wrap = Some(boolean()?),
+                "repeat" if matches!(chord.key, Key::Symbol(_)) => repeat = Some(boolean()?),
+                "repeat" => return Err(error(span, "only keyboard shortcuts can repeat")),
                 "cooldown-ms" => cooldown = Some(setting.checked_integer(entry, u16::MAX)?),
                 _ => return Err(error(span, "unknown shortcut option")),
             }
@@ -192,7 +203,7 @@ impl Group for Keybinds {
                 self.programs.push(args);
                 Some(Action::Spawn(index))
             }
-            ("unbind", []) if wrap.is_none() && cooldown.is_none() => None,
+            ("unbind", []) if wrap.is_none() && cooldown.is_none() && repeat.is_none() => None,
             (_, [_, extra, ..]) => return Err(error(extra.span(), "unexpected action argument")),
             _ => {
                 let arg = args.first().map(argument).transpose()?;
@@ -213,7 +224,11 @@ impl Group for Keybinds {
                 });
                 index
             });
-            Binding { action, cooldown }
+            Binding {
+                action,
+                cooldown,
+                repeat: repeat.unwrap_or(false),
+            }
         });
         self.has_wheel |= binding.is_some() && !matches!(chord.key, Key::Symbol(_));
         self.overrides.insert(chord, binding);
@@ -269,7 +284,15 @@ mod tests {
 
     #[test]
     fn cooldowns_belong_to_chords_and_do_not_slide_on_suppression() {
-        let mut keys = Config::parse("keybinds { Alt+Tab focus-window down wrap=#true cooldown-ms=100; Alt+WheelScrollDown focus-window down cooldown-ms=80 wrap=#true; }".into()).unwrap().keybinds;
+        let mut keys = Config::parse(
+            "keybinds {
+                Alt+Tab focus-window down wrap=#true cooldown-ms=100 repeat=#true
+                Alt+WheelScrollDown focus-window down cooldown-ms=80 wrap=#true
+            }"
+            .into(),
+        )
+        .unwrap()
+        .keybinds;
         let mods = ModifiersState {
             alt: true,
             ..Default::default()
@@ -281,6 +304,12 @@ mod tests {
         assert!(keys.admit(tab, || start));
         assert!(keys.admit(wheel, || start));
         let later = start + Duration::from_millis(80);
+        assert_eq!(
+            keys.repeat_at(tab, later),
+            start + Duration::from_millis(100)
+        );
+        let delay = start + Duration::from_millis(280);
+        assert_eq!(keys.repeat_at(tab, delay), delay);
         assert!(!keys.admit(tab, || later));
         assert!(keys.admit(wheel, || later));
         assert!(keys.admit(tab, || start + Duration::from_millis(100)));
@@ -293,6 +322,11 @@ mod tests {
             "Mod+WheelScrollDown focus-column left cooldown-ms=-1",
             "Mod+WheelScrollUp focus-column left cooldown-ms=65536",
             "Alt+Tab unbind cooldown-ms=1",
+            "Alt+Tab unbind repeat=#false",
+            "Mod+WheelScrollDown focus-column left repeat=#true",
+            "Mod+WheelScrollUp focus-column right repeat=#false",
+            "Super+h focus-column left repeat=1",
+            "Super+h focus-column right repeat=#true repeat=#false",
             "Alt+Tab focus-window down cooldown-ms=80 cooldown-ms=90",
             "Alt+Tab focus-window cooldown-ms=80 down",
             "Alt+Tab focus-window down wrap=1",

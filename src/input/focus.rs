@@ -90,11 +90,12 @@ impl Nagi {
         {
             self.selected_layer = None;
         }
-        let target = self
-            .scene
-            .exclusive_layer()
-            .or(self.selected_layer.as_ref())
-            .cloned()
+        let layer = self.scene.exclusive_layer().cloned();
+        if layer.is_some() {
+            self.cancel_key_repeat();
+        }
+        let target = layer
+            .or_else(|| self.selected_layer.clone())
             .map(Target::Layer)
             .or_else(|| self.scene.layout.focused_window().map(Target::Window));
         self.set_keyboard_root(target, serial);

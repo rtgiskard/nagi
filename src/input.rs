@@ -8,17 +8,23 @@ pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
         PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, keysyms},
+        keyboard::{FilterResult, ModifiersState, keysyms},
         pointer::{
             AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, PointerHandle,
             RelativeMotionEvent,
         },
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
     utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
@@ -28,7 +34,13 @@ use crate::{
     scene::{Hit, Target},
     state::Nagi,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+pub(crate) struct KeyRepeat {
+    code: Keycode,
+    mods: ModifiersState,
+    token: RegistrationToken,
+}
 
 // Popups and activation both need the actual recipient, not the server's
 // most recent serial (which may be a motion or a configure).
@@ -286,6 +298,34 @@ impl Nagi {
                 .is_some_and(|grab| !grab.has_ended())
     }
 
+    pub(crate) fn cancel_key_repeat(&mut self) {
+        if let Some(repeat) = self.key_repeat.take() {
+            self.events.remove(repeat.token);
+        }
+    }
+
+    fn start_key_repeat(&mut self, code: Keycode, mods: ModifiersState, binding: Binding) {
+        let (rate, delay) = self.seat.get_keyboard().unwrap().repeat_info();
+        if rate == 0 || self.shortcuts_blocked() {
+            return;
+        }
+        let period = Duration::from_secs_f64(1. / f64::from(rate));
+        let first = self.keybinds.repeat_at(
+            binding,
+            Instant::now() + Duration::from_millis(delay as u64),
+        );
+        let timer = Timer::from_deadline(first);
+        let result = self.events.insert_source(timer, move |_, _, state| {
+            // Never replay missed ticks after the event loop has been busy.
+            state.trigger(binding);
+            TimeoutAction::ToInstant(state.keybinds.repeat_at(binding, Instant::now() + period))
+        });
+        match result {
+            Ok(token) => self.key_repeat = Some(KeyRepeat { code, mods, token }),
+            Err(err) => self.fail(err.into()),
+        }
+    }
+
     fn trigger(&mut self, binding: Binding) {
         if self.keybinds.admit(binding, Instant::now) {
             self.execute_action(binding.action);
@@ -466,6 +506,7 @@ impl Nagi {
     }
 
     pub(crate) fn suspend_input(&mut self) {
+        self.cancel_key_repeat();
         self.input_trigger = None;
         self.pointer_state.scroll = ScrollScale::default();
         self.cancel_pointer_drag();
@@ -522,6 +563,14 @@ impl Nagi {
             serial,
             time,
             |state, mods, key| {
+                // Smithay calls the filter only for actual key transitions.
+                if state
+                    .key_repeat
+                    .as_ref()
+                    .is_some_and(|held| pressed || held.code == code || held.mods != *mods)
+                {
+                    state.cancel_key_repeat();
+                }
                 if let Some(index) = state.consumed_keys.iter().position(|key| *key == code) {
                     if !pressed {
                         state.consumed_keys.swap_remove(index);
@@ -553,9 +602,9 @@ impl Nagi {
                 if state.shortcuts_blocked() {
                     return FilterResult::Forward;
                 }
-                if let Some(action) = bindings::resolve(&state.keybinds, mods, raw) {
+                if let Some(binding) = bindings::resolve(&state.keybinds, mods, raw) {
                     state.consumed_keys.push(code);
-                    FilterResult::Intercept(Some(action))
+                    FilterResult::Intercept(Some((binding, *mods)))
                 } else {
                     FilterResult::Forward
                 }
@@ -577,8 +626,11 @@ impl Nagi {
                     .map(|target| InputTrigger::new(serial, target));
             }
         }
-        if let Some(binding) = action.flatten() {
+        if let Some((binding, mods)) = action.flatten() {
             self.trigger(binding);
+            if binding.repeat {
+                self.start_key_repeat(code, mods, binding);
+            }
         }
     }
 }

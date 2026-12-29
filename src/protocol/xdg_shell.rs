@@ -178,6 +178,7 @@ impl XdgShellHandler for Nagi {
                 grab.current_grab(),
                 smithay::utils::SERIAL_COUNTER.next_serial(),
             );
+            self.cancel_key_repeat();
             self.popup_grab = Some(grab);
             self.reroute_pointer();
         }

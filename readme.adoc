@@ -134,7 +134,7 @@ without replacing the others:
 ----
 keybinds {
     Super+Return spawn "foot"
-    Super+h focus-column left
+    Super+h focus-column left repeat=#true cooldown-ms=80
     Super+Shift+h set-column-width "-10%"
     Mod+Ctrl+Up move-workspace up
     Alt+Tab focus-window down wrap=#true cooldown-ms=100
@@ -152,6 +152,11 @@ is intercepted even while typing. `unbind` passes the combination through.
 trackpad gestures. A bound direction consumes the scroll even at a layout
 boundary. Unbound directions and horizontal scrolling still reach applications.
 `scroll-factor` scales client scrolling, not shortcut steps.
+
+Keyboard bindings fire once per press. Add `repeat=#true` to repeat a held
+shortcut using the keyboard delay and rate below. Releasing the key or a
+required modifier, pressing another key, or losing session focus stops it.
+Wheel bindings do not accept `repeat`.
 
 `cooldown-ms` sets the minimum interval between triggers of one binding
 (0–65535 ms, default 0). Suppressed input does not extend the interval or
