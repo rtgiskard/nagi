@@ -89,7 +89,12 @@ impl Floating {
         self.rect.loc != old
     }
 
-    pub(super) fn resize(&mut self, change: Resize, bounds: Rectangle<f64, Logical>) -> bool {
+    pub(super) fn resize(
+        &mut self,
+        change: Resize,
+        bounds: Rectangle<f64, Logical>,
+        options: &crate::config::layout::LayoutConfig,
+    ) -> bool {
         let old = (self.width, self.height);
         let available = bounds.size;
         let delta = |size: f64, length: f64, n: i32| {
@@ -103,10 +108,14 @@ impl Floating {
             Resize::WidthDelta(n) => self.width = delta(self.rect.size.w, available.w, n),
             Resize::HeightDelta(n) => self.height = delta(self.rect.size.h, available.h, n),
             Resize::PresetWidth(forward) => {
-                self.width = self.width.preset(available.w, 0., forward)
+                self.width =
+                    self.width
+                        .preset(&options.preset_column_widths, available.w, 0., forward)
             }
             Resize::PresetHeight(forward) => {
-                self.height = self.height.preset(available.h, 0., forward)
+                self.height =
+                    self.height
+                        .preset(&options.preset_window_heights, available.h, 0., forward)
             }
             Resize::WidthPixels(n) => self.width = Width::adjusted(self.rect.size.w, n),
             Resize::HeightPixels(n) => self.height = Width::adjusted(self.rect.size.h, n),
@@ -132,19 +141,37 @@ mod tests {
         let tile = Tile::new(WindowId::from_raw(1), Default::default());
         let output = Rectangle::from_size((500., 400.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
-        f.resize(Resize::WidthPixels(-30), output);
-        f.resize(Resize::HeightPixels(-50), output);
+        let options = Default::default();
+        f.resize(Resize::WidthPixels(-30), output, &options);
+        f.resize(Resize::HeightPixels(-50), output, &options);
         assert_eq!(f.rect.size, (470., 350.).into());
-        f.resize(Resize::ResetWidth, output);
+        f.resize(Resize::ResetWidth, output, &options);
         f.reflow(Rectangle::from_size((900., 700.).into()));
         assert_eq!(f.rect.size, (650., 350.).into());
+    }
+
+    #[test]
+    fn floating_presets_use_the_whole_work_area_on_each_axis() {
+        let tile = Tile::new(WindowId::from_raw(1), Default::default());
+        let output = Rectangle::from_size((1000., 800.).into());
+        let mut f = Floating::new(tile, (650., 440.).into(), output);
+        let options = crate::config::layout::LayoutConfig {
+            preset_column_widths: vec![Width::Proportion(0.7)].into(),
+            preset_window_heights: vec![Width::Fixed(280.)].into(),
+            ..Default::default()
+        };
+        assert!(f.resize(Resize::PresetWidth(true), output, &options));
+        assert!(f.resize(Resize::PresetHeight(false), output, &options));
+        assert_eq!(f.rect.size, (700., 280.).into());
+        assert!(!f.resize(Resize::PresetWidth(false), output, &options));
     }
     #[test]
     fn smaller_outputs_and_temporary_limits_do_not_destroy_size_intent() {
         let tile = Tile::new(WindowId::from_raw(1), Default::default());
         let output = Rectangle::from_size((1000., 800.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
-        f.resize(Resize::HeightPercent(50), output);
+        let options = Default::default();
+        f.resize(Resize::HeightPercent(50), output, &options);
         f.reflow(Rectangle::from_size((500., 500.).into()));
         assert_eq!(f.rect.size, (500., 250.).into());
         assert_eq!(f.rect.loc.x, 0.);
@@ -157,7 +184,7 @@ mod tests {
         assert_eq!(f.rect.size, (650., 400.).into());
         assert!(f.move_by(FocusDirection::Right, output));
         assert_eq!(f.rect.loc.x, 48.);
-        f.resize(Resize::ResetHeight, output);
+        f.resize(Resize::ResetHeight, output, &options);
         assert_eq!(f.rect.size.h, 440.);
     }
 }

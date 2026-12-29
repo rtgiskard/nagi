@@ -1,4 +1,4 @@
-use super::{Area, Column, DEFAULT_GAP, LayoutState, Tile, Width, bounded};
+use super::{Area, Column, LayoutState, Tile, Width, bounded};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Resize {
@@ -37,27 +37,32 @@ impl Width {
         }
     }
 
-    pub(super) fn preset(self, length: f64, gap: f64, forward: bool) -> Self {
-        const PRESETS: [f64; 3] = [1. / 3., 0.5, 2. / 3.];
-        let current = self.fraction(length, gap);
-        // Automatic rows and fixed sizes may be one logical pixel off a preset.
-        // Proportions instead cycle by intent, even if every preset is clamped.
-        let tolerance = match self {
-            Self::Fixed(_) => 1. / (length + gap).max(1.),
-            Self::Proportion(_) => f64::EPSILON,
-        };
-        let next = if forward {
-            PRESETS
-                .into_iter()
-                .find(|&p| p > current + tolerance)
-                .unwrap_or(PRESETS[0])
+    pub(super) fn preset(self, presets: &[Self], length: f64, gap: f64, forward: bool) -> Self {
+        // Match intent first: distinct presets may resolve to the same pixels.
+        if let Some(index) = presets.iter().position(|&size| size == self) {
+            return if forward {
+                presets[(index + 1) % presets.len()]
+            } else {
+                presets[(index + presets.len() - 1) % presets.len()]
+            };
+        }
+        // A manually resized window or an automatic row can be one pixel off.
+        let current = self.pixels(length, gap);
+        let tolerance = if matches!(self, Self::Fixed(_)) {
+            1.
         } else {
-            PRESETS
-                .into_iter()
-                .rfind(|&p| p < current - tolerance)
-                .unwrap_or(PRESETS[2])
+            0.
         };
-        Self::Proportion(next)
+        let mut sizes = presets.iter().copied();
+        if forward {
+            sizes
+                .find(|p| p.pixels(length, gap) > current + tolerance)
+                .unwrap_or(presets[0])
+        } else {
+            sizes
+                .rfind(|p| p.pixels(length, gap) < current - tolerance)
+                .unwrap_or(presets[presets.len() - 1])
+        }
     }
 }
 
@@ -93,7 +98,12 @@ impl LayoutState {
                 }
                 Some(Width::percent(points + f64::from(delta), 1000.))
             }
-            Resize::PresetWidth(forward) => Some(width.preset(area.width, area.gap, forward)),
+            Resize::PresetWidth(forward) => Some(width.preset(
+                &self.options.preset_column_widths,
+                area.width,
+                area.gap,
+                forward,
+            )),
             Resize::ResetHeight => return col.set_height(area, None),
             Resize::SetHeight(px) => return col.set_height(area, Some(Width::fixed(px))),
             Resize::HeightPercent(p) => {
@@ -105,9 +115,12 @@ impl LayoutState {
                 return col.set_height(area, Some(size));
             }
             Resize::PresetHeight(forward) => {
-                let size = col
-                    .height_intent()
-                    .preset(area.height, col.row_gap(area), forward);
+                let size = col.height_intent().preset(
+                    &self.options.preset_window_heights,
+                    area.height,
+                    col.row_gap(area),
+                    forward,
+                );
                 return col.set_height(area, Some(size));
             }
         };
@@ -219,7 +232,7 @@ impl Column {
     }
 
     fn row_gap(&self, area: Area) -> f64 {
-        DEFAULT_GAP.min(area.height / self.tiles.len() as f64)
+        area.row_gap.min(area.height / self.tiles.len() as f64)
     }
 
     fn row_space(&self, area: Area, gap: f64) -> f64 {
@@ -395,6 +408,27 @@ mod tests {
             assert!(rect.loc.y >= 24. && rect.loc.y + rect.size.h <= 776.);
             assert_eq!(heights(&l), sizes);
         }
+    }
+
+    #[test]
+    fn mixed_presets_keep_their_order_across_equal_sizes_and_output_changes() {
+        let mut l = stack(1);
+        l.options.preset_column_widths = vec![
+            super::Width::Fixed(584.),
+            super::Width::Proportion(0.5),
+            super::Width::Fixed(300.),
+        ]
+        .into();
+        assert!(l.resize_focused(PresetWidth(false)));
+        assert_eq!(l.active_width(), Some(584.));
+        l.set_viewport((1632., 800.).into());
+        assert_eq!(l.active_width(), Some(584.));
+        assert!(l.resize_focused(PresetWidth(true)));
+        assert_eq!(l.active_width(), Some(784.));
+        assert!(l.resize_focused(PresetWidth(true)));
+        assert_eq!(l.active_width(), Some(300.));
+        assert!(l.resize_focused(PresetWidth(true)));
+        assert_eq!(l.active_width(), Some(584.));
     }
 
     #[test]

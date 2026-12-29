@@ -161,10 +161,25 @@ startup IDs inherited from the parent desktop to session children.
 [source,kdl]
 ----
 layout {
-    center-focused-column "on-overflow"
-    always-center-single-column
+    gaps 2
+    struts top=2 bottom=4 left=8 right=8
+    center-focused-column never
+    preset-column-widths "28%" "40%" "50%" "70%" "100%"
+    preset-window-heights "28%" "50%" "70%" "100%"
 }
 ----
+
+`gaps` separates tiles and leaves the same space at the outer edges. `struts`
+adds extra space inside the area left by panels. Both use logical pixels.
+The defaults are a 16-pixel gap and 8 extra pixels on each edge. When you
+specify `struts`, omitted sides are zero. Margins shrink on small outputs to
+leave at least half of each dimension for tiling. Floating and maximized
+windows use the panel-adjusted area without these margins.
+
+Width and height presets accept percentages or positive integer pixel sizes.
+`next` and `previous` cycle in the order given, including for floating windows.
+The default steps are one third, one half and two thirds. See the
+link:doc/28_development.adoc#window-actions[window actions] for size limits.
 
 `always` (default) centers the focused column. `never` scrolls only enough
 to bring it into view. `on-overflow` centers it when it cannot fit alongside

@@ -90,7 +90,7 @@ impl LayoutState {
             .floating
             .last_mut()
             .unwrap()
-            .resize(change, self.work_area)
+            .resize(change, self.work_area, &self.options)
     }
 
     // Projection subtracts the *sampled* view from every anchor. Use that

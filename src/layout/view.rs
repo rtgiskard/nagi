@@ -21,7 +21,10 @@ impl LayoutState {
         let Some(col) = self.workspace.columns.get(self.active_column()) else {
             return false;
         };
-        let x = self.work_area.loc.x + ((self.work_area.size.w - col.resolved) / 2.).max(0.);
+        let x = (self.area.left + (self.area.width - col.resolved) / 2.).clamp(
+            self.work_area.loc.x,
+            self.work_area.loc.x + (self.work_area.size.w - col.resolved).max(0.),
+        );
         if self.workspace.screen_x == x {
             return false;
         }

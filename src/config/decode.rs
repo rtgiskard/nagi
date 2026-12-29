@@ -188,9 +188,13 @@ impl<'a> Setting<'a> {
         Ok((string(action)?, args))
     }
 
-    pub fn words(self) -> Result<impl Iterator<Item = Result<&'a str>>> {
+    pub fn list(self) -> Result<&'a [KdlEntry]> {
         self.leaf()?;
-        Ok(self.positional()?.iter().map(string))
+        self.positional()
+    }
+
+    pub fn words(self) -> Result<impl Iterator<Item = Result<&'a str>>> {
+        Ok(self.list()?.iter().map(string))
     }
 
     pub fn command(self, words: impl Iterator<Item = Result<&'a str>>) -> Result<Vec<String>> {
@@ -286,7 +290,13 @@ impl<'a> Setting<'a> {
     where
         T: TryFrom<i128> + Into<i128>,
     {
-        let entry = self.argument()?;
+        self.checked_integer(self.argument()?, max)
+    }
+
+    pub fn checked_integer<T>(self, entry: &KdlEntry, max: T) -> Result<T>
+    where
+        T: TryFrom<i128> + Into<i128>,
+    {
         let max = max.into();
         entry
             .value()

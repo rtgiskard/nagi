@@ -18,9 +18,6 @@ use smithay::utils::{Logical, Rectangle, Size};
 
 use crate::window::WindowId;
 
-const DEFAULT_GAP: f64 = 16.0;
-const DEFAULT_MARGIN: f64 = 24.0;
-
 pub(crate) enum Reflow {
     Column(usize),
     Floating,
@@ -41,7 +38,7 @@ pub(crate) struct Limits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Width {
+pub(crate) enum Width {
     Proportion(f64),
     Fixed(f64),
 }
@@ -83,22 +80,38 @@ struct Area {
     left: f64,
     top: f64,
     gap: f64,
+    row_gap: f64,
 }
 
 impl Area {
-    fn new(work_area: Rectangle<f64, Logical>) -> Self {
-        let size = work_area.size;
-        let width = (size.w - 2. * DEFAULT_MARGIN).max(size.w / 2.);
-        let height = (size.h - 2. * DEFAULT_MARGIN)
-            .max(size.h / 2.)
-            .max(1.)
-            .min(size.h);
+    fn new(
+        work_area: Rectangle<f64, Logical>,
+        options: &crate::config::layout::LayoutConfig,
+    ) -> Self {
+        let gap = f64::from(options.gaps);
+        let struts = &options.struts;
+        // On small outputs shrink opposite margins together, keeping at least
+        // half the span for tiles and preserving asymmetric reservations.
+        let inset = |span: f64, start: u16, end: u16| {
+            let near = f64::from(start) + gap;
+            let total = near + f64::from(end) + gap;
+            let available = (span - total).max(span / 2.).max(1.).min(span);
+            let offset = if total > 0. {
+                (span - available) * near / total
+            } else {
+                0.
+            };
+            (offset, available)
+        };
+        let (left, width) = inset(work_area.size.w, struts.left, struts.right);
+        let (top, height) = inset(work_area.size.h, struts.top, struts.bottom);
         Self {
             width,
             height,
-            left: work_area.loc.x + (size.w - width) / 2.,
-            top: work_area.loc.y + (size.h - height) / 2.,
-            gap: DEFAULT_GAP.min(size.w / 4.),
+            left: work_area.loc.x + left,
+            top: work_area.loc.y + top,
+            gap: gap.min(work_area.size.w / 4.),
+            row_gap: gap,
         }
     }
 }
@@ -233,7 +246,7 @@ impl LayoutState {
             return false;
         }
         self.work_area = area;
-        self.area = Area::new(area);
+        self.area = Area::new(area, &self.options);
         self.reflow_workspace();
         true
     }
@@ -568,10 +581,57 @@ mod tests {
             .geometry(WindowId::from_raw(3))
             .expect("focused geometry");
         assert!(focused.loc.x > first.loc.x);
-        assert_eq!(
-            2. * focused.size.w + super::DEFAULT_GAP + 2. * super::DEFAULT_MARGIN,
-            1200.
-        );
+        assert_eq!(2. * focused.size.w + layout.area.gap, layout.area.width);
+    }
+
+    #[test]
+    fn asymmetric_margins_follow_the_usable_area_but_do_not_shrink_maximization() {
+        let mut l = LayoutState::default();
+        l.options.gaps = 2;
+        l.options.struts = crate::config::layout::Struts {
+            top: 2,
+            bottom: 4,
+            left: 8,
+            right: 28,
+        };
+        let bounds = super::Rectangle::new((40.5, 30.25).into(), (1040., 810.).into());
+        l.set_work_area(bounds);
+        let id = WindowId::from_raw;
+        l.insert_window(id(1), Default::default());
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc, (301., 34.25).into());
+        assert_eq!(target.size, (499., 800.).into());
+        l.insert_window(id(2), Default::default());
+        l.consume_or_expel(false);
+        l.resize_focused(super::Resize::FullWidth(Some(true)));
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc, (50.5, 435.25).into());
+        assert_eq!(target.size, (1000., 399.).into());
+        assert_eq!(l.work_area(), bounds);
+    }
+
+    #[test]
+    fn extreme_insets_leave_space_for_tiles_and_zero_gaps_share_edges() {
+        let mut l = LayoutState::default();
+        l.options.gaps = u16::MAX;
+        l.set_viewport((80., 60.).into());
+        l.insert_window(WindowId::from_raw(1), Default::default());
+        l.resize_focused(super::Resize::FullWidth(Some(true)));
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc, (20., 15.).into());
+        assert_eq!(target.size, (40., 30.).into());
+
+        l.options.gaps = 0;
+        l.set_viewport((1017., 700.).into());
+        l.resize_focused(super::Resize::ResetWidth);
+        l.insert_window(WindowId::from_raw(2), Default::default());
+        let a = l.geometry(WindowId::from_raw(1)).unwrap();
+        let b = l.geometry(WindowId::from_raw(2)).unwrap();
+        assert_eq!(a.loc.x + a.size.w, b.loc.x);
+        assert!(l.consume_or_expel(false));
+        let a = l.geometry(WindowId::from_raw(1)).unwrap();
+        let b = l.geometry(WindowId::from_raw(2)).unwrap();
+        assert_eq!(a.loc.y + a.size.h, b.loc.y);
     }
 
     #[test]

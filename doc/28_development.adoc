@@ -145,7 +145,7 @@ popup before sending actions.
 |Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
 |Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
 |Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
-|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through thirds, half and two thirds.
+|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through the configured column widths.
 |Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
 |Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
 |Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.

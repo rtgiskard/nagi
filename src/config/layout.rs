@@ -1,9 +1,135 @@
-use super::decode::{Decoder, Group, Setting};
+use std::{borrow::Cow, collections::HashMap};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+use kdl::KdlValue;
+use miette::Result;
+
+use super::decode::{Decoder, Group, Setting, duplicate, error};
+use crate::layout::Width;
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutConfig {
+    pub gaps: u16,
+    pub struts: Struts,
     pub center_focused_column: CenterFocusedColumn,
     pub always_center_single_column: bool,
+    pub preset_column_widths: Cow<'static, [Width]>,
+    pub preset_window_heights: Cow<'static, [Width]>,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        const PRESETS: &[Width] = &[
+            Width::Proportion(1.0 / 3.0),
+            Width::Proportion(0.5),
+            Width::Proportion(2.0 / 3.0),
+        ];
+        Self {
+            gaps: 16,
+            struts: Struts::default(),
+            center_focused_column: CenterFocusedColumn::default(),
+            always_center_single_column: false,
+            preset_column_widths: Cow::Borrowed(PRESETS),
+            preset_window_heights: Cow::Borrowed(PRESETS),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Struts {
+    pub top: u16,
+    pub bottom: u16,
+    pub left: u16,
+    pub right: u16,
+}
+
+impl Default for Struts {
+    fn default() -> Self {
+        Self::all(8)
+    }
+}
+
+impl Struts {
+    fn all(value: u16) -> Self {
+        Self {
+            top: value,
+            bottom: value,
+            left: value,
+            right: value,
+        }
+    }
+
+    fn decode(setting: Setting<'_>) -> Result<Self> {
+        let mut sides = Self::all(0);
+        let mut any = false;
+        setting.properties(|key, span, entry| {
+            let side = match key {
+                "top" => &mut sides.top,
+                "bottom" => &mut sides.bottom,
+                "left" => &mut sides.left,
+                "right" => &mut sides.right,
+                _ => return Err(error(span, "expected top, bottom, left or right")),
+            };
+            *side = setting.checked_integer(entry, u16::MAX)?;
+            any = true;
+            Ok(())
+        })?;
+        if !any {
+            return Err(setting.invalid("`struts` expects at least one named side"));
+        }
+        Ok(sides)
+    }
+}
+
+fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
+    #[derive(PartialEq, Eq, Hash)]
+    enum Preset {
+        Pixels(u32),
+        Percent(u16),
+    }
+
+    let entries = setting.list()?;
+    if entries.is_empty() {
+        return Err(setting.invalid("expected at least one preset"));
+    }
+    let mut seen = HashMap::with_capacity(entries.len());
+    let mut sizes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let preset = match entry.value() {
+            KdlValue::Integer(n @ 1..=100_000) => Preset::Pixels(*n as u32),
+            KdlValue::String(text) => {
+                let percent = text
+                    .strip_suffix('%')
+                    .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|digits| digits.parse::<u16>().ok())
+                    .filter(|n| (1..=max_percent).contains(n))
+                    .ok_or_else(|| {
+                        error(
+                            entry.span(),
+                            format!("expected an integer percentage from 1% to {max_percent}%"),
+                        )
+                    })?;
+                Preset::Percent(percent)
+            }
+            _ => {
+                return Err(error(
+                    entry.span(),
+                    "expected an integer from 1 to 100000 pixels or a percentage string",
+                ));
+            }
+        };
+        sizes.push(match preset {
+            Preset::Pixels(n) => Width::Fixed(f64::from(n)),
+            Preset::Percent(n) => Width::Proportion(f64::from(n) / 100.0),
+        });
+        if let Some(first) = seen.insert(preset, entry.span()) {
+            return Err(duplicate(
+                first,
+                entry.span(),
+                format!("duplicate preset in `{}`", setting.name()),
+            ));
+        }
+    }
+    Ok(sizes)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +149,16 @@ impl CenterFocusedColumn {
 }
 
 impl Group for LayoutConfig {
-    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         match setting.name() {
+            "gaps" => self.gaps = setting.integer(u16::MAX)?,
+            "struts" => self.struts = Struts::decode(setting)?,
+            "preset-column-widths" => {
+                self.preset_column_widths = Cow::Owned(presets(setting, 1000)?)
+            }
+            "preset-window-heights" => {
+                self.preset_window_heights = Cow::Owned(presets(setting, 100)?)
+            }
             "center-focused-column" => {
                 self.center_focused_column = setting.choice(CenterFocusedColumn::VALUES)?;
             }
@@ -37,8 +171,93 @@ impl Group for LayoutConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::CenterFocusedColumn;
-    use crate::config::Config;
+    use super::{CenterFocusedColumn, Struts};
+    use crate::{config::Config, layout::Width};
+
+    #[test]
+    fn explicit_struts_clear_unspecified_sides() {
+        let layout = Config::parse("layout { gaps 0; struts right=65535 top=2; }".into())
+            .unwrap()
+            .layout;
+        assert_eq!(layout.gaps, 0);
+        assert_eq!(
+            layout.struts,
+            Struts {
+                top: 2,
+                bottom: 0,
+                left: 0,
+                right: 65535
+            }
+        );
+        let layout = Config::parse("layout { gaps 65535; struts bottom=0; }".into())
+            .unwrap()
+            .layout;
+        assert_eq!(layout.gaps, u16::MAX);
+        assert_eq!(layout.struts, Struts::all(0));
+    }
+
+    #[test]
+    fn preserves_mixed_preset_order_and_units() {
+        let layout = Config::parse(
+            r#"layout {
+            preset-column-widths "1000%" 1 "1%" 100000
+            preset-window-heights 50 "100%" "50%"
+        }"#
+            .into(),
+        )
+        .unwrap()
+        .layout;
+        assert_eq!(
+            layout.preset_column_widths.as_ref(),
+            &[
+                Width::Proportion(10.0),
+                Width::Fixed(1.0),
+                Width::Proportion(0.01),
+                Width::Fixed(100000.0)
+            ]
+        );
+        assert_eq!(
+            layout.preset_window_heights.as_ref(),
+            &[
+                Width::Fixed(50.0),
+                Width::Proportion(1.0),
+                Width::Proportion(0.5)
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_spacing_and_presets() {
+        for body in [
+            "gaps -1",
+            "gaps 65536",
+            "gaps 1.0",
+            "struts",
+            "struts 1",
+            "struts x=2",
+            "struts top=1 top=2",
+            "struts left=-1",
+            "struts right=65536",
+            "preset-window-heights",
+            "preset-column-widths width=10",
+            "preset-column-widths 0",
+            "preset-column-widths 100001",
+            "preset-window-heights 2.0",
+            r#"preset-column-widths "1001%""#,
+            r#"preset-window-heights "101%""#,
+            r#"preset-column-widths "0%""#,
+            r#"preset-column-widths "+2%""#,
+            r#"preset-window-heights "1.5%""#,
+            r#"preset-column-widths "20""#,
+            r#"preset-column-widths "50%" 20 "050%""#,
+            "preset-window-heights 1 2 1",
+        ] {
+            assert!(
+                Config::parse(format!("layout {{ {body}; }}")).is_err(),
+                "{body}"
+            );
+        }
+    }
 
     #[test]
     fn parses_independent_centering_policies() {
