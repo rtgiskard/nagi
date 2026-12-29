@@ -163,7 +163,7 @@ impl Nagi {
         match action {
             Action::Spawn(program) => {
                 let mut command = self.keybinds.command(program);
-                if let Err(error) = self.launch(&mut command, false) {
+                if let Err(error) = self.launch_application(&mut command) {
                     eprintln!("nagi: launching {:?}: {error}", command.get_program());
                     return false;
                 }

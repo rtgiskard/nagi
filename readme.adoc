@@ -118,8 +118,10 @@ become ready before starting the next. A failed `spawn` is reported without
 skipping later entries. Benchmarks do not run startup commands.
 
 As with shortcut commands, arguments are literal, without shell expansion.
-Use foreground programs: Nagi stops the direct startup children when the
-session ends. Programs started by shortcuts are not stopped by Nagi.
+Use foreground programs. On session exit, including `SIGTERM` or `SIGINT`,
+Nagi sends `SIGTERM` to the input method, startup programs and `--command`.
+They share one second to exit before Nagi kills any that remain. This applies
+only to the direct children, not to programs launched by shortcuts.
 
 === Keyboard shortcuts
 

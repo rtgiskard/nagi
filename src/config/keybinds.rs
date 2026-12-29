@@ -62,7 +62,7 @@ impl Keybinds {
     }
 
     pub(crate) fn command(&self, program: Program) -> std::process::Command {
-        crate::configured_command(&self.programs[program.0])
+        crate::session::configured_command(&self.programs[program.0])
     }
 }
 
