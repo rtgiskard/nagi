@@ -569,7 +569,7 @@ mod tests {
         };
         let mut wider = plain;
         wider.bounds.size.w += 50;
-        for (id, x) in [(2, 1550), (8, -930)] {
+        for (id, x) in [(2, 1438), (8, -850)] {
             let mut scene = Scene {
                 bounds: Some(Rectangle::from_size((1500, 1000).into())),
                 scale: 1.25,
@@ -577,7 +577,9 @@ mod tests {
             };
             scene.layout.set_viewport((1200., 800.).into());
             for id in 1..=9 {
-                scene.layout.insert_window(WindowId::from_raw(id));
+                scene
+                    .layout
+                    .insert_window(WindowId::from_raw(id), Default::default());
             }
             scene.layout.focus_window(WindowId::from_raw(5));
             let id = WindowId::from_raw(id);
@@ -614,7 +616,7 @@ mod tests {
         let mut layout = LayoutState::default();
         layout.set_viewport((1200.0, 800.0).into());
         for id in 1..=12 {
-            layout.insert_window(WindowId::from_raw(id));
+            layout.insert_window(WindowId::from_raw(id), Default::default());
         }
         layout.focus_window(WindowId::from_raw(6));
         let view = layout.view_x();
@@ -640,7 +642,7 @@ mod tests {
     fn fractional_alignment_can_move_a_surface_across_the_query_edge() {
         let mut layout = LayoutState::default();
         layout.set_viewport((1200., 800.).into());
-        layout.insert_window(WindowId::from_raw(1));
+        layout.insert_window(WindowId::from_raw(1), Default::default());
         let reach = Reach {
             left: 0.,
             right: 600.,

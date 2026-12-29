@@ -82,6 +82,7 @@ enum RootSurface {
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    limits: crate::layout::Limits,
     root_surface: RootSurface,
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
@@ -143,6 +144,7 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                limits: Default::default(),
                 root_surface: RootSurface::Single,
                 geometry: None,
                 overlap_dirty: Default::default(),

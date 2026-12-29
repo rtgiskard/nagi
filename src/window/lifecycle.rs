@@ -71,6 +71,16 @@ impl WindowState {
     // Compare both sides of a region/transform change without copying regions.
     fn callback_output(&mut self, surface: &WlSurface, settled: bool) -> Option<Output> {
         with_states(surface, |states| {
+            let mut xdg = states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let xdg = xdg.current();
+            let limits = crate::layout::Limits {
+                min: xdg.min_size,
+                max: xdg.max_size,
+            };
+            let limits_changed = self.limits != limits;
+            self.limits = limits;
             let mut guard = states.cached_state.get::<SurfaceAttributes>();
             let attrs = guard.current();
             let callbacks_only = self.root_surface.update(
@@ -82,6 +92,7 @@ impl WindowState {
                     .is_some_and(|count| count.0.get() != 0),
             );
             if !settled
+                || limits_changed
                 || !callbacks_only
                 || !self.render_candidate.get()
                 || attrs.buffer.is_some()
@@ -139,7 +150,7 @@ impl WindowState {
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
                 toplevel.with_pending_state(|state| {
-                    state.size = layout.new_window_size().map(|size| size.to_i32_round());
+                    state.size = layout.new_window_size(self.limits);
                 });
                 self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
             }
@@ -198,6 +209,7 @@ impl Nagi {
             .expect("registered surface");
         let was_mapped = matches!(state.mapping, Mapping::Mapped);
         let previous_root = state.root_surface;
+        let previous_limits = state.limits;
         let callback_output = state.callback_output(surface, settled);
         on_commit_buffer_handler::<Self>(surface);
         state.commit(&self.scene.layout);
@@ -205,15 +217,7 @@ impl Nagi {
             return WindowCommit::Callbacks(output);
         }
         let mapped = matches!(state.mapping, Mapping::Mapped);
-        if mapped && !was_mapped {
-            // The output may have changed since the initial configure.
-            state.resize_to(
-                self.scene
-                    .layout
-                    .new_window_size()
-                    .map(|s| s.to_i32_round()),
-            );
-        }
+        let limits = state.limits;
         let old = state.geometry;
         let geometry_changed =
             mapped && state.refresh_geometry(state.root_surface == RootSurface::Tree);
@@ -229,11 +233,24 @@ impl Nagi {
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
             if mapped {
-                self.scene.layout.insert_window(id);
+                self.scene.layout.insert_window(id, limits);
+                // The output and constraints can change after initial configure.
+                let size = self.scene.layout.new_window_size(limits);
+                self.scene
+                    .windows
+                    .windows
+                    .get_mut(&id)
+                    .unwrap()
+                    .resize_to(size);
             } else {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
+        } else if mapped && limits != previous_limits {
+            let column = self.scene.layout.update_limits(id, limits);
+            self.resize_layout(Some(column));
+            self.invalidate_scene();
+            self.request_redraw();
         } else if mapped && input_changed {
             self.window_input_changed(id);
         }
@@ -288,12 +305,12 @@ impl Nagi {
                 crate::protocol::set_surface_scale(surface, self.scene.scale());
             }
         }
-        let size = self
-            .scene
-            .layout
-            .new_window_size()
-            .map(|s| s.to_i32_round());
-        for id in self.scene.layout.ids() {
+        self.resize_layout(None);
+        self.invalidate_scene();
+    }
+
+    fn resize_layout(&mut self, column: Option<usize>) {
+        for (id, size) in self.scene.layout.sizes(column) {
             self.scene
                 .windows
                 .windows
@@ -301,7 +318,6 @@ impl Nagi {
                 .expect("mapped window")
                 .resize_to(size);
         }
-        self.invalidate_scene();
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
