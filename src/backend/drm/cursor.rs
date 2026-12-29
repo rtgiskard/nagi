@@ -1,11 +1,12 @@
 use crate::{Result, render::FrameElement};
+use resvg::{tiny_skia, usvg};
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
             element::{
                 Kind, RenderElementStates,
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                memory::{MemoryBuffer, MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 surface::render_elements_from_surface_tree,
             },
             gles::GlesRenderer,
@@ -18,9 +19,10 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Point, Transform},
+    utils::{Logical, Physical, Point, Transform},
     wayland::compositor::with_states,
 };
+use std::{cell::RefCell, rc::Rc, sync::LazyLock};
 
 fn surface_origin(surface: &WlSurface, location: Point<f64, Logical>) -> Point<f64, Logical> {
     let hotspot = with_states(surface, |state| {
@@ -67,37 +69,47 @@ pub(super) enum Presentation {
 
 pub(super) struct Cursor {
     pub image: CursorImageStatus,
-    arrow: MemoryRenderBuffer,
+    arrow: Rc<RefCell<Option<Arrow>>>,
+}
+
+struct Arrow {
+    side: u32,
+    hotspot: Point<i32, Physical>,
+    buffer: MemoryRenderBuffer,
+}
+
+impl Arrow {
+    fn new(side: u32) -> Self {
+        static SVG: LazyLock<usvg::Tree> = LazyLock::new(|| {
+            usvg::Tree::from_data(
+                include_bytes!("../../../resources/cursor/default.svg"),
+                &usvg::Options::default(),
+            )
+            .expect("invalid built-in cursor SVG")
+        });
+        // The monochrome SVG has identical red and blue channels in RGBA and BGRA.
+        let mut memory = MemoryBuffer::new(Fourcc::Argb8888, (side as i32, side as i32));
+        let mut pixels = tiny_skia::PixmapMut::from_bytes(&mut memory, side, side).unwrap();
+        let factor = side as f32 / SVG.size().width();
+        resvg::render(
+            &SVG,
+            tiny_skia::Transform::from_scale(factor, factor),
+            &mut pixels,
+        );
+        Self {
+            side,
+            // The arrow tip is at (64, 32) in the 256-unit SVG viewBox.
+            hotspot: (((side + 2) / 4) as i32, ((side + 4) / 8) as i32).into(),
+            buffer: MemoryRenderBuffer::from_memory(memory, 1, Transform::Normal, None),
+        }
+    }
 }
 
 impl Cursor {
     pub fn new() -> Self {
-        let mut pixels = [0u8; 16 * 24 * 4];
-        for y in 0..20 {
-            for x in 0..=y * 2 / 3 {
-                if y > 14 && x > 19 - y && !(6..=9).contains(&x) {
-                    continue;
-                }
-                let edge =
-                    x == 0 || x == y * 2 / 3 || y == 19 || (y >= 14 && !(7..=8).contains(&x));
-                let offset = (y * 16 + x) * 4;
-                pixels[offset..offset + 4].copy_from_slice(if edge {
-                    &[0, 0, 0, 255]
-                } else {
-                    &[255; 4]
-                });
-            }
-        }
         Self {
             image: CursorImageStatus::default_named(),
-            arrow: MemoryRenderBuffer::from_slice(
-                &pixels,
-                Fourcc::Argb8888,
-                (16, 24),
-                1,
-                Transform::Normal,
-                None,
-            ),
+            arrow: Rc::default(),
         }
     }
 
@@ -129,18 +141,28 @@ impl Cursor {
     ) -> Result<()> {
         match &self.image {
             CursorImageStatus::Hidden => (),
-            CursorImageStatus::Named(_) => elements.push(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    location.to_physical(scale),
-                    &self.arrow,
-                    None,
-                    None,
-                    None,
-                    Kind::Cursor,
-                )?
-                .into(),
-            ),
+            CursorImageStatus::Named(_) => {
+                let size = (80.0 / scale).clamp(1.0, 40.0) as i32;
+                let side = (size as f64 * scale).round().max(1.0) as u32;
+                let mut cache = self.arrow.borrow_mut();
+                let arrow = match &*cache {
+                    Some(arrow) if arrow.side == side => arrow,
+                    _ => cache.insert(Arrow::new(side)),
+                };
+                let origin = location.to_physical_precise_round::<_, i32>(scale) - arrow.hotspot;
+                elements.push(
+                    MemoryRenderBufferRenderElement::from_buffer(
+                        renderer,
+                        origin.to_f64(),
+                        &arrow.buffer,
+                        None,
+                        None,
+                        Some((size, size).into()),
+                        Kind::Cursor,
+                    )?
+                    .into(),
+                );
+            }
             CursorImageStatus::Surface(surface) => {
                 let origin = surface_origin(surface, location).to_physical_precise_round(scale);
                 elements.extend(render_elements_from_surface_tree::<_, FrameElement>(

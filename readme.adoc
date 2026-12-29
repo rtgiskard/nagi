@@ -136,6 +136,9 @@ be nonempty and have no leading or trailing whitespace.
 
 === DRM cursor
 
+In direct sessions, named cursors use the built-in arrow from niri. Client
+cursor surfaces keep their own artwork and hotspot.
+
 `drm.cursor` controls cursor presentation in direct sessions only.
 
 * `auto` (default) uses a hardware cursor plane when possible and composites
