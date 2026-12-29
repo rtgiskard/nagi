@@ -158,7 +158,7 @@ impl Nagi {
         let Some(drag) = self.scene.layout.begin_drag(edges) else {
             return false;
         };
-        self.popup_trigger = None;
+        self.input_trigger = None;
         self.pointer_state.hit = None;
         // The compositor owns the remaining chord, even if the window vanishes.
         start.focus = None;

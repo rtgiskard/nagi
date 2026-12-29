@@ -239,12 +239,12 @@ impl Nagi {
             .contacts
             .0
             .push((event.clone(), device));
-        self.popup_trigger = touch
+        self.input_trigger = touch
             .with_grab(|_, grab| {
                 let (target, _) = grab.start_data().focus.as_ref()?;
                 self.scene
                     .owner(target)
-                    .map(|window| (event.serial, window))
+                    .map(|target| crate::input::InputTrigger::new(event.serial, target))
             })
             .flatten();
         touch.down(self, None, &event);

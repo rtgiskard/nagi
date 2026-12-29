@@ -112,10 +112,10 @@ impl VirtualKeyboardHandler for Nagi {
                     false,
                 );
                 if event.state() == KeyState::Pressed {
-                    self.popup_trigger = keyboard
+                    self.input_trigger = keyboard
                         .current_focus()
                         .and_then(|surface| self.scene.owner(&surface))
-                        .map(|target| (serial, target));
+                        .map(|target| crate::input::InputTrigger::new(serial, target));
                 }
             }
             InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {

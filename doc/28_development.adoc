@@ -82,6 +82,13 @@ with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
 query and event stream without changing workspaces or interrupting typing.
 The flag clears on keyboard focus or unmap.
 
+To hand focus to an existing window, an application can forward a one-use
+activation token tied to its latest key press, pointer press or touch down.
+The token must be requested and used within five seconds of that input.
+A newer press or a keyboard focus change cancels the handoff. An invalid
+serial is not treated as a bell, and a handoff cannot bypass a popup grab
+or an exclusive layer.
+
 To select a window from a panel, pass its current session ID to
 `nagi msg action focus-window ID --json`. Nagi switches directly to the
 window's workspace and raises it if floating. An ID that is no longer

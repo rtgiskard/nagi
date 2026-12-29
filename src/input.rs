@@ -22,7 +22,32 @@ use smithay::{
     utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
-use crate::{backend::Backend, scene::Hit, state::Nagi};
+use crate::{
+    backend::Backend,
+    scene::{Hit, Target},
+    state::Nagi,
+};
+use std::time::Instant;
+
+// Popups and activation both need the actual recipient, not the server's
+// most recent serial (which may be a motion or a configure).
+pub(crate) struct InputTrigger {
+    pub serial: Serial,
+    pub target: Target,
+    pub received: Instant,
+    pub activation_granted: bool,
+}
+
+impl InputTrigger {
+    pub(crate) fn new(serial: Serial, target: Target) -> Self {
+        Self {
+            serial,
+            target,
+            received: Instant::now(),
+            activation_granted: false,
+        }
+    }
+}
 
 #[derive(Default, PartialEq)]
 enum Refresh {
@@ -308,10 +333,10 @@ impl Nagi {
                             self.focus_input_target(hit.target.clone(), event.serial);
                         }
                     }
-                    self.popup_trigger = recipient
+                    self.input_trigger = recipient
                         .as_ref()
                         .and_then(|surface| self.scene.owner(surface))
-                        .map(|window| (event.serial, window));
+                        .map(|target| InputTrigger::new(event.serial, target));
                     self.pointer_state.buttons.push(HeldButton {
                         code: event.button,
                         serial: event.serial,
@@ -382,7 +407,7 @@ impl Nagi {
     }
 
     pub(crate) fn suspend_input(&mut self) {
-        self.popup_trigger = None;
+        self.input_trigger = None;
         self.cancel_pointer_drag();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let time = InputTime::from_millis(0);
@@ -447,6 +472,7 @@ impl Nagi {
                     return FilterResult::Forward;
                 }
                 filtered_press = true;
+                state.input_trigger = None;
                 // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n, and
                 // Shift changes the symbols for punctuation shortcuts.
                 let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
@@ -473,7 +499,6 @@ impl Nagi {
                     return FilterResult::Forward;
                 }
                 if let Some(action) = bindings::resolve(&state.keybinds, mods, raw) {
-                    state.popup_trigger = None;
                     state.consumed_keys.push(code);
                     FilterResult::Intercept(Some(action))
                 } else {
@@ -490,12 +515,11 @@ impl Nagi {
                 }) == Some(true)
             {
                 keys.sent(code);
-                self.popup_trigger = None;
             } else {
-                self.popup_trigger = keyboard
+                self.input_trigger = keyboard
                     .current_focus()
                     .and_then(|surface| self.scene.owner(&surface))
-                    .map(|target| (serial, target));
+                    .map(|target| InputTrigger::new(serial, target));
             }
         }
         if let Some(action) = action.flatten() {

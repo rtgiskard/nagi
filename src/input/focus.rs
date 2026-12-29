@@ -110,7 +110,7 @@ impl Nagi {
             return;
         }
         self.finish_window_drag();
-        self.popup_trigger = None;
+        self.input_trigger = None;
         self.release_popup(serial);
         let previous = self.focused_window();
         self.keyboard_root = target;

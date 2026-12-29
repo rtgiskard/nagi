@@ -146,10 +146,9 @@ impl XdgShellHandler for Nagi {
         };
         if !self.seat.owns(&seat)
             || !eligible
-            || !self
-                .popup_trigger
-                .as_ref()
-                .is_some_and(|(s, t)| *s == serial && Some(t) == owner.as_ref())
+            || !self.input_trigger.as_ref().is_some_and(|press| {
+                press.serial == serial && Some(&press.target) == owner.as_ref()
+            })
             || self.drag.is_some()
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);
@@ -341,7 +340,7 @@ impl Nagi {
     fn dismiss_grab(&mut self, serial: Serial, time: InputTime) {
         // The outside click is consumed, so neither focus nor a new trigger
         // necessarily replaces the authorization for this menu chain.
-        self.popup_trigger = None;
+        self.input_trigger = None;
         let mut grab = self.popup_grab.take().unwrap();
         let root = grab.keyboard_grab_start_data().focus.clone().unwrap();
         let before = PopupManager::popups_for_surface(&root);
@@ -357,11 +356,11 @@ impl Nagi {
             // A client closing its last popup may already have received a
             // new press for a different menu. Retire only the used serial.
             if self
-                .popup_trigger
+                .input_trigger
                 .as_ref()
-                .is_some_and(|(s, _)| *s == grab.serial())
+                .is_some_and(|press| press.serial == grab.serial())
             {
-                self.popup_trigger = None;
+                self.input_trigger = None;
             }
             self.popup_grab = None;
             self.end_popup_focus(SERIAL_COUNTER.next_serial(), InputTime::now());

@@ -67,8 +67,9 @@ impl Nagi {
     }
 
     fn retire_layer(&mut self, root: &WlSurface) {
-        if matches!(&self.popup_trigger,Some((_,Target::Layer(layer))) if layer==root) {
-            self.popup_trigger = None;
+        if matches!(self.input_trigger.as_ref().map(|press| &press.target), Some(Target::Layer(layer)) if layer == root)
+        {
+            self.input_trigger = None;
         }
         self.dismiss_root_popups(root);
     }
