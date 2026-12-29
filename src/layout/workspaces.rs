@@ -111,6 +111,23 @@ impl Workspace {
 }
 
 impl LayoutState {
+    pub(crate) fn move_workspace(&mut self, down: bool) -> bool {
+        // Keep the active workspace in place and move its neighbor past it.
+        if self.workspace.empty() {
+            return false;
+        }
+        let (from, to) = if down {
+            (&mut self.below, &mut self.above)
+        } else {
+            (&mut self.above, &mut self.below)
+        };
+        let Some(neighbor) = from.pop() else {
+            return false;
+        };
+        to.push(neighbor);
+        true
+    }
+
     pub(crate) fn switch_workspace(&mut self, target: WorkspaceTarget, transfer: Transfer) -> bool {
         let (down, end) = match target {
             WorkspaceTarget::Up => (false, self.above.len()),
@@ -381,6 +398,31 @@ mod tests {
         assert!(l.switch_workspace(index(1), Focus));
         assert!(l.switch_workspace(index(3), Column));
         assert!(l.ids().eq([id(1), id(4)]));
+    }
+
+    #[test]
+    fn reordering_keeps_selection_and_skips_the_empty_tail() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        for n in 1..=3 {
+            l.insert_window(id(n), Limits::default());
+            l.switch_workspace(Down, Focus);
+        }
+        assert!(!l.move_workspace(false));
+        assert!(l.switch_workspace(Up, Focus));
+        assert!(!l.move_workspace(true));
+        assert!(l.move_workspace(false));
+        assert!(l.move_workspace(false));
+        assert!(!l.move_workspace(false));
+        assert!(l.move_workspace(true));
+        assert_eq!(l.focused_window(), Some(id(3)));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([1, 3, 2].map(|n| Some(id(n))))
+        );
+        assert!(l.switch_workspace(Down, Focus));
+        assert_eq!(l.focused_window(), Some(id(2)));
     }
 
     #[test]

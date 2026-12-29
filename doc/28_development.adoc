@@ -197,6 +197,7 @@ The following actions have no default shortcuts. Run them with
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
 |`move-column-to-workspace INDEX` |Move the entire column and follow it.
+|`move-workspace up`, `move-workspace down` |Swap the current workspace with an occupied neighbor without leaving it. Empty workspaces cannot be reordered.
 |===
 
 Only windows that held keyboard focus and are still mapped count toward

@@ -36,7 +36,7 @@ Actions:
   close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down|ID|previous|urgent
-  move-window                                     up|down
+  move-window | move-workspace                    up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle

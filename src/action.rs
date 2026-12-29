@@ -30,6 +30,9 @@ pub enum Action {
     Resize(Resize),
     CenterColumn,
     ExpandColumn,
+    MoveWorkspace {
+        down: bool,
+    },
     Workspace {
         target: WorkspaceTarget,
         transfer: Transfer,
@@ -98,6 +101,13 @@ impl Action {
                     Self::FocusWindow(WindowTarget::Id(WindowId::from_raw(id)))
                 }
                 _ => return None,
+            },
+            "move-workspace" => Self::MoveWorkspace {
+                down: match arg {
+                    "up" => false,
+                    "down" => true,
+                    _ => return None,
+                },
             },
             "move-window" => Self::Move(match arg {
                 "up" => Up,
@@ -169,17 +179,13 @@ impl Nagi {
         {
             return false;
         }
-        // Structural actions can invalidate the starting rectangle even when
-        // focus follows the same window into another workspace or layer.
-        if !matches!(
+        // These operations can move an anchor without changing focus.
+        if matches!(
             action,
-            Action::Spawn(_)
-                | Action::CloseFocused
-                | Action::SetMode(..)
-                | Action::SetFloating(_)
-                | Action::Resize(_)
-                | Action::FocusWindow(_)
-                | Action::Workspace { .. }
+            Action::Move(_)
+                | Action::ConsumeOrExpel { .. }
+                | Action::CenterColumn
+                | Action::ExpandColumn
         ) {
             self.finish_window_drag();
         }
@@ -295,6 +301,13 @@ impl Nagi {
                 if split {
                     self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
                 }
+            }
+            Action::MoveWorkspace { down } => {
+                if !self.scene.layout.move_workspace(down) {
+                    return false;
+                }
+                self.subscriptions.changed();
+                return true;
             }
             Action::Workspace { target, transfer } => {
                 if self.scene.exclusive_layer().is_some() {
