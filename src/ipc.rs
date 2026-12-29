@@ -215,7 +215,10 @@ fn serve(state: &Nagi, stream: UnixStream, clients: Rc<Clients>) -> Result<()> {
                     json!({"applied":state.execute_action(action)})
                 }
             }
-            Some(Request::Desktop(query)) => state.desktop_query(query),
+            Some(Request::Desktop(query)) => {
+                client.reply(state, Response::new(state.desktop_query(query)));
+                return PostAction::Remove;
+            }
             Some(Request::Subscribe) => {
                 if !state.subscriptions.subscribe(client) {
                     client.reply(

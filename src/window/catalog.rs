@@ -1,82 +1,129 @@
 use crate::{ipc::DesktopQuery, layout::WindowView, state::Nagi};
-use serde_json::{Value, json};
+use serde::{Serialize, Serializer};
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 
+// Queries and streams use the same borrowed views. Encode each row directly
+// into the bounded response rather than building a second desktop in JSON.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Catalog<'a> {
+    Windows(Windows<'a>),
+    Workspaces(Workspaces<'a>),
+    FocusedWindow(Option<Window<'a>>),
+    #[serde(untagged)]
+    Snapshot {
+        windows: Windows<'a>,
+        workspaces: Workspaces<'a>,
+    },
+}
+
+struct Windows<'a>(&'a Nagi);
+struct Workspaces<'a>(&'a Nagi);
+struct Window<'a>(&'a Nagi, WindowView);
+
 impl Nagi {
-    pub(crate) fn desktop_snapshot(&self) -> Value {
-        let mut result = serde_json::Map::new();
-        self.add_query(&mut result, DesktopQuery::Windows);
-        self.add_query(&mut result, DesktopQuery::Workspaces);
-        Value::Object(result)
+    pub(crate) fn desktop_snapshot(&self) -> impl Serialize + '_ {
+        Catalog::Snapshot {
+            windows: Windows(self),
+            workspaces: Workspaces(self),
+        }
     }
 
-    pub(crate) fn desktop_query(&self, query: DesktopQuery) -> Value {
-        let mut result = serde_json::Map::new();
-        self.add_query(&mut result, query);
-        Value::Object(result)
-    }
-
-    fn add_query(&self, result: &mut serde_json::Map<String, Value>, query: DesktopQuery) {
-        let layout = &self.scene.layout;
-        let focused = self.focused_window();
-        let window = |entry: WindowView| {
-            let state = &self.scene.windows.windows[&entry.id];
-            let (title, app_id) = with_states(state.toplevel().wl_surface(), |states| {
-                let role = states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .unwrap()
-                    .lock()
-                    .unwrap();
-                (role.title.clone(), role.app_id.clone())
-            });
-            let size = state.geometry.unwrap().visual.size;
-            let active = focused == Some(entry.id);
-            let fullscreen = self.scene.windows.fullscreen(entry.id);
-            let target = if layout.focused_window() == Some(entry.id) && state.modes.active() {
-                self.scene.cover_area(entry.id)
-            } else {
-                entry.target
-            };
-            let mut value = json!({
-                "id":entry.id.0,"workspace":entry.workspace,"focused":active,
-                "column":entry.tile.map(|p|p.0),"row":entry.tile.map(|p|p.1),
-                "floating":entry.tile.is_none(),"fullscreen":fullscreen,
-                "maximized":state.modes.active() && !fullscreen,
-                "size":[size.w,size.h],
-                "target":target.map(|r|[r.loc.x,r.loc.y,r.size.w,r.size.h]),
-            });
-            value["title"] = title.into();
-            value["app_id"] = app_id.into();
-            value
-        };
-        let (key, value) = match query {
-            DesktopQuery::FocusedWindow => (
-                "focused_window",
-                focused
-                    .and_then(|_| layout.focused_view())
-                    .map_or(Value::Null, window),
+    pub(crate) fn desktop_query(&self, query: DesktopQuery) -> impl Serialize + '_ {
+        match query {
+            DesktopQuery::Windows => Catalog::Windows(Windows(self)),
+            DesktopQuery::Workspaces => Catalog::Workspaces(Workspaces(self)),
+            DesktopQuery::FocusedWindow => Catalog::FocusedWindow(
+                self.focused_window()
+                    .and_then(|_| self.scene.layout.focused_view())
+                    .map(|entry| Window(self, entry)),
             ),
-            DesktopQuery::Workspaces => {
-                let entries = layout
-                    .workspaces()
-                    .map(|ws| {
-                        json!({
-                            "index":ws.index, "active":ws.active, "window_count":ws.len(),
-                            "selected_window_id":ws.selected().map(|id|id.0),
-                        })
-                    })
-                    .collect();
-                ("workspaces", Value::Array(entries))
+        }
+    }
+}
+
+impl Serialize for Workspaces<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Row {
+            active: bool,
+            index: usize,
+            selected_window_id: Option<u64>,
+            window_count: usize,
+        }
+
+        serializer.collect_seq(self.0.scene.layout.workspaces().map(|ws| Row {
+            active: ws.active,
+            index: ws.index,
+            selected_window_id: ws.selected().map(|id| id.0),
+            window_count: ws.len(),
+        }))
+    }
+}
+
+impl Serialize for Windows<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(None)?;
+        for ws in self.0.scene.layout.workspaces() {
+            for entry in ws.windows() {
+                seq.serialize_element(&Window(self.0, entry))?;
             }
-            DesktopQuery::Windows => {
-                let mut entries = Vec::with_capacity(self.scene.windows.windows.len());
-                for ws in layout.workspaces() {
-                    entries.extend(ws.windows().map(window));
-                }
-                ("windows", Value::Array(entries))
-            }
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for Window<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            app_id: Option<&'a str>,
+            column: Option<usize>,
+            floating: bool,
+            focused: bool,
+            fullscreen: bool,
+            id: u64,
+            maximized: bool,
+            row: Option<usize>,
+            size: [i32; 2],
+            target: Option<[f64; 4]>,
+            title: Option<&'a str>,
+            workspace: usize,
+        }
+
+        let Window(nagi, entry) = self;
+        let scene = &nagi.scene;
+        let state = &scene.windows.windows[&entry.id];
+        let size = state.geometry.unwrap().visual.size;
+        let fullscreen = scene.windows.fullscreen(entry.id);
+        let target = if scene.layout.focused_window() == Some(entry.id) && state.modes.active() {
+            scene.cover_area(entry.id)
+        } else {
+            entry.target
         };
-        result.insert(key.into(), value);
+        with_states(state.toplevel().wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+            Row {
+                app_id: role.app_id.as_deref(),
+                column: entry.tile.map(|p| p.0),
+                floating: entry.tile.is_none(),
+                focused: nagi.focused_window() == Some(entry.id),
+                fullscreen,
+                id: entry.id.0,
+                maximized: state.modes.active() && !fullscreen,
+                row: entry.tile.map(|p| p.1),
+                size: [size.w, size.h],
+                target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
+                title: role.title.as_deref(),
+                workspace: entry.workspace,
+            }
+            .serialize(serializer)
+        })
     }
 }

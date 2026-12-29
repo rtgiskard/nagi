@@ -79,8 +79,11 @@ the end of scrolling, or `null` on inactive workspaces.
 
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
 an initial snapshot. Each subsequent line replaces it with the current
-`windows` and `workspaces` together. Changes can be combined; do not count
-lines to infer individual actions. Omit `--json` for human-readable output.
+`windows` and `workspaces` together. During an interactive move or resize,
+intermediate positions and sizes are sampled on redraw. Ending the drag
+publishes any remaining change without waiting for another frame. Changes
+can be combined; do not count lines to infer individual actions. Omit
+`--json` for human-readable output.
 
 Up to eight streams can run at once. Each JSON snapshot is limited to 1 MiB.
 A reader that stalls while receiving a snapshot for two seconds is disconnected.

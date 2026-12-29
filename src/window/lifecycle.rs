@@ -236,12 +236,8 @@ impl Nagi {
             || state.root_surface != RootSurface::Plain;
         if geometry_changed {
             let geometry = state.geometry;
-            if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
-                self.subscriptions.changed();
-            }
             let was_candidate = state.render_candidate.get();
-            self.scene
-                .invalidate_window(id, old, geometry, was_candidate);
+            self.window_geometry_changed(id, old, geometry, was_candidate);
         }
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
@@ -321,16 +317,32 @@ impl Nagi {
         let old = state.geometry;
         state.refresh_geometry(true);
         let geometry = state.geometry;
-        if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
-            self.subscriptions.changed();
-        }
         let was_candidate = state.render_candidate.get();
-        self.scene
-            .invalidate_window(id, old, geometry, was_candidate);
+        self.window_geometry_changed(id, old, geometry, was_candidate);
         if self.benchmark.is_some() {
             self.scene.windows.measure_resize(id);
         }
         self.window_input_changed(id)
+    }
+
+    fn window_geometry_changed(
+        &mut self,
+        id: WindowId,
+        old: Option<WindowGeometry>,
+        geometry: Option<WindowGeometry>,
+        was_candidate: bool,
+    ) {
+        self.scene
+            .invalidate_window(id, old, geometry, was_candidate);
+        if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
+            // A tiled resize can also reconfigure its siblings. Offscreen
+            // commits need not trigger a redraw, so never wait for one there.
+            if self.pointer_state.resizing() && self.scene.affects_frame(id) {
+                self.subscriptions.drag_changed();
+            } else {
+                self.subscriptions.changed();
+            }
+        }
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
@@ -385,6 +397,10 @@ impl Nagi {
 
     pub(crate) fn invalidate_scene(&mut self) {
         self.subscriptions.changed();
+        self.invalidate_placement();
+    }
+
+    pub(crate) fn invalidate_placement(&mut self) {
         self.scene.invalidate_layout();
         self.invalidate_pointer();
     }

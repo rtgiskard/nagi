@@ -1,4 +1,5 @@
 use crate::Result;
+use serde::Serialize;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::PostAction;
 use std::io::{self, Read, Write};
@@ -34,9 +35,8 @@ pub(super) struct Response {
 }
 
 impl Response {
-    pub(super) fn new(value: Value) -> Self {
+    pub(super) fn new(value: impl Serialize) -> Self {
         let mut buffer = Buffer(Vec::with_capacity(128));
-        // A JSON Value is serializable; only the bounded writer can fail.
         if serde_json::to_writer(&mut buffer, &value).is_err() {
             buffer.0.clear();
             serde_json::to_writer(&mut buffer, &json!({"error": TOO_LARGE}))
@@ -48,7 +48,7 @@ impl Response {
         }
     }
 
-    pub(super) fn line(value: Value) -> Self {
+    pub(super) fn line(value: impl Serialize) -> Self {
         let mut response = Self::new(value);
         response.bytes.reserve_exact(1);
         response.bytes.push(b'\n');

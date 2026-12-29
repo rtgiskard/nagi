@@ -84,6 +84,8 @@ impl Nagi {
         started: Instant,
         frame: FrameOutcome,
     ) -> crate::Result<()> {
+        // A redraw without damage is still a sample of the latest layout.
+        self.subscriptions.flush_drag();
         let now = Instant::now();
         if !frame.callbacks_pending {
             self.frame_clock.callback_due = None;

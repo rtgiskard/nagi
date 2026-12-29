@@ -52,8 +52,38 @@ pub(crate) struct Subscriptions {
     readers: Vec<Reader>,
     joining: Vec<Rc<Connection>>,
     latest: Option<Rc<Vec<u8>>>,
-    dirty: bool,
+    pending: Pending,
     ready: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Pending {
+    #[default]
+    Clean,
+    Drag,
+    Immediate,
+}
+
+impl Pending {
+    fn drag(&mut self) {
+        if *self == Self::Clean {
+            *self = Self::Drag;
+        }
+    }
+
+    fn flush_drag(&mut self) {
+        if *self == Self::Drag {
+            *self = Self::Immediate;
+        }
+    }
+
+    fn take_due(&mut self) -> bool {
+        if *self != Self::Immediate {
+            return false;
+        }
+        *self = Self::Clean;
+        true
+    }
 }
 
 struct Reader {
@@ -140,7 +170,21 @@ impl Reader {
 
 impl Subscriptions {
     pub(crate) fn changed(&mut self) {
-        self.dirty = !self.readers.is_empty();
+        if !self.readers.is_empty() {
+            self.pending = Pending::Immediate;
+        }
+    }
+
+    // Every interactive placement requests a redraw. Sample its latest
+    // geometry at that tick, not on each pointer report or resize commit.
+    pub(crate) fn drag_changed(&mut self) {
+        if !self.readers.is_empty() {
+            self.pending.drag();
+        }
+    }
+
+    pub(crate) fn flush_drag(&mut self) {
+        self.pending.flush_drag();
     }
 
     pub(super) fn subscribe(&mut self, client: &Rc<Connection>) -> bool {
@@ -187,10 +231,14 @@ impl Reader {
 impl Nagi {
     pub(crate) fn publish_desktop(&mut self) {
         let subs = &mut self.subscriptions;
-        if !subs.ready && !subs.dirty {
+        if !subs.ready && subs.pending != Pending::Immediate {
             return;
         }
         subs.ready = false;
+        // A new reader must see the current position, even between frames.
+        if !subs.joining.is_empty() {
+            subs.flush_drag();
+        }
         for client in subs.joining.drain(..) {
             match Reader::new(&self.events, client) {
                 Ok(reader) => subs.readers.push(reader),
@@ -200,7 +248,7 @@ impl Nagi {
         if subs.readers.is_empty() {
             return;
         }
-        if std::mem::take(&mut subs.dirty) || subs.latest.is_none() {
+        if subs.pending.take_due() || subs.latest.is_none() {
             let bytes = Response::line(self.desktop_snapshot()).bytes;
             let subs = &mut self.subscriptions;
             if subs.latest.as_deref() != Some(&bytes) {
@@ -226,6 +274,7 @@ impl Nagi {
         });
         if subs.readers.is_empty() {
             subs.latest = None;
+            subs.pending = Pending::Clean;
         }
     }
 }
@@ -233,6 +282,25 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_updates_survive_unrelated_wakeups_and_never_delay_a_due_snapshot() {
+        let mut pending = Pending::default();
+        for _ in 0..3 {
+            pending.drag();
+            assert!(!pending.take_due());
+        }
+        pending.flush_drag();
+        pending.drag();
+        assert!(pending.take_due());
+        pending.flush_drag();
+        assert!(!pending.take_due());
+
+        pending.drag();
+        pending.flush_drag();
+        assert!(pending.take_due());
+        assert!(!pending.take_due());
+    }
 
     #[test]
     fn partial_snapshot_is_completed_before_skipping_stale_updates() {

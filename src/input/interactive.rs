@@ -19,6 +19,12 @@ pub(super) struct WindowDrag {
     resizing: bool,
 }
 
+impl super::PointerState {
+    pub(crate) fn resizing(&self) -> bool {
+        self.window_drag.as_ref().is_some_and(|grab| grab.resizing)
+    }
+}
+
 impl Nagi {
     pub(super) fn window_button(
         &mut self,
@@ -183,15 +189,17 @@ impl Nagi {
                 self.resize_layout(Some(column));
             }
         }
-        self.invalidate_scene();
+        self.subscriptions.drag_changed();
+        self.invalidate_placement();
         self.request_redraw();
     }
 
     pub(crate) fn finish_window_drag(&mut self) {
-        if let Some(grab) = self.pointer_state.window_drag.take()
-            && grab.resizing
-        {
-            self.scene.windows.set_resizing(grab.id, false);
+        if let Some(grab) = self.pointer_state.window_drag.take() {
+            self.subscriptions.flush_drag();
+            if grab.resizing {
+                self.scene.windows.set_resizing(grab.id, false);
+            }
         }
     }
 

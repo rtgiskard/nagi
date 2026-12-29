@@ -835,6 +835,7 @@ dependencies = [
  "kdl",
  "miette",
  "resvg",
+ "serde",
  "serde_json",
  "smithay",
  "wayland-client",
