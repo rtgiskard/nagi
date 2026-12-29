@@ -149,13 +149,16 @@ impl WindowState {
             || toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
+                let size = if self.modes.active() {
+                    layout.cover_size()
+                } else if toplevel.parent().is_some() {
+                    None
+                } else {
+                    layout.new_window_size(self.limits)
+                };
                 toplevel.with_pending_state(|state| {
                     self.modes.apply(state);
-                    state.size = if self.modes.active() {
-                        layout.cover_size()
-                    } else {
-                        layout.new_window_size(self.limits)
-                    };
+                    state.size = size;
                 });
                 self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
             }
@@ -239,21 +242,41 @@ impl Nagi {
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
             if mapped {
-                self.scene.layout.insert_window(id, limits);
-                // The output and constraints can change after initial configure.
-                let window = self.scene.windows.windows.get_mut(&id).unwrap();
-                window.resize_to(if window.modes.active() {
-                    self.scene.layout.cover_size()
+                let registry = &self.scene.windows;
+                let window = &registry.windows[&id];
+                let parent = window
+                    .toplevel()
+                    .parent()
+                    .and_then(|s| registry.id_for_surface(&s))
+                    .filter(|&parent| registry.mapped(parent));
+                let layout = &mut self.scene.layout;
+                let size = if let Some(parent) = parent {
+                    let size = window.geometry.unwrap().visual.size.to_f64();
+                    layout.insert_floating(id, limits, size, parent);
+                    layout.target_size(id)
                 } else {
-                    self.scene.layout.new_window_size(limits)
-                });
+                    layout.insert_window(id, limits);
+                    layout.new_window_size(limits)
+                };
+                // The output and constraints can change after initial configure.
+                if size.is_some() {
+                    let window = self.scene.windows.windows.get_mut(&id).unwrap();
+                    window.resize_to(if window.modes.active() {
+                        layout.cover_size()
+                    } else {
+                        size
+                    });
+                }
             } else {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
         } else if mapped && limits != previous_limits {
-            if let Some(column) = self.scene.layout.update_limits(id, limits) {
-                self.resize_layout(Some(column));
+            if let Some(target) = self.scene.layout.update_limits(id, limits) {
+                match target {
+                    crate::layout::Reflow::Column(column) => self.resize_layout(Some(column)),
+                    crate::layout::Reflow::Floating => self.resize_window(id),
+                }
                 self.invalidate_scene();
                 self.request_redraw();
             }
@@ -313,6 +336,13 @@ impl Nagi {
         }
         self.resize_layout(None);
         self.invalidate_scene();
+    }
+
+    pub(crate) fn resize_window(&mut self, id: WindowId) {
+        let window = self.scene.windows.windows.get_mut(&id).unwrap();
+        if !window.modes.active() {
+            window.resize_to(self.scene.layout.target_size(id));
+        }
     }
 
     pub(crate) fn resize_layout(&mut self, column: Option<usize>) {

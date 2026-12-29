@@ -178,6 +178,10 @@ impl WindowRegistry {
         (state.last_output_epoch.get() != epoch).then_some(&state.window)
     }
 
+    pub(crate) fn mapped(&self, id: WindowId) -> bool {
+        matches!(self.windows[&id].mapping, Mapping::Mapped)
+    }
+
     pub(crate) fn is_candidate(&self, id: WindowId) -> bool {
         self.windows[&id].render_candidate.get()
     }

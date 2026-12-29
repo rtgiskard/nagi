@@ -10,6 +10,9 @@ use crate::{
 pub enum Action {
     CloseFocused,
     SetMode(Mode, Option<bool>),
+    SetFloating(Option<bool>),
+    SwitchLayer,
+    CycleFloating,
     Focus(FocusDirection),
     Move(FocusDirection),
     ConsumeOrExpel { right: bool },
@@ -37,9 +40,12 @@ impl Action {
             _ => None,
         };
         Some(match name {
+            "set-floating" => Self::SetFloating(state()?),
             "set-fullscreen" => Self::SetMode(Mode::Fullscreen, state()?),
             "set-maximized" => Self::SetMode(Mode::Maximize, state()?),
             "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
+            "focus-layer" if arg == "toggle" => Self::SwitchLayer,
+            "focus-floating" if arg == "next" => Self::CycleFloating,
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
                 let down = match arg {
                     "up" => false,
@@ -141,6 +147,18 @@ impl Nagi {
                 toplevel.send_close();
                 return true;
             }
+            Action::SwitchLayer => {
+                return self.change_focus(
+                    SERIAL_COUNTER.next_serial(),
+                    crate::layout::LayoutState::switch_layer,
+                );
+            }
+            Action::CycleFloating => {
+                return self.change_focus(
+                    SERIAL_COUNTER.next_serial(),
+                    crate::layout::LayoutState::cycle_floating,
+                );
+            }
             Action::Focus(direction) => {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
                     layout.focus_direction(direction).is_some()
@@ -148,10 +166,40 @@ impl Nagi {
             }
             Action::Move(_)
             | Action::Resize(_)
+            | Action::SetFloating(_)
             | Action::ConsumeOrExpel { .. }
             | Action::CenterColumn
             | Action::ExpandColumn
                 if self.scene.covering().is_some() =>
+            {
+                return false;
+            }
+            Action::SetFloating(enable) => {
+                if enable == Some(self.scene.layout.floating_active()) {
+                    return false;
+                }
+                let Some(id) = self.scene.layout.focused_window() else {
+                    return false;
+                };
+                if let Some(column) = self.scene.layout.toggle_floating() {
+                    self.resize_layout(Some(column));
+                }
+                self.resize_window(id);
+                self.scene.workspace_changed();
+            }
+            Action::Move(direction) if self.scene.layout.floating_active() => {
+                if !self.scene.layout.move_float(direction) {
+                    return false;
+                }
+            }
+            Action::Resize(change) if self.scene.layout.floating_active() => {
+                if !self.scene.layout.resize_float(change) {
+                    return false;
+                }
+                self.resize_window(self.scene.layout.focused_window().unwrap());
+            }
+            Action::ConsumeOrExpel { .. } | Action::CenterColumn | Action::ExpandColumn
+                if self.scene.layout.floating_active() =>
             {
                 return false;
             }

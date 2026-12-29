@@ -28,8 +28,9 @@ Actions:
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down
   move-window                                     up|down
+  focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down
-  set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
+  set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
 DRM only: query and stats. TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";

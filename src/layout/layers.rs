@@ -1,0 +1,196 @@
+use super::{
+    Column, Floating, FocusDirection, LayoutState, Limits, Logical, Rectangle, Resize, Size, Tile,
+    Width, WindowId, Workspace,
+};
+
+impl Workspace {
+    pub(super) fn raise_float(&mut self, item: Floating) {
+        self.floating.push(item);
+        self.floating_active = true;
+    }
+}
+
+impl LayoutState {
+    pub(crate) fn floating_active(&self) -> bool {
+        self.workspace.floating_active
+    }
+
+    pub(crate) fn switch_layer(&mut self) -> bool {
+        let ws = &mut self.workspace;
+        if ws.columns.is_empty() || ws.floating.is_empty() {
+            return false;
+        }
+        ws.floating_active = !ws.floating_active;
+        true
+    }
+
+    pub(crate) fn cycle_floating(&mut self) -> bool {
+        let ws = &mut self.workspace;
+        if ws.floating.is_empty() {
+            return false;
+        }
+        if ws.floating_active {
+            if ws.floating.len() == 1 {
+                return false;
+            }
+            ws.floating.rotate_left(1);
+        }
+        ws.floating_active = true;
+        true
+    }
+
+    pub(crate) fn insert_floating(
+        &mut self,
+        id: WindowId,
+        limits: Limits,
+        size: Size<f64, Logical>,
+        parent: WindowId,
+    ) {
+        let item = Floating::new(Tile::new(id, limits), size, self.viewport);
+        if self.workspace.find(parent).is_some() {
+            self.workspace.raise_float(item);
+        } else {
+            self.edit_hidden(parent, |ws, _| ws.raise_float(item));
+        }
+    }
+
+    // The caller already has the selected id. Only a surviving stack needs
+    // reconfiguration in addition to the window changing layers.
+    pub(crate) fn toggle_floating(&mut self) -> Option<usize> {
+        let ws = &mut self.workspace;
+        if ws.floating_active {
+            let item = ws.take_float(ws.floating.len() - 1);
+            self.insert_column(Column::single(
+                item.tile,
+                Width::Fixed(item.rect.size.w),
+                false,
+            ));
+            return None;
+        }
+        let index = ws.focused_column;
+        let column = ws.columns.get(index)?;
+        let row = column.focused;
+        let size = column.rect(row, self.area).size;
+        let (mut tile, empty) = ws.take_row(index, row);
+        tile.weight = 1.;
+        ws.raise_float(Floating::new(tile, size, self.viewport));
+        self.reflow_after_removal(index, empty)
+    }
+
+    pub(crate) fn move_float(&mut self, direction: FocusDirection) -> bool {
+        self.workspace
+            .floating
+            .last_mut()
+            .unwrap()
+            .move_by(direction, self.viewport)
+    }
+
+    pub(crate) fn resize_float(&mut self, change: Resize) -> bool {
+        self.workspace
+            .floating
+            .last_mut()
+            .unwrap()
+            .resize(change, self.viewport)
+    }
+
+    // Projection subtracts the *sampled* view from every anchor. Use that
+    // same sample here so the floating layer never inherits a scroll offset.
+    pub(crate) fn floating_placements(
+        &self,
+        view: f64,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        self.workspace.floating.iter().rev().map(move |item| {
+            let mut rect = item.rect;
+            rect.loc.x += view;
+            (item.tile.id, rect)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Transfer;
+
+    #[test]
+    fn detach_reflows_siblings_and_floating_focus_survives_workspace_changes() {
+        let id = WindowId::from_raw;
+        let mut l = LayoutState::default();
+        l.set_viewport((1200., 800.).into());
+        for i in 1..=2 {
+            l.insert_window(id(i), Limits::default());
+        }
+        l.consume_or_expel(false);
+        l.toggle_floating();
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert_eq!(l.geometry(id(1)).unwrap().size.h, 752.);
+        assert!(l.move_float(FocusDirection::Left));
+        let rect = l.geometry(id(2)).unwrap();
+        assert!(l.switch_layer());
+        assert_eq!(l.focused_window(), Some(id(1)));
+        assert!(l.focus_window(id(2)));
+        assert!(!l.switch_workspace(true, Transfer::Column));
+        assert!(l.switch_workspace(true, Transfer::Window));
+        assert_eq!(l.geometry(id(2)), Some(rect));
+        assert!(!l.switch_workspace(true, Transfer::Window));
+        assert!(l.switch_workspace(false, Transfer::Focus));
+        assert_eq!(l.focused_window(), Some(id(1)));
+        l.update_limits(
+            id(2),
+            Limits {
+                min: (700, 0).into(),
+                ..Default::default()
+            },
+        );
+        assert!(l.switch_workspace(true, Transfer::Focus));
+        assert_eq!(l.geometry(id(2)).unwrap().size.w, 700.);
+        l.toggle_floating();
+        assert!(!l.floating_active());
+        assert_eq!(l.geometry(id(2)).unwrap().size.h, 752.);
+    }
+
+    #[test]
+    fn background_dialog_joins_its_parent_without_stealing_focus() {
+        let id = WindowId::from_raw;
+        let mut l = LayoutState::default();
+        l.set_viewport((1200., 800.).into());
+        l.insert_window(id(1), Limits::default());
+        l.switch_workspace(true, Transfer::Focus);
+        l.insert_window(id(2), Limits::default());
+        l.insert_floating(id(3), Limits::default(), (320., 240.).into(), id(1));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert!(l.geometry(id(3)).is_none());
+        l.switch_workspace(false, Transfer::Focus);
+        assert_eq!(l.focused_window(), Some(id(3)));
+        assert_eq!(l.geometry(id(3)).unwrap().loc, (440., 280.).into());
+        l.remove_window(id(3));
+        assert_eq!(l.focused_window(), Some(id(1)));
+    }
+
+    #[test]
+    fn floating_order_and_focus_are_repaired_when_either_layer_disappears() {
+        let id = WindowId::from_raw;
+        let mut l = LayoutState::default();
+        l.set_viewport((1200., 800.).into());
+        l.insert_window(id(1), Limits::default());
+        for i in 2..=3 {
+            l.insert_floating(id(i), Limits::default(), (400., 300.).into(), id(1));
+        }
+        assert!(l.cycle_floating());
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert!(l.focus_window(id(3)));
+        let mut items = l.floating_placements(-121.);
+        let (top, rect) = items.next().unwrap();
+        assert_eq!(top, id(3));
+        assert_eq!(rect.loc.x + 121., 400.);
+        drop(items);
+        l.remove_window(id(3));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        l.switch_layer();
+        l.remove_window(id(1));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        l.switch_workspace(true, Transfer::Focus);
+        l.remove_window(id(2));
+        assert!(!l.switch_workspace(false, Transfer::Focus));
+    }
+}

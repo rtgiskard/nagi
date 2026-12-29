@@ -84,9 +84,15 @@ impl Visible {
     fn placements(
         self,
         layout: &LayoutState,
+        view: f64,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        let floats = self
+            .cover
+            .is_none()
+            .then(|| layout.floating_placements(view));
         self.cover
             .into_iter()
+            .chain(floats.into_iter().flatten())
             .chain(layout.placements_in_columns(self.columns.0, self.columns.1))
     }
 }
@@ -428,6 +434,14 @@ impl Scene {
     // An implicit grab keeps its original recipient even after it scrolls
     // out of view. Only fall back to layout when no current projection exists.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
+        self.grab_mapping(surface, None)
+    }
+
+    pub(crate) fn grab_mapping(
+        &self,
+        surface: &WlSurface,
+        previous: Option<SurfaceMapping>,
+    ) -> Option<SurfaceMapping> {
         self.output.as_ref()?;
         let id = self.windows.owner(surface)?;
         let cached = (!self.projection_dirty)
@@ -437,9 +451,13 @@ impl Scene {
             Some(p) => p.origin,
             None => {
                 let anchor = match self.covering() {
-                    Some(cover) if cover == id => self.cover_rect(id).loc,
-                    Some(_) => return None,
-                    None => self.layout.geometry(id)?.loc,
+                    Some(cover) if cover == id => Some(self.cover_rect(id).loc),
+                    Some(_) => None,
+                    None => self.layout.projected_anchor(id, self.view_x()),
+                };
+                let Some(anchor) = anchor else {
+                    // Keep a live press paired while its workspace is hidden.
+                    return previous.filter(|_| self.windows.mapped(id));
                 };
                 self.windows
                     .projected_window(id)
@@ -470,7 +488,10 @@ impl Scene {
             let view = self.view_x();
             let bounds = self.bounds.expect("configured output");
             let width = f64::from(bounds.size.w) / self.scale;
-            for (id, rect) in self.visible(view, view + width).placements(&self.layout) {
+            for (id, rect) in self
+                .visible(view, view + width)
+                .placements(&self.layout, view)
+            {
                 let entry = self.windows.projected_window(id);
                 let candidate = entry
                     .geometry
@@ -507,7 +528,7 @@ impl Scene {
         let view = self.view_x();
         let point = view + position.x;
         self.visible(point, point)
-            .placements(&self.layout)
+            .placements(&self.layout, view)
             .find_map(|(id, rect)| {
                 let entry = self.windows.projected_window(id);
                 entry
@@ -537,7 +558,7 @@ impl Scene {
         // Only compare against the immediately preceding set. One bit is
         // enough to distinguish survivors without a pass to clear marks.
         self.output_epoch = !self.output_epoch;
-        for (id, rect) in visible.placements(&self.layout) {
+        for (id, rect) in visible.placements(&self.layout, view) {
             let entry = self.windows.projected_window(id);
             self.synced.push(id);
             if !entry.sync_overlap(self.output_epoch, all) {

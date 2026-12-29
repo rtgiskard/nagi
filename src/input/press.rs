@@ -54,7 +54,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
         // Keep the recipient fixed, not its position on a moving workspace.
         let target = start.focus.as_ref().and_then(|(surface, _)| {
             if *epoch != data.scene.geometry_epoch() {
-                *mapping = data.scene.surface_mapping(surface);
+                *mapping = data.scene.grab_mapping(surface, *mapping);
                 *epoch = data.scene.geometry_epoch();
             }
             Some((surface.clone(), (*mapping)?.offset(event.location)))

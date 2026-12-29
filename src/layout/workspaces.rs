@@ -1,4 +1,4 @@
-use super::{Column, LayoutState, Workspace};
+use super::{Column, Floating, LayoutState, Limits, Tile, WindowId, Workspace};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Transfer {
@@ -7,33 +7,99 @@ pub(crate) enum Transfer {
     Column,
 }
 
+pub(super) enum Slot {
+    Tiled(usize, usize),
+    Floating(usize),
+}
+
+enum Moved {
+    Column(Column),
+    Floating(Floating),
+}
+
 impl Workspace {
-    pub(super) fn find(&self, id: super::WindowId) -> Option<(usize, usize)> {
+    pub(super) fn find(&self, id: WindowId) -> Option<Slot> {
+        if let Some(index) = self.floating.iter().rposition(|f| f.tile.id == id) {
+            return Some(Slot::Floating(index));
+        }
         self.columns.iter().enumerate().find_map(|(index, col)| {
             col.tiles
                 .iter()
                 .position(|tile| tile.id == id)
-                .map(|row| (index, row))
+                .map(|row| Slot::Tiled(index, row))
         })
     }
 
-    pub(super) fn remove_column(&mut self, index: usize) -> Column {
+    fn empty(&self) -> bool {
+        self.columns.is_empty() && self.floating.is_empty()
+    }
+
+    fn can_split(&self, transfer: Transfer) -> bool {
+        match transfer {
+            Transfer::Focus => !self.empty(),
+            Transfer::Column => {
+                !self.floating_active && (self.columns.len() > 1 || !self.floating.is_empty())
+            }
+            Transfer::Window => {
+                self.columns.len() + self.floating.len() > 1
+                    || self.columns.first().is_some_and(|c| c.tiles.len() > 1)
+            }
+        }
+    }
+
+    pub(super) fn set_limits(&mut self, slot: &Slot, limits: Limits) {
+        match *slot {
+            Slot::Tiled(col, row) => self.columns[col].tiles[row].limits = limits,
+            Slot::Floating(i) => self.floating[i].tile.limits = limits,
+        }
+    }
+
+    fn remove_column(&mut self, index: usize) -> Column {
         let column = self.columns.remove(index);
         if index < self.focused_column || self.focused_column == self.columns.len() {
             self.focused_column = self.focused_column.saturating_sub(1);
         }
+        if self.columns.is_empty() {
+            self.floating_active = !self.floating.is_empty();
+        }
         column
     }
 
-    fn extract(&mut self, transfer: Transfer) -> Option<Column> {
+    pub(super) fn take_float(&mut self, index: usize) -> Floating {
+        let item = self.floating.remove(index);
+        if self.floating.is_empty() {
+            self.floating_active = false;
+        }
+        item
+    }
+
+    pub(super) fn take_row(&mut self, index: usize, row: usize) -> (Tile, bool) {
+        let col = &mut self.columns[index];
+        let tile = col.take_tile(row);
+        let empty = col.tiles.is_empty();
+        if empty {
+            self.remove_column(index);
+        }
+        (tile, empty)
+    }
+
+    fn extract(&mut self, transfer: Transfer) -> Option<Moved> {
+        if self.floating_active {
+            return (transfer == Transfer::Window)
+                .then(|| Moved::Floating(self.take_float(self.floating.len() - 1)));
+        }
         let index = self.focused_column;
         let source = self.columns.get_mut(index)?;
         if transfer == Transfer::Column || source.tiles.len() == 1 {
-            return Some(self.remove_column(index));
+            return Some(Moved::Column(self.remove_column(index)));
         }
         let mut tile = source.take_tile(source.focused);
         tile.weight = 1.;
-        Some(Column::single(tile, source.width, source.full_width))
+        Some(Moved::Column(Column::single(
+            tile,
+            source.width,
+            source.full_width,
+        )))
     }
 }
 
@@ -44,28 +110,21 @@ impl LayoutState {
         } else {
             &mut self.above
         };
-        // The trailing empty workspace is implicit. Never manufacture a second
-        // empty one or move the last column into a new copy of its own workspace.
-        if next.is_empty()
-            && (!down
-                || self.workspace.columns.is_empty()
-                || (self.workspace.columns.len() == 1
-                    && (transfer == Transfer::Column
-                        || (transfer == Transfer::Window
-                            && self.workspace.columns[0].tiles.len() == 1))))
-        {
+        // The trailing empty workspace is implicit. Splitting off the entire
+        // workspace would leave its contents and position unchanged.
+        if next.is_empty() && (!down || !self.workspace.can_split(transfer)) {
             return false;
         }
         let moved = if transfer == Transfer::Focus {
             None
         } else {
-            let Some(column) = self.workspace.extract(transfer) else {
+            let Some(item) = self.workspace.extract(transfer) else {
                 return false;
             };
-            Some(column)
+            Some(item)
         };
         let old = std::mem::replace(&mut self.workspace, next.pop().unwrap_or_default());
-        if !old.columns.is_empty() {
+        if !old.empty() {
             if down {
                 self.above.push(old);
             } else {
@@ -74,23 +133,24 @@ impl LayoutState {
         }
         // Hidden workspaces defer geometry and configures until reactivation.
         self.set_viewport(self.viewport);
-        if let Some(column) = moved {
-            self.insert_column(column);
+        match moved {
+            Some(Moved::Column(column)) => self.insert_column(column),
+            Some(Moved::Floating(item)) => self.workspace.raise_float(item),
+            None => {}
         }
         true
     }
 
-    pub(super) fn parked_mut(
-        &mut self,
-        id: super::WindowId,
-    ) -> (&mut Vec<Workspace>, usize, usize, usize) {
+    pub(super) fn edit_hidden(&mut self, id: WindowId, edit: impl FnOnce(&mut Workspace, Slot)) {
         for stack in [&mut self.above, &mut self.below] {
-            if let Some((index, (col, row))) = stack
-                .iter()
-                .enumerate()
-                .find_map(|(i, w)| w.find(id).map(|p| (i, p)))
-            {
-                return (stack, index, col, row);
+            for (index, ws) in stack.iter_mut().enumerate().rev() {
+                if let Some(slot) = ws.find(id) {
+                    edit(ws, slot);
+                    if ws.empty() {
+                        stack.remove(index);
+                    }
+                    return;
+                }
             }
         }
         unreachable!("mapped window must belong to a workspace")

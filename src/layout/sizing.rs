@@ -18,26 +18,26 @@ pub(crate) enum Resize {
 }
 
 impl Width {
-    fn fixed(px: i32) -> Self {
+    pub(super) fn fixed(px: i32) -> Self {
         Self::Fixed(px.clamp(1, 100_000).into())
     }
 
-    fn adjusted(current: f64, delta: i32) -> Self {
+    pub(super) fn adjusted(current: f64, delta: i32) -> Self {
         Self::fixed((current.round() as i32).saturating_add(delta))
     }
 
-    fn percent(points: f64, max: f64) -> Self {
+    pub(super) fn percent(points: f64, max: f64) -> Self {
         Self::Proportion(points.clamp(0., max) / 100.)
     }
 
-    fn fraction(self, length: f64, gap: f64) -> f64 {
+    pub(super) fn fraction(self, length: f64, gap: f64) -> f64 {
         match self {
             Self::Proportion(p) => p,
             Self::Fixed(px) => (px + gap) / (length + gap).max(1.),
         }
     }
 
-    fn preset(self, length: f64, gap: f64, forward: bool) -> Self {
+    pub(super) fn preset(self, length: f64, gap: f64, forward: bool) -> Self {
         const PRESETS: [f64; 3] = [1. / 3., 0.5, 2. / 3.];
         let current = self.fraction(length, gap);
         // Automatic rows and fixed sizes may be one logical pixel off a preset.

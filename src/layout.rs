@@ -1,7 +1,11 @@
+mod floating;
+mod layers;
 mod movement;
 mod sizing;
 mod view;
 mod workspaces;
+use floating::Floating;
+use workspaces::Slot;
 pub(crate) use workspaces::Transfer;
 
 pub(crate) use sizing::Resize;
@@ -12,6 +16,11 @@ use crate::window::WindowId;
 
 const DEFAULT_GAP: f64 = 16.0;
 const DEFAULT_MARGIN: f64 = 24.0;
+
+pub(crate) enum Reflow {
+    Column(usize),
+    Floating,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FocusDirection {
@@ -156,6 +165,8 @@ impl Column {
 
 #[derive(Clone, Debug, Default)]
 struct Workspace {
+    floating: Vec<Floating>,
+    floating_active: bool,
     columns: Vec<Column>,
     focused_column: usize,
     screen_x: f64,
@@ -177,6 +188,9 @@ impl LayoutState {
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
         self.viewport = viewport;
         self.area = Area::new(viewport);
+        for item in &mut self.workspace.floating {
+            item.reflow(viewport);
+        }
         for col in &mut self.workspace.columns {
             col.arrange(self.area);
         }
@@ -211,6 +225,7 @@ impl LayoutState {
         column.arrange(self.area);
         let ws = &mut self.workspace;
         let index = (ws.focused_column + 1).min(ws.columns.len());
+        ws.floating_active = false;
         ws.columns.insert(index, column);
         self.position_from(index);
         if index == 0 {
@@ -220,44 +235,57 @@ impl LayoutState {
         }
     }
 
-    pub fn update_limits(&mut self, id: WindowId, limits: Limits) -> Option<usize> {
-        let Some((index, row)) = self.workspace.find(id) else {
-            let (stack, i, col, row) = self.parked_mut(id);
-            stack[i].columns[col].tiles[row].limits = limits;
+    pub(crate) fn update_limits(&mut self, id: WindowId, limits: Limits) -> Option<Reflow> {
+        let Some(slot) = self.workspace.find(id) else {
+            self.edit_hidden(id, |ws, slot| ws.set_limits(&slot, limits));
             return None;
         };
+        self.workspace.set_limits(&slot, limits);
+        let index = match slot {
+            Slot::Floating(i) => {
+                self.workspace.floating[i].reflow(self.viewport);
+                return Some(Reflow::Floating);
+            }
+            Slot::Tiled(index, _) => index,
+        };
         let col = &mut self.workspace.columns[index];
-        col.tiles[row].limits = limits;
         let old = col.resolved;
         col.arrange(self.area);
         if old != col.resolved {
             self.position_from(index + 1);
             self.fit_active();
         }
-        Some(index)
+        Some(Reflow::Column(index))
     }
 
     /// Return the surviving column that needs new client sizes, if any.
     pub fn remove_window(&mut self, id: WindowId) -> Option<usize> {
-        let Some((column_index, window_index)) = self.workspace.find(id) else {
-            let (stack, i, col, row) = self.parked_mut(id);
-            let ws = &mut stack[i];
-            ws.columns[col].take_tile(row);
-            if ws.columns[col].tiles.is_empty() {
-                ws.remove_column(col);
+        match self.workspace.find(id) {
+            Some(Slot::Floating(i)) => {
+                self.workspace.take_float(i);
+                None
             }
-            if ws.columns.is_empty() {
-                stack.remove(i);
+            Some(Slot::Tiled(index, row)) => {
+                let (_, empty) = self.workspace.take_row(index, row);
+                self.reflow_after_removal(index, empty)
             }
-            return None;
-        };
-        let column = &mut self.workspace.columns[column_index];
-        column.take_tile(window_index);
-        let empty = column.tiles.is_empty();
-        if empty {
-            self.workspace.remove_column(column_index);
-        } else {
-            column.arrange(self.area);
+            None => {
+                self.edit_hidden(id, |ws, slot| match slot {
+                    Slot::Floating(i) => {
+                        ws.take_float(i);
+                    }
+                    Slot::Tiled(index, row) => {
+                        ws.take_row(index, row);
+                    }
+                });
+                None
+            }
+        }
+    }
+
+    fn reflow_after_removal(&mut self, column_index: usize, empty: bool) -> Option<usize> {
+        if !empty {
+            self.workspace.columns[column_index].arrange(self.area);
         }
         self.position_from(column_index);
         self.fit_active();
@@ -283,20 +311,37 @@ impl LayoutState {
     }
 
     pub fn focused_window(&self) -> Option<WindowId> {
+        if self.workspace.floating_active {
+            return self.workspace.floating.last().map(|item| item.tile.id);
+        }
+        self.selected_tile()
+    }
+
+    fn selected_tile(&self) -> Option<WindowId> {
         let column = self.workspace.columns.get(self.workspace.focused_column)?;
         Some(column.tiles[column.focused].id)
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
-        let Some((column_index, window_index)) = self.workspace.find(id) else {
-            return false;
-        };
-        self.select_column(column_index);
-        self.workspace.columns[column_index].focused = window_index;
+        match self.workspace.find(id) {
+            None => return false,
+            Some(Slot::Floating(index)) => {
+                self.workspace.floating[index..].rotate_left(1);
+                self.workspace.floating_active = true;
+            }
+            Some(Slot::Tiled(column_index, window_index)) => {
+                self.workspace.floating_active = false;
+                self.select_column(column_index);
+                self.workspace.columns[column_index].focused = window_index;
+            }
+        }
         true
     }
 
     pub fn focus_direction(&mut self, direction: FocusDirection) -> Option<WindowId> {
+        if self.floating_active() {
+            return None;
+        }
         let column_index = self.workspace.focused_column;
         let window_index = self.workspace.columns.get(column_index)?.focused;
         let target = match direction {
@@ -362,11 +407,24 @@ impl LayoutState {
             Some(index) => &cols[index..=index],
             None => &cols[..],
         };
-        slice.iter().flat_map(move |c| {
-            c.tiles
-                .iter()
-                .map(move |t| (t.id, self.request_size((c.resolved, t.height).into())))
-        })
+        slice
+            .iter()
+            .flat_map(move |c| {
+                c.tiles
+                    .iter()
+                    .map(move |t| (t.id, self.request_size((c.resolved, t.height).into())))
+            })
+            .chain(
+                self.workspace
+                    .floating
+                    .iter()
+                    .take(if column.is_none() {
+                        self.workspace.floating.len()
+                    } else {
+                        0
+                    })
+                    .map(|item| (item.tile.id, self.request_size(item.rect.size))),
+            )
     }
 
     pub fn placements_in_columns(
@@ -374,7 +432,7 @@ impl LayoutState {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let focused = self.focused_window();
+        let focused = self.selected_tile();
         let columns = &self.workspace.columns;
         let active = self.workspace.focused_column;
         let first = first.min(columns.len());
@@ -411,8 +469,25 @@ impl LayoutState {
     }
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        let (index, row) = self.workspace.find(id)?;
-        Some(self.workspace.columns[index].rect(row, self.area))
+        match self.workspace.find(id)? {
+            Slot::Tiled(index, row) => Some(self.workspace.columns[index].rect(row, self.area)),
+            Slot::Floating(i) => Some(self.workspace.floating[i].rect),
+        }
+    }
+
+    pub(crate) fn projected_anchor(
+        &self,
+        id: WindowId,
+        view: f64,
+    ) -> Option<smithay::utils::Point<f64, Logical>> {
+        match self.workspace.find(id)? {
+            Slot::Tiled(index, row) => Some(self.workspace.columns[index].rect(row, self.area).loc),
+            Slot::Floating(i) => {
+                let mut loc = self.workspace.floating[i].rect.loc;
+                loc.x += view;
+                Some(loc)
+            }
+        }
     }
 }
 
