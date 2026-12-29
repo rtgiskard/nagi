@@ -71,13 +71,36 @@ impl Config {
         let Some(base) = base else {
             return Ok(Self::default());
         };
-        Self::read(&base.join("nagi/config.kdl"))
+        Self::read(&base.join("nagi/config.kdl"), true)
     }
 
-    fn read(path: &Path) -> crate::Result<Self> {
+    pub fn validate(path: Option<&Path>) -> crate::Result<()> {
+        use smithay::input::keyboard::xkb;
+        let config = match path {
+            Some(path) => Self::read(path, false)?,
+            None => Self::load()?,
+        };
+        let keyboard = config.input.keyboard.xkb_config();
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        xkb::Keymap::new_from_names(
+            &context,
+            keyboard.rules,
+            keyboard.model,
+            keyboard.layout,
+            keyboard.variant,
+            keyboard.options,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .ok_or("cannot compile XKB keymap")?;
+        Ok(())
+    }
+
+    fn read(path: &Path, optional: bool) -> crate::Result<Self> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) if optional && err.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
             Err(err) => return Err(format!("{}: {err}", path.display()).into()),
         };
         Self::parse(text).map_err(|err| format!("{}: {}", path.display(), err.render()).into())

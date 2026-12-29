@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         }
         Some("-h" | "--help") if args.next().is_none() => {
             println!(
-                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi msg --help\n       nagi benchmark --help\n\n  -h, --help     Show help\n  -V, --version  Show version",
+                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help\n       nagi benchmark --help\n\n  -h, --help     Show help\n  -V, --version  Show version",
                 env!("CARGO_PKG_DESCRIPTION")
             );
             return ExitCode::SUCCESS;
@@ -49,6 +49,23 @@ fn main() -> ExitCode {
             let mut command = Command::new(program);
             command.args(args);
             run(Some(command), None)
+        }
+        Some("validate") => {
+            let path = args.next();
+            if args.next().is_some() {
+                return invalid("usage: nagi validate [PATH]");
+            }
+            if matches!(
+                path.as_deref().and_then(|p| p.to_str()),
+                Some("-h" | "--help")
+            ) {
+                println!(
+                    "Usage: nagi validate [PATH]\nCheck configuration and compile the keyboard layout without starting a session."
+                );
+                return ExitCode::SUCCESS;
+            }
+            config::Config::validate(path.as_deref().map(std::path::Path::new))
+                .map(|()| println!("configuration valid"))
         }
         Some("msg") => ipc::client(args),
         Some("benchmark") => match benchmark::parse(args) {

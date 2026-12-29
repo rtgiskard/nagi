@@ -42,6 +42,11 @@ Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` once at startup. If
 `~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
 or invalid file stops startup. Restart Nagi to apply changes.
 
+Run `nagi validate` to check the active configuration and compile its XKB
+keymap without starting a session. Use `nagi validate PATH` to check a
+candidate file; an explicit path must exist. Validation does not probe
+hardware or run programs bound to shortcuts.
+
 The file uses https://kdl.dev/[KDL v2]. Quote strings that start with a digit,
 including display modes and rotations such as `"90"`.
 
@@ -186,7 +191,8 @@ be nonempty and have no leading or trailing whitespace.
 `cursor.size` sets the nominal size in logical pixels (1–255, default 24).
 Direct sessions scale the arrow and hotspot together, limiting the raster to
 512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
-Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`.
+Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`
+and programs launched by shortcuts.
 
 `cursor.theme` selects a theme by name or absolute directory. Nagi looks in
 `XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
