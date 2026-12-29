@@ -83,8 +83,10 @@ pub(crate) struct Scene {
 
 pub(crate) struct Placement<'a> {
     pub window: &'a Window,
-    pub opacity: f32,
+    pub policy: crate::config::windows::WindowPolicy,
+    pub decoration_commit: smithay::backend::renderer::utils::CommitCounter,
     pub origin: Point<i32, Physical>,
+    pub bounds: Rectangle<i32, Physical>,
 }
 
 // A covering window overrides projection, not its saved position in the strip.
@@ -114,6 +116,7 @@ struct Projection {
     id: WindowId,
     origin: Point<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
+    corner_radius: f64,
 }
 
 impl Projection {
@@ -121,6 +124,29 @@ impl Projection {
         let point = position.to_physical(scale);
         if !self.bounds.to_f64().contains(point) {
             return None;
+        }
+        if self.corner_radius > 0.0 {
+            let rect = self.bounds.to_f64();
+            let radius = self.corner_radius.min(rect.size.w.min(rect.size.h) * 0.5);
+            let near_left = point.x < rect.loc.x + radius;
+            let near_right = point.x >= rect.loc.x + rect.size.w - radius;
+            let near_top = point.y < rect.loc.y + radius;
+            let near_bottom = point.y >= rect.loc.y + rect.size.h - radius;
+            if (near_left || near_right) && (near_top || near_bottom) {
+                let cx = if near_left {
+                    rect.loc.x + radius
+                } else {
+                    rect.loc.x + rect.size.w - radius
+                };
+                let cy = if near_top {
+                    rect.loc.y + radius
+                } else {
+                    rect.loc.y + rect.size.h - radius
+                };
+                if (point.x - cx).powi(2) + (point.y - cy).powi(2) > radius.powi(2) {
+                    return None;
+                }
+            }
         }
         surfaces::find(window, self.origin, scale, |surface, states, area, dst| {
             Hit::at(surface, states, area, dst, position, scale, || {
@@ -229,7 +255,12 @@ impl crate::window::WindowGeometry {
             bounds.size.w += 2;
             bounds.size.h += 2;
         }
-        Some(Projection { id, origin, bounds })
+        Some(Projection {
+            id,
+            origin,
+            bounds,
+            corner_radius: 0.0,
+        })
     }
 
     fn candidate(
@@ -543,7 +574,9 @@ impl Scene {
                 let candidate = entry
                     .geometry
                     .candidate(id, rect.loc, view, self.scale, bounds);
-                if let Some(item) = candidate {
+                if let Some(mut item) = candidate {
+                    item.corner_radius =
+                        f64::from(self.windows.render_window(id).1.corner_radius) * self.scale;
                     entry.mark_candidate();
                     self.candidates.push(item);
                 }
@@ -551,11 +584,13 @@ impl Scene {
             self.departed.retain(|&id| !self.windows.is_candidate(id));
         }
         self.candidates.iter().map(|item| {
-            let (window, opacity) = self.windows.render_window(item.id);
+            let (window, policy, decoration_commit) = self.windows.render_window(item.id);
             Placement {
                 window,
-                opacity,
+                policy,
+                decoration_commit,
                 origin: item.origin,
+                bounds: item.bounds,
             }
         })
     }

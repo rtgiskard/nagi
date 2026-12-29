@@ -56,11 +56,31 @@ impl XdgShellHandler for Nagi {
         self.scene.windows.insert(surface);
     }
 
-    fn title_changed(&mut self, _: ToplevelSurface) {
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
+            let changed = self
+                .scene
+                .windows
+                .refresh_policy(id, self.scene.layout.is_floating(id));
+            if changed {
+                self.invalidate_scene();
+                self.request_redraw();
+            }
+        }
         self.subscriptions.changed();
     }
 
-    fn app_id_changed(&mut self, _: ToplevelSurface) {
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
+            let changed = self
+                .scene
+                .windows
+                .refresh_policy(id, self.scene.layout.is_floating(id));
+            if changed {
+                self.invalidate_scene();
+                self.request_redraw();
+            }
+        }
         self.subscriptions.changed();
     }
 

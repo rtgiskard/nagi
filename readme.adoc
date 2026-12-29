@@ -180,6 +180,16 @@ startup IDs inherited from the parent desktop to session children.
 [source,kdl]
 ----
 windows {
+    prefer-no-csd
+    rule {
+        match app-id="^firefox$" title="Picture|Video"
+        corner-radius 8
+        clip-to-geometry
+    }
+    rule {
+        match floating=#true
+        border { on }
+    }
     rule {
         match tag="transparent"
         opacity 0.12
@@ -193,9 +203,16 @@ Mod+H in the example above. Opacity ranges from 0 to 1 and multiplies the
 alpha of each surface, including popups. It does not change input regions:
 even a fully transparent window can receive clicks.
 
-A rule applies if any `match tag=...` matches, or if it has no `match`.
-Any matching `exclude tag=...` vetoes that rule. The last applicable rule wins;
-without one, opacity is 1. See link:doc/28_development.adoc#window-actions[tag actions].
+A rule applies if any `match` selector matches, or if it has no `match`.
+Within one selector, `app-id`, `title`, `floating`/`tiled` and `tag` are ANDed;
+multiple `match` or `exclude` selectors are alternatives. `app-id` and `title`
+use regular expressions, and missing metadata does not match an empty string.
+Any matching `exclude` vetoes that rule. Rules are evaluated in declaration order;
+each matching rule overrides only the properties it declares. `opacity` defaults to
+1, `corner-radius` to 0, clipping and borders to off. `border { on }` and
+`border { off }` select the fixed-width inner border. `prefer-no-csd` advertises
+server-side XDG decorations to clients that support the protocol; it does not add
+a decoration to clients that do not. See link:doc/28_development.adoc#window-actions[tag actions].
 
 === Workspaces
 

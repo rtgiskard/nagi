@@ -293,6 +293,9 @@ impl Nagi {
                     self.resize_layout(Some(column));
                 }
                 self.resize_window(id);
+                self.scene
+                    .windows
+                    .refresh_policy(id, self.scene.layout.is_floating(id));
                 self.scene.workspace_changed();
             }
             Action::Move(direction) if self.scene.layout.floating_active() => {

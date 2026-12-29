@@ -80,17 +80,18 @@ impl Nagi {
         let Some(id) = self.scene.layout.focused_window() else {
             return false;
         };
-        let registry = &mut self.scene.windows;
-        let state = registry.windows.get_mut(&id).unwrap();
-        if !action.apply(&mut state.tags) {
+        let floating = self.scene.layout.is_floating(id);
+        let changed = {
+            let state = self.scene.windows.windows.get_mut(&id).unwrap();
+            action.apply(&mut state.tags)
+        };
+        if !changed {
             return false;
         }
+        self.scene.windows.refresh_policy(id, floating);
         self.subscriptions.changed();
-        let opacity = registry.rules.opacity(&state.tags);
-        if opacity != state.opacity {
-            state.opacity = opacity;
-            self.request_redraw();
-        }
+        self.invalidate_scene();
+        self.request_redraw();
         true
     }
 }

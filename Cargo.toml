@@ -28,6 +28,7 @@ wayland-client = "0.31.15"
 wayland-protocols = "0.32.13"
 kdl = { version = "6.7.1", default-features = false, features = ["span"] }
 miette = { version = "7.6.0", default-features = false }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "unicode"] }
 
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay.git"

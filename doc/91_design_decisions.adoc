@@ -257,12 +257,15 @@ are deferred.
 [[DEC-005]]
 === DEC-005: Window tags are window policy, not a second workspace model
 
-Status: manual tags and link:../readme.adoc#_window_rules[opacity rules] are supported.
+Status: manual tags and link:../readme.adoc#_window_rules[window rules] are supported.
 
 Tags belong to a mapped window, not its workspace or column. Bindings and IPC
 modify the same set. Rules read tags but do not write them, so changing a tag
-cannot trigger a cycle of rule updates. Rule-derived labels and persistent
-tags are outside this model.
+cannot trigger a cycle of rule updates. The configuration owner matches
+app-id/title regular expressions and floating/tiled facts, then stores one
+effective policy for opacity, clipping, corner radius and border. IPC exposes
+that effective policy directly; consumers do not repeat rule evaluation.
+Rule-derived labels and persistent tags are outside this model.
 
 [[DEC-006]]
 === DEC-006: Vector cursors are a first-class rendering capability
@@ -289,9 +292,11 @@ counts remain implementation details.
 
 Status: retained.
 
-Nagi will use GPU textures and built-in shaders as the base for surface
-composition, rounded clipping, opacity, gradients, shadows, blur, and animated
-presentation. The intended path is:
+Nagi uses GPU textures and built-in shaders as the base for surface composition,
+rounded clipping, opacity, gradients, shadows, blur, and animated presentation.
+The current rounded path masks each window tree in the shader, keeps rounded
+corners out of opaque-region claims, and emits a fixed-width inner border as a
+separate render element. The intended path is:
 
 [source,text]
 ----

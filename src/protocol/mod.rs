@@ -2,6 +2,7 @@ mod activation;
 mod client;
 mod compositor;
 pub(crate) mod cursor;
+mod decoration;
 mod ime;
 mod layer;
 mod offer;

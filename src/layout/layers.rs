@@ -14,6 +14,9 @@ impl LayoutState {
     pub(crate) fn floating_active(&self) -> bool {
         self.workspace.floating_active
     }
+    pub(crate) fn is_floating(&self, id: WindowId) -> bool {
+        matches!(self.workspace.find(id), Some(super::Slot::Floating(_)))
+    }
 
     pub(crate) fn switch_layer(&mut self) -> bool {
         let ws = &mut self.workspace;

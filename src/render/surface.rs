@@ -41,7 +41,7 @@ fn full_source(src: Source, size: Size<i32, Buffer>) -> bool {
 // Fractional edges may include part of a texel, even for a subpixel crop.
 // Smithay has already applied buffer scale and transform to src, but flips
 // inverted textures later, in the texture matrix.
-fn sample_bounds(src: Source, size: Size<i32, Buffer>, inverted: bool) -> [f32; 4] {
+pub(super) fn sample_bounds(src: Source, size: Size<i32, Buffer>, inverted: bool) -> [f32; 4] {
     let size = size.to_f64();
     let end = src.loc + src.size.to_point();
     let left = src.loc.x.floor() + 0.5;

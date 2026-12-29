@@ -11,12 +11,15 @@ pub(crate) use tags::{Tag, TagAction};
 use std::{borrow::Cow, collections::HashMap};
 
 use smithay::{
+    backend::renderer::utils::CommitCounter,
     desktop::Window,
     reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     utils::{Logical, Serial, Size},
     wayland::{
         compositor::{SUBSURFACE_ROLE, get_parent, get_role, with_states},
-        shell::xdg::{ToplevelSurface, XDG_POPUP_ROLE, XdgPopupSurfaceData},
+        shell::xdg::{
+            ToplevelSurface, XDG_POPUP_ROLE, XdgPopupSurfaceData, XdgToplevelSurfaceData,
+        },
     },
 };
 
@@ -89,7 +92,8 @@ struct WindowState {
     urgent_since: Option<std::time::Instant>,
     last_focus: Option<std::num::NonZeroU64>,
     tags: Vec<Tag>,
-    opacity: f32,
+    policy: crate::config::windows::WindowPolicy,
+    decoration_commit: CommitCounter,
     modes: mode::Modes,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
@@ -158,7 +162,10 @@ impl WindowRegistry {
                 urgent_since: None,
                 last_focus: None,
                 tags: Vec::new(),
-                opacity: self.rules.opacity(&[]),
+                policy: self
+                    .rules
+                    .policy(crate::config::windows::WindowMatch::default()),
+                decoration_commit: Default::default(),
                 modes: Default::default(),
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
@@ -222,9 +229,37 @@ impl WindowRegistry {
         }
     }
 
-    pub(crate) fn render_window(&self, id: WindowId) -> (&Window, f32) {
+    pub(crate) fn refresh_policy(&mut self, id: WindowId, floating: bool) -> bool {
+        let rules = &self.rules;
+        let state = self.windows.get_mut(&id).expect("registered window");
+        let policy = with_states(state.toplevel().wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .expect("xdg toplevel data")
+                .lock()
+                .unwrap();
+            rules.policy(crate::config::windows::WindowMatch {
+                app_id: role.app_id.as_deref(),
+                title: role.title.as_deref(),
+                floating,
+                tags: &state.tags,
+            })
+        });
+        if state.policy == policy {
+            return false;
+        }
+        state.policy = policy;
+        state.decoration_commit.increment();
+        true
+    }
+
+    pub(crate) fn render_window(
+        &self,
+        id: WindowId,
+    ) -> (&Window, crate::config::windows::WindowPolicy, CommitCounter) {
         let state = &self.windows[&id];
-        (&state.window, state.opacity)
+        (&state.window, state.policy, state.decoration_commit)
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {
