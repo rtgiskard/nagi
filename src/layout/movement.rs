@@ -84,15 +84,7 @@ impl LayoutState {
             let mut tile = source.take_tile(source.focused);
             tile.weight = 1.;
             source.arrange(self.area);
-            let column = Column {
-                tiles: vec![tile],
-                focused: 0,
-                width: source.width,
-                full_width: source.full_width,
-                manual_height: None,
-                x: 0.,
-                resolved: 0.,
-            };
+            let column = Column::single(tile, source.width, source.full_width);
             let target = index + usize::from(right);
             ws.columns.insert(target, column);
             target

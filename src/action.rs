@@ -1,7 +1,7 @@
 use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
-    layout::{FocusDirection, Resize},
+    layout::{FocusDirection, Resize, Transfer},
     state::Nagi,
 };
 
@@ -14,6 +14,7 @@ pub enum Action {
     Resize(Resize),
     CenterColumn,
     ExpandColumn,
+    Workspace { down: bool, transfer: Transfer },
 }
 
 impl Action {
@@ -35,6 +36,19 @@ impl Action {
         };
         Some(match name {
             "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
+            "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
+                let down = match arg {
+                    "up" => false,
+                    "down" => true,
+                    _ => return None,
+                };
+                let transfer = match name {
+                    "focus-workspace" => Transfer::Focus,
+                    "move-window-to-workspace" => Transfer::Window,
+                    _ => Transfer::Column,
+                };
+                Self::Workspace { down, transfer }
+            }
             "focus-column" | "move-column" | "consume-or-expel" => {
                 let direction = match arg {
                     "left" => Left,
@@ -141,6 +155,17 @@ impl Nagi {
                 if split {
                     self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
                 }
+            }
+            Action::Workspace { down, transfer } => {
+                let previous = self.scene.layout.focused_window();
+                if !self.scene.layout.switch_workspace(down, transfer) {
+                    return false;
+                }
+                self.scene.workspace_changed();
+                self.resize_layout(None);
+                self.apply_focus(previous, SERIAL_COUNTER.next_serial());
+                self.request_redraw();
+                return true;
             }
             Action::CenterColumn => {
                 let view = self.scene.view_x();

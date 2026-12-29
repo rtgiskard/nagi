@@ -1,6 +1,8 @@
 mod movement;
 mod sizing;
 mod view;
+mod workspaces;
+pub(crate) use workspaces::Transfer;
 
 pub(crate) use sizing::Resize;
 
@@ -126,6 +128,17 @@ fn bounded(value: f64, min: i32, max: i32) -> f64 {
 }
 
 impl Column {
+    fn single(tile: Tile, width: Width, full_width: bool) -> Self {
+        Self {
+            tiles: vec![tile],
+            focused: 0,
+            width,
+            full_width,
+            manual_height: None,
+            x: 0.,
+            resolved: 0.,
+        }
+    }
     fn rect(&self, row: usize, area: Area) -> Rectangle<f64, Logical> {
         let t = &self.tiles[row];
         // A stack of minimum heights can exceed the display. Keep its selected
@@ -156,6 +169,8 @@ pub struct LayoutState {
     viewport: Size<f64, Logical>,
     area: Area,
     workspace: Workspace,
+    above: Vec<Workspace>,
+    below: Vec<Workspace>,
 }
 
 impl LayoutState {
@@ -184,16 +199,15 @@ impl LayoutState {
     }
 
     pub fn insert_window(&mut self, id: WindowId, limits: Limits) {
-        debug_assert!(self.find_window(id).is_none());
-        let mut column = Column {
-            tiles: vec![Tile::new(id, limits)],
-            focused: 0,
-            width: Width::initial(limits),
-            full_width: false,
-            manual_height: None,
-            x: 0.,
-            resolved: 0.,
-        };
+        debug_assert!(self.workspace.find(id).is_none());
+        self.insert_column(Column::single(
+            Tile::new(id, limits),
+            Width::initial(limits),
+            false,
+        ));
+    }
+
+    fn insert_column(&mut self, mut column: Column) {
         column.arrange(self.area);
         let ws = &mut self.workspace;
         let index = (ws.focused_column + 1).min(ws.columns.len());
@@ -206,8 +220,12 @@ impl LayoutState {
         }
     }
 
-    pub fn update_limits(&mut self, id: WindowId, limits: Limits) -> usize {
-        let (index, row) = self.find_window(id).expect("mapped window");
+    pub fn update_limits(&mut self, id: WindowId, limits: Limits) -> Option<usize> {
+        let Some((index, row)) = self.workspace.find(id) else {
+            let (stack, i, col, row) = self.parked_mut(id);
+            stack[i].columns[col].tiles[row].limits = limits;
+            return None;
+        };
         let col = &mut self.workspace.columns[index];
         col.tiles[row].limits = limits;
         let old = col.resolved;
@@ -216,24 +234,28 @@ impl LayoutState {
             self.position_from(index + 1);
             self.fit_active();
         }
-        index
+        Some(index)
     }
 
     /// Return the surviving column that needs new client sizes, if any.
     pub fn remove_window(&mut self, id: WindowId) -> Option<usize> {
-        let (column_index, window_index) = self.find_window(id).expect("mapped window");
+        let Some((column_index, window_index)) = self.workspace.find(id) else {
+            let (stack, i, col, row) = self.parked_mut(id);
+            let ws = &mut stack[i];
+            ws.columns[col].take_tile(row);
+            if ws.columns[col].tiles.is_empty() {
+                ws.remove_column(col);
+            }
+            if ws.columns.is_empty() {
+                stack.remove(i);
+            }
+            return None;
+        };
         let column = &mut self.workspace.columns[column_index];
         column.take_tile(window_index);
         let empty = column.tiles.is_empty();
         if empty {
-            self.workspace.columns.remove(column_index);
-            if self.workspace.columns.is_empty() {
-                self.workspace.focused_column = 0;
-            } else if self.workspace.focused_column >= self.workspace.columns.len() {
-                self.workspace.focused_column = self.workspace.columns.len() - 1;
-            } else if column_index < self.workspace.focused_column {
-                self.workspace.focused_column -= 1;
-            }
+            self.workspace.remove_column(column_index);
         } else {
             column.arrange(self.area);
         }
@@ -266,7 +288,7 @@ impl LayoutState {
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
-        let Some((column_index, window_index)) = self.find_window(id) else {
+        let Some((column_index, window_index)) = self.workspace.find(id) else {
             return false;
         };
         self.select_column(column_index);
@@ -381,22 +403,8 @@ impl LayoutState {
     }
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        let (index, row) = self.find_window(id)?;
+        let (index, row) = self.workspace.find(id)?;
         Some(self.workspace.columns[index].rect(row, self.area))
-    }
-
-    fn find_window(&self, id: WindowId) -> Option<(usize, usize)> {
-        self.workspace
-            .columns
-            .iter()
-            .enumerate()
-            .find_map(|(column_index, column)| {
-                column
-                    .tiles
-                    .iter()
-                    .position(|tile| tile.id == id)
-                    .map(|window_index| (column_index, window_index))
-            })
     }
 }
 

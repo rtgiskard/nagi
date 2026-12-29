@@ -247,10 +247,10 @@ impl Nagi {
             }
             self.mapping_changed(previous);
         } else if mapped && limits != previous_limits {
-            let column = self.scene.layout.update_limits(id, limits);
-            self.resize_layout(Some(column));
-            self.invalidate_scene();
-            self.request_redraw();
+            if let Some(column) = self.scene.layout.update_limits(id, limits) {
+                self.resize_layout(Some(column));
+                self.invalidate_scene();
+            }
         } else if mapped && input_changed {
             self.window_input_changed(id);
         }
@@ -354,7 +354,7 @@ impl Nagi {
         self.apply_focus(previous, SERIAL_COUNTER.next_serial());
     }
 
-    fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
+    pub(crate) fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
         self.invalidate_scene();
         let focused = self.scene.layout.focused_window();
         if previous == focused {
@@ -378,6 +378,14 @@ impl Nagi {
                     .clone()
             });
             keyboard.set_focus(self, surface, serial);
+            if focused.is_none() {
+                // Smithay reports keyboard entry but not the transition to None.
+                smithay::wayland::selection::data_device::set_data_device_focus(
+                    &self.display_handle,
+                    &self.seat,
+                    None,
+                );
+            }
         }
     }
 

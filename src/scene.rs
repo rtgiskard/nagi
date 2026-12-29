@@ -208,6 +208,11 @@ impl Scene {
         });
     }
 
+    pub fn workspace_changed(&mut self) {
+        self.reach.set(None);
+        self.snap_to_target();
+    }
+
     pub fn snap_to_target(&mut self) {
         self.scroll = None;
     }

@@ -2,7 +2,7 @@ use smithay::input::keyboard::{ModifiersState, keysyms};
 
 use crate::{
     action::Action,
-    layout::{FocusDirection, Resize},
+    layout::{FocusDirection, Resize, Transfer},
 };
 
 pub(super) fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
@@ -31,6 +31,18 @@ pub(super) fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
             .then_some(Action::CloseFocused);
     }
     Some(match (mods.ctrl, mods.shift, raw) {
+        (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
+            Action::Workspace {
+                down: raw == keysyms::KEY_Page_Down,
+                transfer: if shift {
+                    Transfer::Window
+                } else if ctrl {
+                    Transfer::Column
+                } else {
+                    Transfer::Focus
+                },
+            }
+        }
         (false, false, keysyms::KEY_bracketleft) => Action::ConsumeOrExpel { right: false },
         (false, false, keysyms::KEY_bracketright) => Action::ConsumeOrExpel { right: true },
         (false, shift, keysyms::KEY_r) => Action::Resize(Resize::PresetWidth(!shift)),
