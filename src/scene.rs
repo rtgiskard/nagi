@@ -83,6 +83,7 @@ pub(crate) struct Scene {
 
 pub(crate) struct Placement<'a> {
     pub window: &'a Window,
+    pub opacity: f32,
     pub origin: Point<i32, Physical>,
 }
 
@@ -549,9 +550,13 @@ impl Scene {
             }
             self.departed.retain(|&id| !self.windows.is_candidate(id));
         }
-        self.candidates.iter().map(|item| Placement {
-            window: self.windows.get(item.id),
-            origin: item.origin,
+        self.candidates.iter().map(|item| {
+            let (window, opacity) = self.windows.render_window(item.id);
+            Placement {
+                window,
+                opacity,
+                origin: item.origin,
+            }
         })
     }
 

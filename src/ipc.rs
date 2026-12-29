@@ -28,12 +28,13 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--wrap] [--json]
+const HELP: &str = "Usage: nagi msg action NAME [ARGUMENTS...] [--wrap] [--json]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 Actions:
   close-window | center-column | expand-column
+  tag add|remove|toggle NAME | tag clear
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down [--wrap] or ID|previous|urgent
   move-window | move-workspace                    up|down
@@ -305,15 +306,17 @@ fn parse(buf: &[u8]) -> Option<Request> {
         return Some(Request::Subscribe);
     }
     if let Some(action) = line.strip_prefix("action ") {
-        let mut words = action.split(' ');
+        // The final field of a tag request is a literal name, including spaces.
+        let mut words = action.splitn(3, ' ');
         let name = words.next()?;
         let arg = words.next();
-        let wrap = match words.next() {
-            Some("--wrap") if words.next().is_none() => Some(true),
-            None => None,
+        let (second, wrap) = match (name, words.next()) {
+            ("tag", label) => (label, None),
+            (_, Some("--wrap")) => (None, Some(true)),
+            (_, None) => (None, None),
             _ => return None,
         };
-        return Action::parse(name, arg, wrap).map(Request::Action);
+        return Action::parse(name, arg, second, wrap).map(Request::Action);
     }
     if let Some(times) = line.strip_prefix("stats ") {
         let (warm, duration) = times.split_once(' ')?;
@@ -357,19 +360,32 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 Some(v) => Some(v.to_str().ok_or(HELP)?),
                 None => None,
             };
+            let mut second = None;
             let mut wrap = None;
-            for option in args.by_ref() {
-                match option.to_str() {
-                    Some("--wrap") if wrap.is_none() => wrap = Some(true),
-                    Some("--json") if !json_out => json_out = true,
+            while let Some(option) = args.next() {
+                match option.to_str().ok_or(HELP)? {
+                    "--wrap" if wrap.is_none() => wrap = Some(true),
+                    "--json" if !json_out => json_out = true,
+                    "--" if name == "tag" && second.is_none() => {
+                        second = Some(args.next().ok_or(HELP)?);
+                        if args.next().is_some() {
+                            return Err(HELP.into());
+                        }
+                    }
+                    value if !value.starts_with("--") && second.is_none() => second = Some(option),
                     _ => return Err(HELP.into()),
                 }
             }
-            Action::parse(name, arg, wrap).ok_or(HELP)?;
-            match arg {
-                Some(arg) if wrap.is_some() => format!("action {name} {arg} --wrap"),
-                Some(arg) => format!("action {name} {arg}"),
-                None => format!("action {name}"),
+            let second = second
+                .as_deref()
+                .map(|s| s.to_str().ok_or(HELP))
+                .transpose()?;
+            Action::parse(name, arg, second, wrap).ok_or(HELP)?;
+            match (arg, second) {
+                (Some(arg), Some(label)) => format!("action {name} {arg} {label}"),
+                (Some(arg), None) if wrap.is_some() => format!("action {name} {arg} --wrap"),
+                (Some(arg), None) => format!("action {name} {arg}"),
+                (None, _) => format!("action {name}"),
             }
         }
         Some("event-stream") => "event-stream".to_owned(),
@@ -514,6 +530,25 @@ mod tests {
         ));
         for arg in ["", "0", "+1", "-1", "2%", "1 2", "18446744073709551616"] {
             assert!(parse(format!("action focus-window {arg}\n").as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn tag_names_are_literal_and_cannot_inject_another_request() {
+        use crate::window::TagAction;
+        assert!(matches!(parse(b"action tag add two  words\n"),
+            Some(Request::Action(Action::Tag(TagAction::Add(name)))) if name == "two  words".parse().unwrap()));
+        for line in [
+            "add",
+            "add ",
+            "clear now",
+            "remove  padded",
+            "toggle padded ",
+            "toggle x\naction close-window",
+            "toggle x\r",
+            "add a\tb",
+        ] {
+            assert!(parse(format!("action tag {line}\n").as_bytes()).is_none());
         }
     }
 

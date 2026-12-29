@@ -3,8 +3,10 @@ mod geometry;
 pub(crate) use geometry::{apply_popup_geometry, popup_origin, popups, track_geometry};
 mod lifecycle;
 mod mode;
+mod tags;
 pub(crate) use lifecycle::WindowCommit;
 pub(crate) use mode::Mode;
+pub(crate) use tags::{Tag, TagAction};
 
 use std::{borrow::Cow, collections::HashMap};
 
@@ -86,6 +88,8 @@ struct WindowState {
     mapping: Mapping,
     urgent_since: Option<std::time::Instant>,
     last_focus: Option<std::num::NonZeroU64>,
+    tags: Vec<Tag>,
+    opacity: f32,
     modes: mode::Modes,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
@@ -133,6 +137,7 @@ impl WindowState {
 
 #[derive(Default)]
 pub struct WindowRegistry {
+    pub(crate) rules: crate::config::windows::Windows,
     next_id: u64,
     focus_order: u64,
     surfaces: HashMap<ObjectId, WindowId>,
@@ -152,6 +157,8 @@ impl WindowRegistry {
                 mapping: Mapping::AwaitingCommit,
                 urgent_since: None,
                 last_focus: None,
+                tags: Vec::new(),
+                opacity: self.rules.opacity(&[]),
                 modes: Default::default(),
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
@@ -213,6 +220,11 @@ impl WindowRegistry {
                 state.toplevel().send_pending_configure();
             }
         }
+    }
+
+    pub(crate) fn render_window(&self, id: WindowId) -> (&Window, f32) {
+        let state = &self.windows[&id];
+        (&state.window, state.opacity)
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {

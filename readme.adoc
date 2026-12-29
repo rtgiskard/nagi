@@ -134,7 +134,9 @@ without replacing the others:
 ----
 keybinds {
     Super+Return spawn "foot"
-    Super+h focus-column left repeat=#true cooldown-ms=80
+    Super+Left focus-column left repeat=#true cooldown-ms=80
+    Mod+g set-column-display toggle
+    Mod+h tag toggle "transparent"
     Super+Shift+h set-column-width "-10%"
     Mod+Ctrl+Up move-workspace up
     Alt+Tab focus-window down wrap=#true cooldown-ms=100
@@ -162,7 +164,7 @@ Wheel bindings do not accept `repeat`.
 (0–65535 ms, default 0). Suppressed input does not extend the interval or
 pass through to the application. IPC actions are independent of bindings.
 
-Write the action and its argument separately. Use plain decimal numbers for
+Write the action and its arguments separately. Use plain decimal numbers for
 absolute pixel sizes and workspace numbers. Quote percentages and signed
 changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
 separate string arguments, without shell expansion. It starts the program on
@@ -172,6 +174,28 @@ A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
 application can link:doc/28_development.adoc#_inspecting_the_desktop[bring its existing window forward].
 Startup commands do not receive this grant. Nagi does not pass activation or
 startup IDs inherited from the parent desktop to session children.
+
+=== Window rules
+
+[source,kdl]
+----
+windows {
+    rule {
+        match tag="transparent"
+        opacity 0.12
+    }
+}
+----
+
+With this rule, `nagi msg action tag toggle transparent` switches the focused
+window between 12% opacity and its usual appearance. The same action is on
+Mod+H in the example above. Opacity ranges from 0 to 1 and multiplies the
+alpha of each surface, including popups. It does not change input regions:
+even a fully transparent window can receive clicks.
+
+A rule applies if any `match tag=...` matches, or if it has no `match`.
+Any matching `exclude tag=...` vetoes that rule. The last applicable rule wins;
+without one, opacity is 1. See link:doc/28_development.adoc#window-actions[tag actions].
 
 === Workspaces
 

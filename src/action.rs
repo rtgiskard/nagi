@@ -3,7 +3,7 @@ use smithay::utils::SERIAL_COUNTER;
 use crate::{
     layout::{ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceTarget},
     state::Nagi,
-    window::{Mode, WindowId},
+    window::{Mode, TagAction, WindowId},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,8 +13,9 @@ pub(crate) enum WindowTarget {
     Previous,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
+    Tag(TagAction),
     CloseFocused,
     Spawn(crate::config::keybinds::Program),
     SetMode(Mode, Option<bool>),
@@ -44,9 +45,20 @@ pub enum Action {
 }
 
 impl Action {
-    pub(crate) fn parse(name: &str, arg: Option<&str>, wrap: Option<bool>) -> Option<Self> {
+    pub(crate) fn parse(
+        name: &str,
+        arg: Option<&str>,
+        second: Option<&str>,
+        wrap: Option<bool>,
+    ) -> Option<Self> {
         use FocusDirection::*;
         if wrap.is_some() && !matches!((name, arg), ("focus-window", Some("up" | "down"))) {
+            return None;
+        }
+        if name == "tag" {
+            return TagAction::parse(arg?, second).map(Self::Tag);
+        }
+        if second.is_some() {
             return None;
         }
         let Some(arg) = arg else {
@@ -206,6 +218,7 @@ impl Nagi {
             self.finish_window_drag();
         }
         match action {
+            Action::Tag(change) => return self.change_tags(change),
             Action::Spawn(program) => {
                 let mut command = self.keybinds.command(program);
                 if let Err(error) = self.launch_application(&mut command) {

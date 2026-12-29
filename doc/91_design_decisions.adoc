@@ -249,33 +249,20 @@ vertical arrangement inside a column, independent workspaces per output, and
 logical-coordinate geometry. Focus movement, column movement, workspace
 switching, floating windows, and fullscreen are part of this core path.
 
-Dwindle, master, stacking, tabs, scratchpads, and arbitrary layout containers
-are deferred. They may be reconsidered individually after the core model has
-real usage evidence; they must not shape the initial data model in advance.
+Columns can show all rows or just the selected tab. Both presentations use
+the same row order, selection and saved sizes; switching does not move windows
+between containers. Dwindle, master, scratchpads and arbitrary layout containers
+are deferred.
 
 [[DEC-005]]
 === DEC-005: Window tags are window policy, not a second workspace model
 
-Status: retained from the local fork; implementation pending.
+Status: manual tags and link:../readme.adoc#_window_rules[opacity rules] are supported.
 
-Tags are attributes of a window. They may come from a rule or a manual action,
-and the effective set can be queried or used by policy. Tags do not replace
-workspaces, columns, or layout ownership.
-
-The expected ownership is:
-
-[source,text]
-----
-Window
-+- identity: app-id, title, role
-+- placement: workspace, column
-+- state: floating, fullscreen, focused
-`- tags: manual, rule, effective
-----
-
-Keyboard bindings, IPC, and future CLI commands must use the same action path
-for tag changes. The implementation should avoid a separate tag object system
-unless an actual use case requires independent lifecycle or persistence.
+Tags belong to a mapped window, not its workspace or column. Bindings and IPC
+modify the same set. Rules read tags but do not write them, so changing a tag
+cannot trigger a cycle of rule updates. Rule-derived labels and persistent
+tags are outside this model.
 
 [[DEC-006]]
 === DEC-006: Vector cursors are a first-class rendering capability

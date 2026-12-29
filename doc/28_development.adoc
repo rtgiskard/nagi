@@ -78,6 +78,8 @@ no column or row. `size` is the committed window geometry in logical pixels;
 `target` is the requested `[x, y, width, height]` relative to the display at
 the end of scrolling, or `null` on inactive workspaces and unselected tabs.
 `column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
+`tags` lists the window's labels in insertion order. `opacity` is the multiplier
+from the current link:../readme.adoc#_window_rules[window rules].
 
 A background window can request attention via `xdg-activation-v1`. For example,
 with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
@@ -197,6 +199,8 @@ The following actions have no default shortcuts. Run them with
 |Action |Effect
 |`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
 |`set-column-display normal`, `set-column-display tabbed`, `set-column-display toggle` |Show rows together or give the selected row the column's full height.
+|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
+|`tag clear` |Remove all its labels.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
@@ -208,6 +212,13 @@ In a tabbed column, use `focus-window up` or `focus-window down` to select a
 tab, or focus a window by ID. Other columns keep their own selection. Height
 changes are disabled until you return to `normal`, which restores the row
 sizes. Moving a column preserves its display mode.
+
+Tags are case-sensitive, persist across focus and workspace changes, and clear
+when the window unmaps. A window can have up to 64 tags. Each name is 1–128
+UTF-8 bytes, without control characters or surrounding whitespace. Pass a name
+with spaces as one argument: `nagi msg action tag add "soft focus"`. For a
+name starting with `--`, use `nagi msg action tag add -- --name`. Adding a
+duplicate, removing an absent tag or exceeding the limit returns `applied: false`.
 
 Only windows that held keyboard focus and are still mapped count toward
 `focus-window previous`. From an empty workspace, it returns to the last

@@ -83,7 +83,7 @@ impl Chord {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Program(usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub action: Action,
     pub repeat: bool,
@@ -118,7 +118,7 @@ impl Keybinds {
     pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<Option<Binding>> {
         self.overrides
             .get(&Chord::new(mods, Key::Symbol(key)))
-            .copied()
+            .cloned()
     }
 
     pub fn wheel(&self, mods: &ModifiersState, down: bool) -> Option<(Chord, Binding)> {
@@ -126,10 +126,13 @@ impl Keybinds {
             return None;
         }
         let chord = Chord::wheel(mods, down);
-        self.overrides.get(&chord)?.map(|binding| (chord, binding))
+        self.overrides
+            .get(&chord)?
+            .clone()
+            .map(|binding| (chord, binding))
     }
 
-    pub fn admit(&mut self, binding: Binding, now: impl FnOnce() -> Instant) -> bool {
+    pub fn admit(&mut self, binding: &Binding, now: impl FnOnce() -> Instant) -> bool {
         let Some(index) = binding.cooldown else {
             return true;
         };
@@ -142,7 +145,7 @@ impl Keybinds {
         true
     }
 
-    pub fn repeat_at(&self, binding: Binding, deadline: Instant) -> Instant {
+    pub fn repeat_at(&self, binding: &Binding, deadline: Instant) -> Instant {
         binding
             .cooldown
             .and_then(|i| self.cooldowns[i].ready)
@@ -204,10 +207,13 @@ impl Group for Keybinds {
                 Some(Action::Spawn(index))
             }
             ("unbind", []) if wrap.is_none() && cooldown.is_none() && repeat.is_none() => None,
-            (_, [_, extra, ..]) => return Err(error(extra.span(), "unexpected action argument")),
+            (_, [_, _, extra, ..]) => {
+                return Err(error(extra.span(), "unexpected action argument"));
+            }
             _ => {
                 let arg = args.first().map(argument).transpose()?;
-                Some(Action::parse(name, arg, wrap).ok_or_else(|| {
+                let second = args.get(1).map(string).transpose()?;
+                Some(Action::parse(name, arg, second, wrap).ok_or_else(|| {
                     error(
                         args.first().map_or(setting.span(), kdl::KdlEntry::span),
                         format!("unknown action or invalid argument for `{name}`"),
@@ -301,18 +307,18 @@ mod tests {
         let (_, wheel) = keys.wheel(&mods, true).unwrap();
         assert_eq!(tab.action, wheel.action);
         let start = Instant::now();
-        assert!(keys.admit(tab, || start));
-        assert!(keys.admit(wheel, || start));
+        assert!(keys.admit(&tab, || start));
+        assert!(keys.admit(&wheel, || start));
         let later = start + Duration::from_millis(80);
         assert_eq!(
-            keys.repeat_at(tab, later),
+            keys.repeat_at(&tab, later),
             start + Duration::from_millis(100)
         );
         let delay = start + Duration::from_millis(280);
-        assert_eq!(keys.repeat_at(tab, delay), delay);
-        assert!(!keys.admit(tab, || later));
-        assert!(keys.admit(wheel, || later));
-        assert!(keys.admit(tab, || start + Duration::from_millis(100)));
+        assert_eq!(keys.repeat_at(&tab, delay), delay);
+        assert!(!keys.admit(&tab, || later));
+        assert!(keys.admit(&wheel, || later));
+        assert!(keys.admit(&tab, || start + Duration::from_millis(100)));
     }
 
     #[test]
@@ -340,6 +346,11 @@ mod tests {
             "Super+h spawn \"\"",
             "Super+h spawn foo arg=bar",
             "Super+h unbind foo",
+            "Super+h tag add",
+            "Super+h tag remove 123",
+            "Super+h tag clear extra",
+            "Super+h tag add two words",
+            "Super+h tag toggle alpha wrap=#false",
             "Super+h \"set-window-height 640\"",
             "Super+h set-window-height 0",
             "Super+h set-window-height +64",

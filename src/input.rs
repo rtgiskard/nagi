@@ -311,14 +311,14 @@ impl Nagi {
         }
         let period = Duration::from_secs_f64(1. / f64::from(rate));
         let first = self.keybinds.repeat_at(
-            binding,
+            &binding,
             Instant::now() + Duration::from_millis(delay as u64),
         );
         let timer = Timer::from_deadline(first);
         let result = self.events.insert_source(timer, move |_, _, state| {
             // Never replay missed ticks after the event loop has been busy.
-            state.trigger(binding);
-            TimeoutAction::ToInstant(state.keybinds.repeat_at(binding, Instant::now() + period))
+            state.trigger(binding.clone());
+            TimeoutAction::ToInstant(state.keybinds.repeat_at(&binding, Instant::now() + period))
         });
         match result {
             Ok(token) => self.key_repeat = Some(KeyRepeat { code, mods, token }),
@@ -327,7 +327,7 @@ impl Nagi {
     }
 
     fn trigger(&mut self, binding: Binding) {
-        if self.keybinds.admit(binding, Instant::now) {
+        if self.keybinds.admit(&binding, Instant::now) {
             self.execute_action(binding.action);
         }
     }
@@ -627,9 +627,11 @@ impl Nagi {
             }
         }
         if let Some((binding, mods)) = action.flatten() {
-            self.trigger(binding);
             if binding.repeat {
+                self.trigger(binding.clone());
                 self.start_key_repeat(code, mods, binding);
+            } else {
+                self.trigger(binding);
             }
         }
     }
@@ -655,8 +657,9 @@ fn detent(pending: &mut Option<(Chord, u32)>, chord: Chord, ticks: f64) -> bool 
 pub(crate) fn axis_frame<I: InputBackend>(
     event: &I::PointerAxisEvent,
     scale: &mut ScrollScale,
-    shortcut: Option<(Chord, Binding)>,
+    mut shortcut: Option<(Chord, Binding)>,
 ) -> Scroll {
+    let intercepted = shortcut.is_some();
     let source = event.source();
     let factor = scale.factor;
     let mut frame = AxisFrame::new(event.time()).source(source);
@@ -665,7 +668,7 @@ pub(crate) fn axis_frame<I: InputBackend>(
         frame = frame.relative_direction(axis, event.relative_direction(axis));
         let steps = event.amount_v120(axis);
         if axis == Axis::Vertical && source == AxisSource::Wheel {
-            if let Some((chord, action)) = shortcut {
+            if let Some((chord, action)) = shortcut.take() {
                 if detent(&mut scale.wheel, chord, steps.unwrap()) {
                     binding = Some(action);
                 }
@@ -686,7 +689,7 @@ pub(crate) fn axis_frame<I: InputBackend>(
             }
         }
     }
-    let forward = shortcut.is_none() || frame.axis.0 != 0. || frame.v120.is_some();
+    let forward = !intercepted || frame.axis.0 != 0. || frame.v120.is_some();
     Scroll {
         frame: forward.then_some(frame),
         binding,

@@ -33,30 +33,32 @@ pub(crate) fn append_scene(
     elements: &mut Vec<FrameElement>,
 ) {
     let scale = output.current_scale().fractional_scale();
-    let mut append = |surface: &_, origin| {
+    let mut append = |surface: &_, origin, opacity| {
         elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
             renderer,
             surface,
             origin,
             scale,
-            1.0,
+            opacity,
             Kind::Unspecified,
         ));
         None::<()>
     };
     if let Some(icon) = scene.drag_icon() {
-        append(&icon.surface, icon.origin(scale));
+        append(&icon.surface, icon.origin(scale), 1.0);
     }
     if let Some((root, origin)) = scene.input_popup_tree() {
-        append(root, origin);
+        append(root, origin, 1.0);
     }
     for panel in scene.panels(true) {
-        panel.trees(scale, &mut append);
+        panel.trees(scale, |root, origin| append(root, origin, 1.0));
     }
     for item in scene.render_candidates() {
-        crate::scene::trees(item.window, item.origin, scale, &mut append);
+        crate::scene::trees(item.window, item.origin, scale, |root, origin| {
+            append(root, origin, item.opacity)
+        });
     }
     for panel in scene.panels(false) {
-        panel.trees(scale, &mut append);
+        panel.trees(scale, |root, origin| append(root, origin, 1.0));
     }
 }

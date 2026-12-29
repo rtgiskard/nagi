@@ -4,6 +4,7 @@ pub(crate) mod input;
 pub(crate) mod keybinds;
 pub(crate) mod layout;
 pub(crate) mod outputs;
+pub(crate) mod windows;
 
 use std::{
     collections::BTreeMap,
@@ -22,6 +23,7 @@ pub(crate) struct Config {
     pub input: input::Input,
     pub keybinds: keybinds::Keybinds,
     pub workspaces: Workspaces,
+    pub windows: windows::Windows,
     pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
@@ -213,6 +215,7 @@ impl Group for Config {
             "input" => decoder.group(setting, &mut self.input),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
             "workspaces" => decoder.group(setting, &mut self.workspaces),
+            "windows" => self.windows.decode(decoder, setting),
             "layout" => decoder.group(setting, &mut self.layout),
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),
