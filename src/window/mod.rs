@@ -83,7 +83,7 @@ struct WindowState {
     root_surface: RootSurface,
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
-    rendered: std::cell::Cell<bool>,
+    render_candidate: std::cell::Cell<bool>,
     last_output_epoch: std::cell::Cell<bool>,
     resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
@@ -107,8 +107,8 @@ pub(crate) struct ProjectedWindow<'a> {
 }
 
 impl ProjectedWindow<'_> {
-    pub fn mark_rendered(&self) {
-        self.state.rendered.set(true);
+    pub fn mark_candidate(&self) {
+        self.state.render_candidate.set(true);
     }
 
     pub fn sync_overlap(&self, epoch: bool, all: bool) -> bool {
@@ -143,7 +143,7 @@ impl WindowRegistry {
                 root_surface: RootSurface::Single,
                 geometry: None,
                 overlap_dirty: Default::default(),
-                rendered: Default::default(),
+                render_candidate: Default::default(),
                 last_output_epoch: Default::default(),
                 resize: None,
                 measured_size: None,
@@ -169,12 +169,12 @@ impl WindowRegistry {
         (state.last_output_epoch.get() != epoch).then_some(&state.window)
     }
 
-    pub(crate) fn rendered(&self, id: WindowId) -> bool {
-        self.windows[&id].rendered.get()
+    pub(crate) fn is_candidate(&self, id: WindowId) -> bool {
+        self.windows[&id].render_candidate.get()
     }
 
-    pub(crate) fn retire(&self, id: WindowId) {
-        self.windows[&id].rendered.set(false);
+    pub(crate) fn clear_candidate(&self, id: WindowId) {
+        self.windows[&id].render_candidate.set(false);
     }
 
     pub(crate) fn begin_measurement(&mut self) {

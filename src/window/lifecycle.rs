@@ -83,7 +83,7 @@ impl WindowState {
             );
             if !settled
                 || !callbacks_only
-                || !self.rendered.get()
+                || !self.render_candidate.get()
                 || attrs.buffer.is_some()
                 || attrs.buffer_delta.is_some()
                 || !attrs.damage.is_empty()
@@ -154,7 +154,6 @@ impl WindowState {
             (Mapping::Mapped, false) => {
                 self.window.set_activated(false);
                 self.mapping = Mapping::AwaitingCommit;
-                self.rendered.set(false);
                 self.resize = None;
                 self.measured_size = None;
             }
@@ -212,7 +211,9 @@ impl Nagi {
             || state.root_surface != RootSurface::Plain;
         if geometry_changed {
             let geometry = state.geometry;
-            self.scene.invalidate_window(old, geometry);
+            let was_candidate = state.render_candidate.get();
+            self.scene
+                .invalidate_window(id, old, geometry, was_candidate);
         }
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
@@ -222,14 +223,28 @@ impl Nagi {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
-        } else if mapped && input_changed && self.scene.affects_frame(id) {
-            self.invalidate_pointer();
+        } else if mapped && input_changed {
+            self.window_input_changed(id);
         }
         if mapped {
             WindowCommit::Mapped
         } else {
             WindowCommit::Unmapped
         }
+    }
+
+    fn window_input_changed(&mut self, id: WindowId) -> bool {
+        let redraw = self.scene.affects_frame(id);
+        // A stationary pointer can have an implicit grab outside the viewport.
+        if redraw
+            || self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| pointer.is_grabbed())
+        {
+            self.invalidate_pointer();
+        }
+        redraw
     }
 
     pub(crate) fn update_window_tree(&mut self, id: WindowId) -> bool {
@@ -245,15 +260,13 @@ impl Nagi {
         let old = state.geometry;
         state.refresh_geometry(true);
         let geometry = state.geometry;
-        self.scene.invalidate_window(old, geometry);
+        let was_candidate = state.render_candidate.get();
+        self.scene
+            .invalidate_window(id, old, geometry, was_candidate);
         if self.benchmark.is_some() {
             self.scene.windows.measure_resize(id);
         }
-        if !self.scene.affects_frame(id) {
-            return false;
-        }
-        self.invalidate_pointer();
-        true
+        self.window_input_changed(id)
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
@@ -342,15 +355,10 @@ impl Nagi {
     }
 
     fn unmap_window(&mut self, id: WindowId) {
-        let old = self
-            .scene
-            .windows
-            .windows
-            .get_mut(&id)
-            .unwrap()
-            .geometry
-            .take();
-        self.scene.invalidate_window(old, None);
+        let state = self.scene.windows.windows.get_mut(&id).unwrap();
+        let old = state.geometry.take();
+        let was_candidate = state.render_candidate.take();
+        self.scene.invalidate_window(id, old, None, was_candidate);
         self.scene.leave(id);
         self.scene.layout.remove_window(id);
         if let Some(metrics) = &mut self.benchmark {

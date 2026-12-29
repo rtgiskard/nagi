@@ -55,9 +55,9 @@ pub(crate) struct Scene {
     local_changes: bool,
     projection_dirty: bool,
     geometry_epoch: u64,
-    // Last composition, front to back. Store only IDs and coordinates, never
-    // client buffers. Both vectors are bounded by the peak number in view.
-    visible: Vec<Projection>,
+    // Candidates for the last composition, not proof of scanout. Store only
+    // IDs and coordinates, bounded by the peak number in view.
+    candidates: Vec<Projection>,
     departed: Vec<WindowId>,
     // Output membership can change between draws while a flip is pending.
     synced: Vec<WindowId>,
@@ -101,7 +101,7 @@ impl Projection {
 
 // Horizontal extent relative to a column anchor, not the requested tile size.
 // A popup or an unacknowledged resize can extend past either edge.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Reach {
     left: f64,
     right: f64,
@@ -176,6 +176,19 @@ impl crate::window::WindowGeometry {
         }
         Some(Projection { id, origin, bounds })
     }
+
+    fn candidate(
+        &self,
+        id: WindowId,
+        anchor: Point<f64, Logical>,
+        view: f64,
+        scale: f64,
+        output: Rectangle<i32, Physical>,
+    ) -> Option<Projection> {
+        let width = f64::from(output.size.w) / scale;
+        self.project(id, anchor, view, scale, (0.0, width))
+            .filter(|item| output.overlaps(item.bounds))
+    }
 }
 
 impl Scene {
@@ -221,16 +234,56 @@ impl Scene {
         self.projection_dirty = true;
     }
 
-    pub fn invalidate_window(&mut self, old: Option<WindowGeometry>, new: Option<WindowGeometry>) {
+    pub fn invalidate_window(
+        &mut self,
+        id: WindowId,
+        old: Option<WindowGeometry>,
+        new: Option<WindowGeometry>,
+        was_candidate: bool,
+    ) {
+        // An implicit grab can still target an offscreen surface.
         self.geometry_epoch = self.geometry_epoch.wrapping_add(1);
-        self.local_changes = true;
-        // Internal movement affects grabs and output membership even if the
-        // cached root projection and column search range are still valid.
-        if old != new {
-            self.projection_dirty = true;
-            self.reach
-                .set(self.reach.get().and_then(|r| r.updated(old, new)));
+        if old == new {
+            // Internal movement can change individual surface overlaps.
+            self.local_changes |= self.projection_dirty || was_candidate;
+            return;
         }
+        let reach = self.reach.get();
+        self.reach.set(reach.and_then(|r| r.updated(old, new)));
+        let Some(bounds) = self.bounds else { return };
+        // A clean projection already tells us whether the old box was in view.
+        // Mapping and unmapping also change layout, not just this one box.
+        if !self.projection_dirty {
+            self.projection_dirty = was_candidate
+                || match (old, new) {
+                    (Some(_), Some(geometry)) => self.enters_view(id, geometry, bounds),
+                    _ => true,
+                };
+        }
+        // The output search tracks entire columns, not just frame candidates.
+        // A shrinking maximum can drop previously synced windows without a draw.
+        self.local_changes |= self.projection_dirty || self.reach.get() != reach;
+    }
+
+    fn enters_view(
+        &self,
+        id: WindowId,
+        geometry: WindowGeometry,
+        bounds: Rectangle<i32, Physical>,
+    ) -> bool {
+        let view = self.view_x();
+        let width = f64::from(bounds.size.w) / self.scale;
+        // Search only columns this window could reach, not the whole layout.
+        let (first, last) =
+            Reach::extent(geometry).columns(&self.layout, self.scale, view, view + width);
+        self.layout
+            .placements_in_columns(first, last)
+            .any(|(key, rect)| {
+                key == id
+                    && geometry
+                        .candidate(id, rect.loc, view, self.scale, bounds)
+                        .is_some()
+            })
     }
 
     pub fn period(&self) -> Duration {
@@ -275,8 +328,8 @@ impl Scene {
         Some(self.bounds?.size)
     }
 
-    pub fn visible_ids(&self) -> impl Iterator<Item = WindowId> {
-        self.visible.iter().map(|p| p.id)
+    pub fn candidate_ids(&self) -> impl Iterator<Item = WindowId> {
+        self.candidates.iter().map(|p| p.id)
     }
 
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
@@ -289,7 +342,7 @@ impl Scene {
         } else {
             &[]
         };
-        self.visible_ids()
+        self.candidate_ids()
             .chain(departed.iter().copied())
             .map(|id| self.windows.get(id))
     }
@@ -312,7 +365,7 @@ impl Scene {
         self.output.as_ref()?;
         let id = self.windows.owner(surface)?;
         let cached = (!self.projection_dirty)
-            .then(|| self.visible.iter().find(|p| p.id == id))
+            .then(|| self.candidates.iter().find(|p| p.id == id))
             .flatten();
         let origin = match cached {
             Some(p) => p.origin,
@@ -334,14 +387,14 @@ impl Scene {
     }
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
-        self.projection_dirty || self.windows.rendered(id)
+        self.bounds.is_some() && (self.projection_dirty || self.windows.is_candidate(id))
     }
 
     pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
         self.departed.clear();
         if std::mem::take(&mut self.projection_dirty) {
-            for item in self.visible.drain(..) {
-                self.windows.retire(item.id);
+            for item in self.candidates.drain(..) {
+                self.windows.clear_candidate(item.id);
                 self.departed.push(item.id);
             }
             let view = self.view_x();
@@ -352,16 +405,15 @@ impl Scene {
                 let entry = self.windows.projected_window(id);
                 let candidate = entry
                     .geometry
-                    .project(id, rect.loc, view, self.scale, (0.0, width))
-                    .filter(|item| bounds.overlaps(item.bounds));
+                    .candidate(id, rect.loc, view, self.scale, bounds);
                 if let Some(item) = candidate {
-                    entry.mark_rendered();
-                    self.visible.push(item);
+                    entry.mark_candidate();
+                    self.candidates.push(item);
                 }
             }
-            self.departed.retain(|&id| !self.windows.rendered(id));
+            self.departed.retain(|&id| !self.windows.is_candidate(id));
         }
-        self.visible.iter().map(|item| Placement {
+        self.candidates.iter().map(|item| Placement {
             window: self.windows.get(item.id),
             origin: item.origin,
         })
@@ -377,7 +429,7 @@ impl Scene {
         }
         if !self.projection_dirty {
             return self
-                .visible
+                .candidates
                 .iter()
                 .find_map(|item| item.hit(self.windows.get(item.id), position, self.scale));
         }
@@ -439,7 +491,7 @@ impl Scene {
 
     pub fn leave(&mut self, id: WindowId) {
         self.synced.retain(|&item| item != id);
-        self.visible.retain(|item| item.id != id);
+        self.candidates.retain(|item| item.id != id);
         self.departed.retain(|departed| *departed != id);
         if let Some(output) = &self.output {
             self.windows
@@ -453,11 +505,11 @@ impl Scene {
             window.with_surfaces(|surface, _| output.leave(surface));
         }
         output.cleanup();
-        for item in &self.visible {
-            self.windows.retire(item.id);
+        for item in &self.candidates {
+            self.windows.clear_candidate(item.id);
         }
         self.synced.clear();
-        self.visible.clear();
+        self.candidates.clear();
         self.departed.clear();
         self.output = None;
         self.scroll = None;
@@ -471,23 +523,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn internal_motion_invalidates_grabs_without_moving_the_root() {
+    fn offscreen_motion_invalidates_grabs_without_a_frame_or_output() {
         let mut scene = Scene::default();
+        let id = WindowId::from_raw(1);
         let geometry = WindowGeometry {
             visual: Rectangle::from_size((300, 200).into()),
             bounds: Rectangle::new((-50, 0).into(), (400, 200).into()),
         };
         scene.reach.set(Some(Reach::extent(geometry)));
         let epoch = scene.geometry_epoch();
-        scene.invalidate_window(Some(geometry), Some(geometry));
+        scene.invalidate_window(id, Some(geometry), Some(geometry), false);
         assert_ne!(scene.geometry_epoch(), epoch);
-        assert!(scene.local_changes && !scene.projection_dirty);
+        assert!(!scene.affects_frame(id));
+        assert!(!scene.projection_dirty);
         let mut wider = geometry;
         wider.bounds.size.w += 200;
-        scene.invalidate_window(Some(geometry), Some(wider));
+        scene.invalidate_window(id, Some(geometry), Some(wider), false);
         assert_eq!(scene.reach.get().unwrap().right, 550.);
-        scene.invalidate_window(Some(wider), Some(geometry));
+        scene.invalidate_window(id, Some(wider), Some(geometry), false);
         assert!(scene.reach.get().is_none());
+        scene.invalidate_layout();
+        assert!(!scene.affects_frame(id));
+    }
+
+    #[test]
+    fn only_crossing_the_scaled_view_requires_a_new_projection_for_a_distant_window() {
+        let visual = Rectangle::new((20, 0).into(), (600, 400).into());
+        let plain = WindowGeometry {
+            visual,
+            bounds: visual,
+        };
+        let mut wider = plain;
+        wider.bounds.size.w += 50;
+        for (id, x) in [(2, 1550), (8, -930)] {
+            let mut scene = Scene {
+                bounds: Some(Rectangle::from_size((1500, 1000).into())),
+                scale: 1.25,
+                ..Scene::default()
+            };
+            scene.layout.set_viewport((1200., 800.).into());
+            for id in 1..=9 {
+                scene.layout.insert_window(WindowId::from_raw(id));
+            }
+            scene.layout.focus_window(WindowId::from_raw(5));
+            let id = WindowId::from_raw(id);
+            scene.reach.set(Some(Reach::extent(wider)));
+            let epoch = scene.geometry_epoch();
+            scene.invalidate_window(id, Some(wider), Some(plain), false);
+            assert_ne!(scene.geometry_epoch(), epoch);
+            assert!(!scene.projection_dirty);
+            assert!(scene.local_changes && scene.reach.get().is_none());
+
+            // The popup extends two logical pixels into the output.
+            let popup = WindowGeometry {
+                visual,
+                bounds: visual.merge(Rectangle::new((x, 0).into(), (20, 20).into())),
+            };
+            scene.invalidate_window(id, Some(plain), Some(popup), false);
+            assert!(scene.projection_dirty);
+            scene.invalidate_window(id, Some(popup), Some(plain), false);
+            assert!(scene.projection_dirty);
+
+            // After composition the old projection must be retired even if
+            // the new one no longer reaches the output.
+            scene.projection_dirty = false;
+            scene.local_changes = false;
+            scene.invalidate_window(id, Some(popup), Some(popup), true);
+            assert!(scene.local_changes && !scene.projection_dirty);
+            scene.invalidate_window(id, Some(popup), Some(plain), true);
+            assert!(scene.projection_dirty);
+        }
     }
 
     #[test]

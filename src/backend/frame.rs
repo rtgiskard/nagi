@@ -73,7 +73,7 @@ impl WinitFrame {
             let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
             let submitted_at = Clock::<Monotonic>::new().now();
             if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
-                metrics.record_submission(at, &result.states, state.scene.visible_ids());
+                metrics.record_submission(at, &result.states, state.scene.candidate_ids());
             }
             Some(submitted_at)
         } else {
