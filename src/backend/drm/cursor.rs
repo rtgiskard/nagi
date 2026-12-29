@@ -3,10 +3,11 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
+            Texture,
             element::{
-                Kind, RenderElementStates,
+                Element, Kind, RenderElementStates,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                surface::render_elements_from_surface_tree,
+                surface::{WaylandSurfaceTexture, render_elements_from_surface_tree},
             },
             gles::GlesRenderer,
         },
@@ -18,9 +19,24 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{Resource, backend::ObjectId},
     },
-    utils::{Logical, Point, Transform},
+    utils::{Buffer, Logical, Point, Rectangle, Size, Transform},
     wayland::compositor::with_states,
 };
+
+// Smithay copies the entire SHM buffer when the source starts at (0, 0)
+// and is unscaled. Compare in buffer pixels, before output scaling.
+fn full_source(src: Rectangle<f64, Buffer>, size: Size<i32, Buffer>) -> bool {
+    src == Rectangle::from_size(size.to_f64())
+}
+
+pub(super) fn cropped(element: &FrameElement) -> bool {
+    if let FrameElement::Surface(surface) = element
+        && let WaylandSurfaceTexture::Texture(texture) = surface.texture()
+    {
+        return !full_source(surface.src(), texture.size());
+    }
+    false
+}
 
 // During tablet input the pointer itself is stationary. A hidden pen still
 // covers it, but has neither a visible position nor a visible tool identity.
@@ -145,5 +161,24 @@ impl Cursor {
                 |_, _| wp_presentation_feedback::Kind::empty(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_plane_copy_requires_the_whole_buffer_even_at_the_origin() {
+        let source = Rectangle::from_size((16.0, 16.0).into());
+        assert!(!full_source(source, (64, 64).into()));
+        assert!(!full_source(source, (16, 32).into()));
+        assert!(full_source(source, (16, 16).into()));
+        let scaled = Rectangle::<f64, Logical>::from_size((16.0, 16.0).into()).to_buffer(
+            2.0,
+            Transform::Normal,
+            &(16.0, 16.0).into(),
+        );
+        assert!(full_source(scaled, (32, 32).into()));
     }
 }

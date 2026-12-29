@@ -3,9 +3,10 @@ use std::time::Duration;
 use smithay::{
     backend::{
         allocator::{
-            Fourcc, Modifier,
+            Allocator, Buffer, Format, Fourcc, Modifier,
             dmabuf::Dmabuf,
-            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            format::{FormatSet, get_opaque},
+            gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice},
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime, VrrSupport,
@@ -29,19 +30,45 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use super::{Active, cursor::Cursor, monitor::Target};
+use super::{
+    Active,
+    cursor::{self, Cursor},
+    monitor::Target,
+};
 use crate::{
     Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
     render,
 };
 
+struct ScanoutAllocator {
+    gbm: GbmAllocator<DrmDeviceFd>,
+    formats: FormatSet,
+}
+
+impl Allocator for ScanoutAllocator {
+    type Buffer = GbmBuffer;
+    type Error = std::io::Error;
+
+    fn create_buffer(
+        &mut self,
+        width: u32,
+        height: u32,
+        code: Fourcc,
+        modifiers: &[Modifier],
+    ) -> std::io::Result<GbmBuffer> {
+        let buffer = self.gbm.create_buffer(width, height, code, modifiers)?;
+        // GBM can fall back from explicit LINEAR to an implicit allocation.
+        // GLES treats a non-renderable dma-buf as an external texture.
+        if !self.formats.contains(&buffer.format()) {
+            return Err(Errno::NOTSUP.into());
+        }
+        Ok(buffer)
+    }
+}
+
 pub(super) struct Scanout {
-    compositor: DrmCompositor<
-        GbmAllocator<DrmDeviceFd>,
-        GbmFramebufferExporter<DrmDeviceFd>,
-        (),
-        DrmDeviceFd,
-    >,
+    compositor:
+        DrmCompositor<ScanoutAllocator, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>,
     refresh: Refresh,
     cursor_mode: CursorMode,
     defer_cursor: bool,
@@ -121,6 +148,56 @@ pub(super) fn incompatible(error: &(dyn std::error::Error + 'static)) -> bool {
         )
 }
 
+// Smithay's multi-format constructor only reports the last error. Probe
+// each supported combination separately so a device failure stops setup.
+fn probe_formats<T>(
+    plane: &FormatSet,
+    renderer: &FormatSet,
+    mut probe: impl FnMut(Fourcc, &mut dyn Iterator<Item = Modifier>) -> Result<T, SetupError>,
+) -> Result<T, SetupError> {
+    let mut last = SetupError::NoSupportedPlaneFormat;
+    for implicit_only in [false, true] {
+        for code in [Fourcc::Argb8888, Fourcc::Abgr8888] {
+            let opaque = get_opaque(code).unwrap_or(code);
+            let supported = |format: &Format| {
+                format.code == code
+                    && (plane.contains(format)
+                        || plane.contains(&Format {
+                            code: opaque,
+                            modifier: format.modifier,
+                        }))
+            };
+            let mut modifiers = renderer.iter().filter(|f| supported(f)).map(|f| f.modifier);
+            let result = if implicit_only {
+                // Retry only if the first probe could also have selected an
+                // explicit modifier, and both sides allow implicit buffers.
+                let implicit = Format {
+                    code,
+                    modifier: Modifier::Invalid,
+                };
+                if !renderer.contains(&implicit)
+                    || !supported(&implicit)
+                    || !modifiers.any(|m| m != Modifier::Invalid)
+                {
+                    continue;
+                }
+                probe(code, &mut std::iter::once(Modifier::Invalid))
+            } else {
+                let mut modifiers = modifiers.peekable();
+                if modifiers.peek().is_none() {
+                    continue;
+                }
+                probe(code, &mut modifiers)
+            };
+            match result {
+                Err(err) if incompatible(&err) => last = err,
+                result => return result,
+            }
+        }
+    }
+    Err(last)
+}
+
 impl Scanout {
     pub fn new(
         target: &Target,
@@ -143,54 +220,33 @@ impl Scanout {
             }
             CursorMode::Auto => CursorMode::Software,
         };
-        let cursor_gbm = || (cursor_mode != CursorMode::Software).then(|| gbm.clone());
-        let allocator = GbmAllocator::new(
-            gbm.clone(),
-            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-        );
         let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
             .ok_or("GLES cannot render to dma-buf")?;
-        let mut compositor = match DrmCompositor::new(
-            output,
-            surface,
-            None,
-            allocator,
-            GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
-            [Fourcc::Argb8888, Fourcc::Abgr8888],
-            formats.iter().copied(),
-            device.cursor_size(),
-            cursor_gbm(),
-        ) {
-            Ok(compositor) => compositor,
-            Err(err) if !incompatible(&err) => return Err(err.into()),
-            Err(_) => {
-                // Some drivers advertise render modifiers that cannot be
-                // scanned out on the selected primary plane. Retry with the
-                // linear/invalid modifier path before rejecting the output.
-                let mut retry = |format| -> Result<_> {
-                    let surface =
-                        device.create_surface(target.crtc, target.mode, &[target.connector])?;
-                    Ok(DrmCompositor::with_format(
-                        output,
-                        surface,
-                        None,
-                        GbmAllocator::new(
-                            gbm.clone(),
-                            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-                        ),
-                        GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
-                        format,
-                        [Modifier::Invalid],
-                        device.cursor_size(),
-                        cursor_gbm(),
-                    )?)
-                };
-                match retry(Fourcc::Argb8888) {
-                    Err(err) if incompatible(err.as_ref()) => retry(Fourcc::Abgr8888)?,
-                    result => result?,
-                }
-            }
-        };
+        let plane_formats = surface.plane_info().formats.clone();
+        let mut first = Some(surface);
+        let mut compositor = probe_formats(&plane_formats, &formats, |code, modifiers| {
+            let surface = match first.take() {
+                Some(surface) => surface,
+                None => device.create_surface(target.crtc, target.mode, &[target.connector])?,
+            };
+            DrmCompositor::with_format(
+                output,
+                surface,
+                None,
+                ScanoutAllocator {
+                    gbm: GbmAllocator::new(
+                        gbm.clone(),
+                        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                    ),
+                    formats: formats.clone(),
+                },
+                GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
+                code,
+                modifiers,
+                device.cursor_size(),
+                (cursor_mode != CursorMode::Software).then(|| gbm.clone()),
+            )
+        })?;
         // Direct::reset disables the CRTC. Stage VRR in the initial modeset
         // so even connectors requiring a modeset need no separate update.
         if target.variable_refresh_rate {
@@ -281,7 +337,10 @@ impl Scanout {
         // the cursor plane. Do not promote its other surfaces to overlays.
         let flags = if cursor_count == 0 {
             FrameFlags::DEFAULT - FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-        } else if self.cursor_mode == CursorMode::Software || cursor_count > 1 {
+        } else if self.cursor_mode == CursorMode::Software
+            || cursor_count > 1
+            || cursor::cropped(&elements[0])
+        {
             FrameFlags::empty()
         } else {
             FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
@@ -394,6 +453,69 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_error_cannot_be_hidden_by_the_next_format() {
+        let formats = [Fourcc::Argb8888, Fourcc::Abgr8888]
+            .map(|code| Format {
+                code,
+                modifier: Modifier::Invalid,
+            })
+            .into_iter()
+            .collect();
+        let result = probe_formats(&formats, &formats, |code, _| {
+            if code == Fourcc::Argb8888 {
+                Err(SetupError::Allocator(Errno::IO.into()))
+            } else {
+                Ok(code)
+            }
+        });
+        assert!(
+            matches!(result, Err(SetupError::Allocator(e)) if Errno::from_io_error(&e) == Some(Errno::IO))
+        );
+    }
+
+    #[test]
+    fn implicit_retry_requires_a_shared_code_and_modifier() {
+        let linear = Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        };
+        let implicit = Format {
+            modifier: Modifier::Invalid,
+            ..linear
+        };
+        let other = Format {
+            code: Fourcc::Abgr8888,
+            ..implicit
+        };
+        let plane = [linear, implicit, other]
+            .map(|f| Format {
+                code: get_opaque(f.code).unwrap(),
+                ..f
+            })
+            .into_iter()
+            .collect();
+        let choose = |renderer: &FormatSet| {
+            probe_formats(&plane, renderer, |code, modifiers| {
+                for modifier in modifiers {
+                    if modifier == Modifier::Linear {
+                        return Err(SetupError::NoFramebuffer);
+                    }
+                }
+                Ok(code)
+            })
+        };
+        assert!(choose(&[linear].into_iter().collect()).is_err());
+        assert_eq!(
+            choose(&[linear, implicit].into_iter().collect()).unwrap(),
+            linear.code
+        );
+        assert_eq!(
+            choose(&[linear, other].into_iter().collect()).unwrap(),
+            other.code
+        );
+    }
 
     #[test]
     fn output_fallback_stops_on_device_and_permission_errors() {

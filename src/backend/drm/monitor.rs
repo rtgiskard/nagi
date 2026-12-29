@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, io};
 
 use smithay::{
     backend::drm::DrmDevice,
@@ -51,17 +51,26 @@ struct Identity {
 }
 
 impl Identity {
-    fn read(device: &DrmDevice, handle: connector::Handle) -> Option<Self> {
-        for (property, value) in device.get_properties(handle).ok()? {
-            let Ok(info) = device.get_property(property) else {
-                continue;
-            };
+    fn read(device: &DrmDevice, handle: connector::Handle) -> io::Result<Option<Self>> {
+        for (property, value) in device.get_properties(handle)? {
+            let info = device.get_property(property)?;
             if info.name() == c"EDID" {
-                let blob = info.value_type().convert_value(value).as_blob()?;
-                return Self::from_edid(&device.get_property_blob(blob).ok()?);
+                let blob = info.value_type().convert_value(value).as_blob();
+                return Self::read_blob(blob, |id| device.get_property_blob(id));
             }
         }
-        None
+        Ok(None)
+    }
+
+    fn read_blob(
+        blob: Option<u64>,
+        load: impl FnOnce(u64) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Option<Self>> {
+        // A zero blob ID means the connector has no EDID, not a failed read.
+        match blob {
+            None | Some(0) => Ok(None),
+            Some(id) => Ok(Self::from_edid(&load(id)?)),
+        }
     }
 
     fn from_edid(bytes: &[u8]) -> Option<Self> {
@@ -112,16 +121,16 @@ impl Identity {
     }
 }
 
-// A whole-Hz request can also refer to a rounded mode label (e.g. 59.94
-// advertised as 60). Prefer the closest timing, not the first such label.
-fn refresh_priority(request: Option<i32>, actual: i32) -> Option<Reverse<u32>> {
-    if let Some(wanted) = request
-        && wanted != actual
-        && (wanted % 1000 != 0 || wanted.abs_diff(actual) >= 500)
-    {
-        return None;
+// Whole Hz selects the DRM label; the rounded millihertz timing cannot
+// reliably reconstruct it. Fractional requests select an exact timing.
+fn refresh_priority(request: Option<i32>, nominal: u32, actual: i32) -> Option<Reverse<u32>> {
+    match request {
+        Some(mhz) if mhz % 1000 == 0 => {
+            (nominal == (mhz / 1000) as u32).then_some(Reverse(mhz.abs_diff(actual)))
+        }
+        Some(mhz) => (mhz == actual).then_some(Reverse(0)),
+        None => Some(Reverse(i32::MAX.abs_diff(actual))),
     }
-    Some(Reverse(request.unwrap_or(i32::MAX).abs_diff(actual)))
 }
 
 fn pick_mode(
@@ -137,7 +146,7 @@ fn pick_mode(
             .filter(|m| m.size() == request.size)
             .filter_map(|m| {
                 Some((
-                    refresh_priority(request.refresh_mhz, Mode::from(*m).refresh)?,
+                    refresh_priority(request.refresh_mhz, m.vrefresh(), Mode::from(*m).refresh)?,
                     m,
                 ))
             })
@@ -180,7 +189,7 @@ pub(super) fn candidates(
             continue;
         }
         let name = info.to_string();
-        let identity = Identity::read(device, handle);
+        let identity = Identity::read(device, handle)?;
         let (priority, rule) = outputs
             .0
             .iter()
@@ -308,13 +317,37 @@ mod tests {
     }
 
     #[test]
+    fn missing_or_invalid_edid_is_not_a_device_error() {
+        let failed = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(Identity::read_blob(None, failed).unwrap(), None);
+        assert_eq!(Identity::read_blob(Some(0), failed).unwrap(), None);
+        assert_eq!(
+            Identity::read_blob(Some(1), |_| Ok(vec![0; 128])).unwrap(),
+            None
+        );
+        assert_eq!(
+            Identity::read_blob(Some(1), failed).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn integer_refresh_uses_the_drm_label_at_the_rounding_boundary() {
+        assert!(refresh_priority(Some(60000), 60, 59500).is_some());
+        assert!(refresh_priority(Some(60000), 59, 59500).is_none());
+        assert!(refresh_priority(Some(59000), 59, 59500).is_some());
+        assert!(refresh_priority(Some(59500), 60, 59500).is_some());
+        assert!(refresh_priority(Some(59500), 60, 59501).is_none());
+    }
+
+    #[test]
     fn selects_closest_nominal_or_highest_unspecified_refresh() {
         let choose = |requested| {
-            [59940, 60005, 144000]
+            [(60, 59940), (60, 60005), (144, 144000)]
                 .into_iter()
-                .filter_map(|hz| Some((refresh_priority(requested, hz)?, hz)))
+                .filter_map(|(label, mhz)| Some((refresh_priority(requested, label, mhz)?, mhz)))
                 .max()
-                .map(|(_, hz)| hz)
+                .map(|(_, mhz)| mhz)
         };
         assert_eq!(choose(Some(60000)), Some(60005));
         assert_eq!(choose(Some(59940)), Some(59940));
