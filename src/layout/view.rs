@@ -127,9 +127,9 @@ mod tests {
     fn focus_only_scrolls_when_needed_and_preserves_the_anchor_on_close() {
         let mut l = pair(CenterFocusedColumn::Never);
         assert_eq!(l.view_x(), -24.);
-        l.focus_direction(FocusDirection::Left);
+        l.focus_direction(FocusDirection::Left, false);
         assert_eq!(l.view_x(), -24.);
-        l.focus_direction(FocusDirection::Right);
+        l.focus_direction(FocusDirection::Right, false);
         assert!(l.center_column());
         let id = WindowId::from_raw(2);
         let x = l.geometry(id).unwrap().loc.x - l.view_x();
@@ -145,9 +145,9 @@ mod tests {
             (80., 30.).into(),
             (1080., 730.).into(),
         ));
-        l.focus_direction(FocusDirection::Left);
+        l.focus_direction(FocusDirection::Left, false);
         assert_eq!(l.view_x(), -104.);
-        l.focus_direction(FocusDirection::Right);
+        l.focus_direction(FocusDirection::Right, false);
         assert_eq!(l.view_x(), -104.);
         l.resize_focused(Resize::SetWidth(300));
         assert!(l.expand_column());
@@ -163,9 +163,9 @@ mod tests {
         let mut l = pair(CenterFocusedColumn::OnOverflow);
         assert_eq!(l.view_x(), -24.);
         l.resize_focused(Resize::SetWidth(600));
-        l.focus_direction(FocusDirection::Left);
+        l.focus_direction(FocusDirection::Left, false);
         assert_eq!(l.view_x(), -316.);
-        l.focus_direction(FocusDirection::Right);
+        l.focus_direction(FocusDirection::Right, false);
         assert_eq!(l.view_x(), 284.);
         l.resize_focused(Resize::SetWidth(1500));
         assert_eq!(l.view_x(), 584.);

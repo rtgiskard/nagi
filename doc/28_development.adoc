@@ -129,7 +129,7 @@ as close and resize do not affect the window underneath a focused launcher.
 [[window-actions]]
 == Arranging windows
 
-Use `nagi msg action NAME [ARGUMENT]` in either session. From outside Nagi, set
+Use `nagi msg action NAME [ARGUMENT] [OPTIONS]` in either session. From outside Nagi, set
 `NAGI_SOCKET` to the absolute path printed at startup. An action reports
 `applied: false` if it cannot run, for example at the end of a row. A true
 result does not wait for a client to resize or close. Dismiss any grabbing
@@ -193,6 +193,7 @@ The following actions have no default shortcuts. Run them with
 [cols="2,3",options="header"]
 |===
 |Action |Effect
+|`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.

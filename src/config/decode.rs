@@ -179,9 +179,12 @@ impl<'a> Setting<'a> {
 
     pub fn binding(self) -> Result<(&'a str, &'a [KdlEntry])> {
         self.leaf()?;
-        let Some((action, args)) = self.positional()?.split_first() else {
+        let Some((action, args)) = self.0.entries().split_first() else {
             return Err(self.invalid("expected an action, spawn or unbind"));
         };
+        if action.name().is_some() {
+            return Err(self.invalid("expected an action before options"));
+        }
         Ok((string(action)?, args))
     }
 

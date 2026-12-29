@@ -28,14 +28,14 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
+const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--wrap] [--json]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 Actions:
   close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
-  focus-window                                    up|down|ID|previous|urgent
+  focus-window                                    up|down [--wrap] or ID|previous|urgent
   move-window | move-workspace                    up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
@@ -304,10 +304,15 @@ fn parse(buf: &[u8]) -> Option<Request> {
         return Some(Request::Subscribe);
     }
     if let Some(action) = line.strip_prefix("action ") {
-        let (name, arg) = action
-            .split_once(' ')
-            .map_or((action, None), |(name, arg)| (name, Some(arg)));
-        return Action::parse(name, arg).map(Request::Action);
+        let mut words = action.split(' ');
+        let name = words.next()?;
+        let arg = words.next();
+        let wrap = match words.next() {
+            Some("--wrap") if words.next().is_none() => Some(true),
+            None => None,
+            _ => return None,
+        };
+        return Action::parse(name, arg, wrap).map(Request::Action);
     }
     if let Some(times) = line.strip_prefix("stats ") {
         let (warm, duration) = times.split_once(' ')?;
@@ -351,8 +356,17 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 Some(v) => Some(v.to_str().ok_or(HELP)?),
                 None => None,
             };
-            Action::parse(name, arg).ok_or(HELP)?;
+            let mut wrap = None;
+            for option in args.by_ref() {
+                match option.to_str() {
+                    Some("--wrap") if wrap.is_none() => wrap = Some(true),
+                    Some("--json") if !json_out => json_out = true,
+                    _ => return Err(HELP.into()),
+                }
+            }
+            Action::parse(name, arg, wrap).ok_or(HELP)?;
             match arg {
+                Some(arg) if wrap.is_some() => format!("action {name} {arg} --wrap"),
                 Some(arg) => format!("action {name} {arg}"),
                 None => format!("action {name}"),
             }

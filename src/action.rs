@@ -21,7 +21,10 @@ pub enum Action {
     SetFloating(Option<bool>),
     SwitchLayer,
     CycleFloating,
-    Focus(FocusDirection),
+    Focus {
+        direction: FocusDirection,
+        wrap: bool,
+    },
     FocusWindow(WindowTarget),
     Move(FocusDirection),
     ConsumeOrExpel {
@@ -40,8 +43,11 @@ pub enum Action {
 }
 
 impl Action {
-    pub(crate) fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
+    pub(crate) fn parse(name: &str, arg: Option<&str>, wrap: Option<bool>) -> Option<Self> {
         use FocusDirection::*;
+        if wrap.is_some() && !matches!((name, arg), ("focus-window", Some("up" | "down"))) {
+            return None;
+        }
         let Some(arg) = arg else {
             return Some(match name {
                 "close-window" => Self::CloseFocused,
@@ -84,7 +90,10 @@ impl Action {
                     _ => return None,
                 };
                 match name {
-                    "focus-column" => Self::Focus(direction),
+                    "focus-column" => Self::Focus {
+                        direction,
+                        wrap: false,
+                    },
                     "move-column" => Self::Move(direction),
                     _ => Self::ConsumeOrExpel {
                         right: direction == Right,
@@ -92,8 +101,10 @@ impl Action {
                 }
             }
             "focus-window" => match arg {
-                "up" => Self::Focus(Up),
-                "down" => Self::Focus(Down),
+                "up" | "down" => Self::Focus {
+                    direction: if arg == "up" { Up } else { Down },
+                    wrap: wrap.unwrap_or(false),
+                },
                 "urgent" => Self::FocusWindow(WindowTarget::Urgent),
                 "previous" => Self::FocusWindow(WindowTarget::Previous),
                 _ if !arg.starts_with('+') => {
@@ -167,7 +178,7 @@ impl Nagi {
             && !matches!(
                 action,
                 Action::Spawn(_)
-                    | Action::Focus(_)
+                    | Action::Focus { .. }
                     | Action::FocusWindow(_)
                     | Action::SwitchLayer
                     | Action::CycleFloating
@@ -236,9 +247,9 @@ impl Nagi {
                 };
                 return id.is_some_and(|id| self.focus_window_by_id(id));
             }
-            Action::Focus(direction) => {
+            Action::Focus { direction, wrap } => {
                 return self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
-                    layout.focus_direction(direction).is_some()
+                    layout.focus_direction(direction, wrap).is_some()
                 });
             }
             Action::Move(_)

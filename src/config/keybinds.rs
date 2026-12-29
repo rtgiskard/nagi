@@ -8,6 +8,8 @@ use crate::action::Action;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Chord {
     key: u32,
+    logo: bool,
+    alt: bool,
     ctrl: bool,
     shift: bool,
 }
@@ -16,20 +18,18 @@ impl Chord {
     fn parse(name: &str) -> Result<Self, &'static str> {
         let mut parts = name.split('+');
         let symbol = parts.next_back().unwrap();
-        let (mut logo, mut ctrl, mut shift) = (false, false, false);
+        let (mut logo, mut alt, mut ctrl, mut shift) = (false, false, false, false);
         for modifier in parts {
             let flag = match modifier {
-                "Super" => &mut logo,
+                "Super" | "Mod" => &mut logo,
+                "Alt" => &mut alt,
                 "Ctrl" => &mut ctrl,
                 "Shift" => &mut shift,
-                _ => return Err("expected Super, Ctrl or Shift before the key name"),
+                _ => return Err("expected Mod, Super, Alt, Ctrl or Shift before the key name"),
             };
             if std::mem::replace(flag, true) {
                 return Err("duplicate shortcut modifier");
             }
-        }
-        if !logo {
-            return Err("shortcuts require the Super modifier");
         }
         if symbol.is_empty() || symbol.contains('\0') {
             return Err("expected an XKB key name");
@@ -38,7 +38,13 @@ impl Chord {
         if key == 0 {
             return Err("unknown XKB key name");
         }
-        Ok(Self { key, ctrl, shift })
+        Ok(Self {
+            key,
+            logo,
+            alt,
+            ctrl,
+            shift,
+        })
     }
 }
 
@@ -56,6 +62,8 @@ impl Keybinds {
     pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<&Option<Action>> {
         self.overrides.get(&Chord {
             key,
+            logo: mods.logo,
+            alt: mods.alt,
             ctrl: mods.ctrl,
             shift: mods.shift,
         })
@@ -89,19 +97,36 @@ impl Group for Keybinds {
         if self.overrides.contains_key(&chord) {
             return Err(error(setting.span(), "duplicate shortcut"));
         }
-        let (name, args) = setting.binding()?;
+        let (name, entries) = setting.binding()?;
+        let count = entries
+            .iter()
+            .take_while(|entry| entry.name().is_none())
+            .count();
+        let (args, options) = entries.split_at(count);
+        let wrap = match options {
+            [] => None,
+            [entry] if entry.name().is_some_and(|key| key.value() == "wrap") => Some(
+                entry
+                    .value()
+                    .as_bool()
+                    .ok_or_else(|| error(entry.span(), "expected #true or #false"))?,
+            ),
+            [entry, ..] => {
+                return Err(error(entry.span(), "unexpected or duplicate action option"));
+            }
+        };
         let action = match (name, args) {
-            ("spawn", args) => {
+            ("spawn", args) if wrap.is_none() => {
                 let args = setting.command(args.iter().map(string))?;
                 let index = Program(self.programs.len());
                 self.programs.push(args);
                 Some(Action::Spawn(index))
             }
-            ("unbind", []) => None,
+            ("unbind", []) if wrap.is_none() => None,
             (_, [_, extra, ..]) => return Err(error(extra.span(), "unexpected action argument")),
             _ => {
                 let arg = args.first().map(argument).transpose()?;
-                Some(Action::parse(name, arg).ok_or_else(|| {
+                Some(Action::parse(name, arg, wrap).ok_or_else(|| {
                     error(
                         args.first().map_or(setting.span(), kdl::KdlEntry::span),
                         format!("unknown action or invalid argument for `{name}`"),
@@ -159,7 +184,12 @@ mod tests {
     #[test]
     fn rejects_ambiguous_chords_and_bad_commands_before_startup() {
         for setting in [
-            "h close-window",
+            "Mod+h close-window; Super+h unbind",
+            "Alt+Tab focus-window down wrap=1",
+            "Alt+Tab focus-window down wrap=#true wrap=#false",
+            "Alt+Tab focus-window urgent wrap=#true",
+            "Alt+Tab spawn foo wrap=#true",
+            "Alt+Tab focus-column right wrap=#false",
             "Super+Shift+Shift+h close-window",
             "Super+NO_SUCH_KEY close-window",
             "Super+h spawn",

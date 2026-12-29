@@ -12,11 +12,14 @@ pub(super) fn resolve(
     raw: u32,
 ) -> Option<Action> {
     // Ignore Caps Lock and Num Lock, but never steal alternate-level input.
-    if !mods.logo || mods.alt || mods.iso_level3_shift || mods.iso_level5_shift {
+    if mods.iso_level3_shift || mods.iso_level5_shift {
         return None;
     }
     if let Some(action) = keys.lookup(mods, raw) {
         return *action;
+    }
+    if !mods.logo || mods.alt {
+        return None;
     }
     let direction = match raw {
         keysyms::KEY_Left => Some(FocusDirection::Left),
@@ -27,7 +30,10 @@ pub(super) fn resolve(
     };
     if let Some(direction) = direction {
         return match (mods.ctrl, mods.shift) {
-            (false, false) => Some(Action::Focus(direction)),
+            (false, false) => Some(Action::Focus {
+                direction,
+                wrap: false,
+            }),
             (true, false) => Some(Action::Move(direction)),
             _ => None,
         };
@@ -89,7 +95,10 @@ mod tests {
             num_lock: true,
             ..Default::default()
         };
-        let focus = Some(Action::Focus(FocusDirection::Left));
+        let focus = Some(Action::Focus {
+            direction: FocusDirection::Left,
+            wrap: false,
+        });
         assert_eq!(action(&mods, KEY_Left), None);
         assert_eq!(action(&mods, KEY_Escape), None);
         mods.ctrl = true;

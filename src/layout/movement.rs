@@ -144,8 +144,8 @@ mod tests {
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(4)).unwrap().loc.x, 0.);
         assert_eq!(l.geometry(id(2)).unwrap().loc.x, original.size.w + 16.);
-        assert_eq!(l.focus_direction(Left), Some(id(4)));
-        assert_eq!(l.focus_direction(Right), Some(id(2)));
+        assert_eq!(l.focus_direction(Left, false), Some(id(4)));
+        assert_eq!(l.focus_direction(Right, false), Some(id(2)));
         assert!(l.move_focused(Left));
         assert_eq!(l.geometry(id(4)), Some(original));
     }
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(l.geometry(id(1)).unwrap().loc.x, 0.);
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 568.);
         assert_eq!(l.geometry(id(4)).unwrap().loc.x, 1320.);
-        assert_eq!(l.focus_direction(Right), Some(id(3)));
+        assert_eq!(l.focus_direction(Right, false), Some(id(3)));
         assert_eq!(l.geometry(id(3)).unwrap().size.h, 200.);
     }
 

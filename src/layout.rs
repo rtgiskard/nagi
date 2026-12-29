@@ -387,29 +387,32 @@ impl LayoutState {
         }
     }
 
-    pub fn focus_direction(&mut self, direction: FocusDirection) -> Option<WindowId> {
+    pub fn focus_direction(&mut self, direction: FocusDirection, wrap: bool) -> Option<WindowId> {
         if self.floating_active() {
             return None;
         }
-        let column_index = self.workspace.focused_column;
-        let window_index = self.workspace.columns.get(column_index)?.focused;
-        let target = match direction {
-            FocusDirection::Left => column_index.checked_sub(1).map(|index| (index, None)),
-            FocusDirection::Right => (column_index + 1 < self.workspace.columns.len())
-                .then_some((column_index + 1, None)),
-            FocusDirection::Up => window_index
-                .checked_sub(1)
-                .map(|index| (column_index, Some(index))),
-            FocusDirection::Down => (window_index + 1
-                < self.workspace.columns[column_index].tiles.len())
-            .then_some((column_index, Some(window_index + 1))),
-        }?;
-
-        let target_index = target
-            .1
-            .unwrap_or_else(|| self.workspace.columns[target.0].focused);
-        self.select_column(target.0);
-        self.workspace.columns[target.0].focused = target_index;
+        let index = self.workspace.focused_column;
+        let column = self.workspace.columns.get_mut(index)?;
+        match direction {
+            FocusDirection::Left => self.select_column(index.checked_sub(1)?),
+            FocusDirection::Right => {
+                if index + 1 >= self.workspace.columns.len() {
+                    return None;
+                }
+                self.select_column(index + 1);
+            }
+            FocusDirection::Up | FocusDirection::Down => {
+                let last = column.tiles.len() - 1;
+                let row = column.focused;
+                column.focused = match direction {
+                    FocusDirection::Up if row > 0 => row - 1,
+                    FocusDirection::Down if row < last => row + 1,
+                    _ if !wrap || last == 0 => return None,
+                    FocusDirection::Up => last,
+                    _ => 0,
+                };
+            }
+        }
         self.focused_window()
     }
 
@@ -640,16 +643,31 @@ mod tests {
     fn directional_focus_preserves_column_or_row_semantics() {
         let mut layout = layout();
         assert_eq!(
-            layout.focus_direction(FocusDirection::Left),
+            layout.focus_direction(FocusDirection::Left, false),
             Some(WindowId::from_raw(2))
         );
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(2)));
         assert_eq!(
-            layout.focus_direction(FocusDirection::Left),
+            layout.focus_direction(FocusDirection::Left, false),
             Some(WindowId::from_raw(1))
         );
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(1)));
-        assert_eq!(layout.focus_direction(FocusDirection::Up), None);
+        assert_eq!(layout.focus_direction(FocusDirection::Up, false), None);
+    }
+
+    #[test]
+    fn wrapping_stays_in_the_selected_stack() {
+        use FocusDirection::{Down, Up};
+        let mut l = layout();
+        let id = WindowId::from_raw;
+        assert_eq!(l.focus_direction(Down, true), None);
+        assert!(l.consume_or_expel(false));
+        assert_eq!(l.focus_direction(Down, false), None);
+        assert_eq!(l.focus_direction(Down, true), Some(id(2)));
+        assert_eq!(l.focus_direction(Up, true), Some(id(3)));
+        l.toggle_floating();
+        assert_eq!(l.focus_direction(Up, true), None);
+        assert_eq!(l.focused_window(), Some(id(3)));
     }
 
     #[test]
@@ -658,7 +676,7 @@ mod tests {
         let last = WindowId::from_raw(3);
         let original = layout.geometry(last).unwrap();
         let center = original.loc.x - layout.view_x();
-        let left = layout.focus_direction(FocusDirection::Left).unwrap();
+        let left = layout.focus_direction(FocusDirection::Left, false).unwrap();
         assert_eq!(layout.geometry(last), Some(original));
         assert_eq!(layout.placements_in_columns(0, 3).next().unwrap().0, left);
         assert_eq!(
@@ -682,7 +700,7 @@ mod tests {
         let id = WindowId::from_raw(1);
         assert!(!layout.focus_window(id));
         assert_eq!(layout.focused_window(), None);
-        assert_eq!(layout.focus_direction(FocusDirection::Right), None);
+        assert_eq!(layout.focus_direction(FocusDirection::Right, false), None);
         layout.insert_window(id, Default::default());
         assert_eq!(layout.focused_window(), Some(id));
         assert_eq!(
