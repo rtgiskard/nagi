@@ -81,6 +81,22 @@ drm {
 }
 ----
 
+=== Scrolling layout
+
+[source,kdl]
+----
+layout {
+    center-focused-column "on-overflow"
+    always-center-single-column
+}
+----
+
+`always` (default) centers the focused column. `never` scrolls only enough
+to bring it into view. `on-overflow` centers it when it cannot fit alongside
+its neighbor in the direction focus came from. `always-center-single-column`
+centers a lone column independently of this setting. Oversized columns align
+left. Press Super+C to center a column explicitly.
+
 === Input
 
 `keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`

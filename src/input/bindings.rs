@@ -41,6 +41,8 @@ pub(super) fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
         (false, true, keysyms::KEY_minus) => Action::Resize(Resize::HeightDelta(-10)),
         (false, true, keysyms::KEY_equal) => Action::Resize(Resize::HeightDelta(10)),
         (false, false, keysyms::KEY_f) => Action::Resize(Resize::FullWidth(None)),
+        (false, false, keysyms::KEY_c) => Action::CenterColumn,
+        (true, false, keysyms::KEY_f) => Action::ExpandColumn,
         _ => return None,
     })
 }

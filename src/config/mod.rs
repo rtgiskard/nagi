@@ -1,6 +1,7 @@
 mod decode;
 mod drm;
 pub(crate) mod input;
+pub(crate) mod layout;
 pub(crate) mod outputs;
 
 use std::{
@@ -15,6 +16,7 @@ pub(crate) use drm::CursorMode;
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
     pub input: input::Input,
+    pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
@@ -88,6 +90,7 @@ impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "input" => decoder.group(setting, &mut self.input),
+            "layout" => decoder.group(setting, &mut self.layout),
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),
             "cursor" => decoder.group(setting, &mut self.cursor),

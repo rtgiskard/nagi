@@ -26,6 +26,7 @@ impl Column {
 
 impl LayoutState {
     pub(crate) fn move_focused(&mut self, direction: FocusDirection) -> bool {
+        let view = self.view_x();
         let ws = &mut self.workspace;
         let index = ws.focused_column;
         let Some(column) = ws.columns.get_mut(index) else {
@@ -44,6 +45,8 @@ impl LayoutState {
                 ws.columns[first].x = x;
                 ws.columns[first + 1].x = x + ws.columns[first].resolved + self.area.gap;
                 ws.focused_column = other;
+                ws.screen_x = ws.columns[other].x - view;
+                self.fit_active();
             }
             FocusDirection::Up | FocusDirection::Down => {
                 let row = column.focused;
@@ -60,6 +63,7 @@ impl LayoutState {
     }
 
     pub(crate) fn consume_or_expel(&mut self, right: bool) -> bool {
+        let view = self.view_x();
         let ws = &mut self.workspace;
         let index = ws.focused_column;
         let Some(source) = ws.columns.get_mut(index) else {
@@ -96,6 +100,8 @@ impl LayoutState {
         ws.focused_column = target;
         ws.columns[target].arrange(self.area);
         self.position_from(index.min(target));
+        self.workspace.screen_x = self.workspace.columns[target].x - view;
+        self.fit_active();
         true
     }
 }

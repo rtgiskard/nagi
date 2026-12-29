@@ -122,6 +122,7 @@ impl LayoutState {
         col.arrange_width(area);
         if old != col.resolved {
             self.position_from(index + 1);
+            self.fit_active();
         }
         true
     }

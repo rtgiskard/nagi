@@ -24,7 +24,7 @@ const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
        nagi msg query drm|outputs [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 Actions:
-  close-window
+  close-window | center-column | expand-column
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down
   move-window                                     up|down

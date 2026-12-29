@@ -12,6 +12,8 @@ pub enum Action {
     Move(FocusDirection),
     ConsumeOrExpel { right: bool },
     Resize(Resize),
+    CenterColumn,
+    ExpandColumn,
 }
 
 impl Action {
@@ -20,6 +22,8 @@ impl Action {
         let Some(arg) = arg else {
             return Some(match name {
                 "close-window" => Self::CloseFocused,
+                "center-column" => Self::CenterColumn,
+                "expand-column" => Self::ExpandColumn,
                 _ => return None,
             });
         };
@@ -137,6 +141,19 @@ impl Nagi {
                 if split {
                     self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
                 }
+            }
+            Action::CenterColumn => {
+                let view = self.scene.view_x();
+                if !self.scene.layout.center_column() {
+                    return false;
+                }
+                self.scene.scroll_from(view);
+            }
+            Action::ExpandColumn => {
+                if !self.scene.layout.expand_column() {
+                    return false;
+                }
+                self.resize_layout(Some(self.scene.layout.active_column()));
             }
             Action::Resize(change) => {
                 let layout = &mut self.scene.layout;

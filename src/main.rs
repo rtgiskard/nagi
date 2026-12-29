@@ -86,6 +86,7 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     }
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &config.input.keyboard)?;
+    state.scene.layout.options = config.layout;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);

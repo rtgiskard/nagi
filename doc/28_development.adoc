@@ -31,8 +31,8 @@ cargo run --locked -- --command foot
 ----
 
 New windows open in a column immediately to the right of the focused column.
-Two default columns fit side by side including gaps and margins. Focus still
-centers a column, so its neighbors may be only partly visible. A column wider
+Two default columns fit side by side including gaps and margins. By default,
+focus centers a column, so its neighbors may be only partly visible. A column wider
 than the display aligns to the left instead.
 
 Use the arrow keys to switch columns or move between rows, and Escape to
@@ -84,6 +84,8 @@ popup before sending actions.
 |Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
 |Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
 |Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
+|Super+C |`center-column` |Center the current column without resizing it.
+|Super+Ctrl+F |`expand-column` |Fill space left by fully visible columns. With forced centering or no visible neighbors, use full width.
 |Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===

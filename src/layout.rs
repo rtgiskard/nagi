@@ -1,5 +1,6 @@
 mod movement;
 mod sizing;
+mod view;
 
 pub(crate) use sizing::Resize;
 
@@ -144,12 +145,14 @@ impl Column {
 struct Workspace {
     columns: Vec<Column>,
     focused_column: usize,
+    screen_x: f64,
 }
 
 /// Pure window placement state. It deliberately knows window identities, not
 /// Smithay objects, so layout behavior can be tested without a Wayland server.
 #[derive(Clone, Debug, Default)]
 pub struct LayoutState {
+    pub(crate) options: crate::config::layout::LayoutConfig,
     viewport: Size<f64, Logical>,
     area: Area,
     workspace: Workspace,
@@ -163,6 +166,7 @@ impl LayoutState {
             col.arrange(self.area);
         }
         self.position_from(0);
+        self.fit_active();
     }
 
     fn position_from(&mut self, first: usize) {
@@ -194,8 +198,12 @@ impl LayoutState {
         let ws = &mut self.workspace;
         let index = (ws.focused_column + 1).min(ws.columns.len());
         ws.columns.insert(index, column);
-        ws.focused_column = index;
         self.position_from(index);
+        if index == 0 {
+            self.fit_active();
+        } else {
+            self.select_column(index);
+        }
     }
 
     pub fn update_limits(&mut self, id: WindowId, limits: Limits) -> usize {
@@ -206,6 +214,7 @@ impl LayoutState {
         col.arrange(self.area);
         if old != col.resolved {
             self.position_from(index + 1);
+            self.fit_active();
         }
         index
     }
@@ -229,6 +238,7 @@ impl LayoutState {
             column.arrange(self.area);
         }
         self.position_from(column_index);
+        self.fit_active();
         (!empty).then_some(column_index)
     }
 
@@ -259,7 +269,7 @@ impl LayoutState {
         let Some((column_index, window_index)) = self.find_window(id) else {
             return false;
         };
-        self.workspace.focused_column = column_index;
+        self.select_column(column_index);
         self.workspace.columns[column_index].focused = window_index;
         true
     }
@@ -282,7 +292,7 @@ impl LayoutState {
         let target_index = target
             .1
             .unwrap_or_else(|| self.workspace.columns[target.0].focused);
-        self.workspace.focused_column = target.0;
+        self.select_column(target.0);
         self.workspace.columns[target.0].focused = target_index;
         self.focused_window()
     }
@@ -304,13 +314,6 @@ impl LayoutState {
     fn request_size(&self, size: Size<f64, Logical>) -> Option<Size<i32, Logical>> {
         (self.viewport.w > 0. && self.viewport.h > 0.)
             .then(|| (size.w.floor().max(1.) as i32, size.h.round().max(1.) as i32).into())
-    }
-
-    pub fn view_x(&self) -> f64 {
-        let Some(col) = self.workspace.columns.get(self.workspace.focused_column) else {
-            return 0.;
-        };
-        col.x - ((self.viewport.w - col.resolved) * 0.5).max(0.)
     }
 
     pub fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
