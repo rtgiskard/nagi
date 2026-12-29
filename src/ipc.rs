@@ -1,7 +1,10 @@
+mod response;
+
 use crate::{Result, action::Action, state::Nagi};
+use response::Response;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::{
-    Interest, Mode, PostAction,
+    Interest, Mode, PostAction, RegistrationToken,
     generic::Generic,
     timer::{TimeoutAction, Timer},
 };
@@ -11,9 +14,12 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::{
+            fs::{FileTypeExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
     },
     path::PathBuf,
     rc::Rc,
@@ -21,7 +27,7 @@ use std::{
 };
 
 const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
-       nagi msg query drm|outputs [--json]
+       nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 Actions:
   close-window | center-column | expand-column
@@ -33,7 +39,8 @@ Actions:
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
-DRM only: query and stats. TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
+DRM only: query drm, query outputs and stats.
+TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
 const LIMIT: u64 = 60_000;
 
 struct SocketPath(PathBuf);
@@ -54,11 +61,22 @@ struct Clients {
     busy: Cell<bool>,
 }
 
-struct Connection(Rc<Clients>);
+struct Connection {
+    clients: Rc<Clients>,
+    stream: UnixStream,
+    registrations: Cell<Option<(RegistrationToken, RegistrationToken)>>,
+}
+
+impl AsFd for Connection {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+}
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.0.connected.set(self.0.connected.get() - 1);
+        let count = &self.clients.connected;
+        count.set(count.get() - 1);
     }
 }
 
@@ -95,11 +113,10 @@ pub(crate) fn listen(state: &mut Nagi) -> Result<()> {
                     return Ok(PostAction::Remove);
                 }
             };
-            if clients.connected.get() < 16 {
-                clients.connected.set(clients.connected.get() + 1);
-                if let Err(err) = serve(state, stream, Connection(clients.clone())) {
-                    eprintln!("nagi: IPC: {err}");
-                }
+            if clients.connected.get() < 16
+                && let Err(err) = serve(state, stream, clients.clone())
+            {
+                eprintln!("nagi: IPC: {err}");
             }
             Ok(PostAction::Continue)
         },
@@ -107,136 +124,179 @@ pub(crate) fn listen(state: &mut Nagi) -> Result<()> {
     Ok(())
 }
 
-// One bounded request and one small reply per connection. Never wait for a
-// reader: if it cannot accept the reply, close the connection instead.
-fn reply(mut stream: &UnixStream, value: Value) {
-    let _ = stream.write_all(value.to_string().as_bytes());
+impl Connection {
+    // Reading and draining a reply each get a fixed deadline, not a fresh
+    // timeout on every byte. Stats replaces the read deadline while sampling.
+    fn watch(
+        self: &Rc<Self>,
+        state: &Nagi,
+        interest: Interest,
+        mut process: impl FnMut(&Rc<Self>, &mut Nagi) -> PostAction + 'static,
+    ) -> Result<()> {
+        let connection = state.events.insert_source(
+            Generic::new(self.clone(), interest, Mode::Level),
+            move |_, client, state| {
+                let action = process(client, state);
+                if action == PostAction::Remove {
+                    let (timer, _) = client.registrations.take().expect("registered connection");
+                    state.events.remove(timer);
+                }
+                Ok(action)
+            },
+        )?;
+        let timer = state
+            .events
+            .insert_source(
+                Timer::from_duration(Duration::from_secs(2)),
+                move |_, _, state| {
+                    state.events.remove(connection);
+                    TimeoutAction::Drop
+                },
+            )
+            .inspect_err(|_| state.events.remove(connection))?;
+        self.registrations.set(Some((timer, connection)));
+        Ok(())
+    }
+
+    fn reply(self: &Rc<Self>, state: &Nagi, value: Value) {
+        let mut response = Response::new(value);
+        if response.send(&self.stream) == PostAction::Continue {
+            // The read source must be unregistered before watching the same
+            // fd for writes. Keep the connection slot through the handoff.
+            let client = self.clone();
+            state.events.insert_idle(move |state| {
+                if let Err(err) = client.watch(state, Interest::WRITE, move |client, _| {
+                    response.send(&client.stream)
+                }) {
+                    eprintln!("nagi: IPC: {err}");
+                }
+            });
+        }
+    }
 }
 
-// Once the request is complete, keep the read source for disconnects only.
-// Either that source or the deadline retires both registrations.
-fn serve(state: &Nagi, stream: UnixStream, client: Connection) -> Result<()> {
+fn serve(state: &Nagi, stream: UnixStream, clients: Rc<Clients>) -> Result<()> {
     stream.set_nonblocking(true)?;
-    let stream = Rc::new(stream);
+    clients.connected.set(clients.connected.get() + 1);
+    let client = Rc::new(Connection {
+        clients,
+        stream,
+        registrations: Cell::new(None),
+    });
     let mut buf = [0; 256];
     let mut len = 0;
     let mut measuring = false;
-    let registrations = Rc::new(Cell::new(None));
-    let tokens = registrations.clone();
-    let reader = stream.clone();
-    let connection = state.events.insert_source(
-        Generic::new(stream, Interest::READ, Mode::Level),
-        move |_, _, state| {
-            let busy = &client.0.busy;
-            let mut socket = &*reader;
-            let bytes = match socket.read(&mut buf[len..]) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
-                Err(_) => 0,
-                Ok(n) => n,
-            };
-            len += bytes;
-            if !measuring && bytes != 0 && len < buf.len() && !buf[..len].contains(&b'\n') {
-                return Ok(PostAction::Continue);
-            }
-            let (timer, connection) = tokens.take().expect("registered connection");
-            state.events.remove(timer);
-            if measuring {
-                state.cancel_stats();
-                busy.set(false);
-            } else if bytes != 0 {
-                match parse(&buf[..len]) {
-                    Some(Request::Action(action)) => {
-                        if state.popup_grab.as_ref().is_some_and(|g| !g.has_ended()) {
-                            reply(socket, json!({"error":"popup owns keyboard focus"}));
-                        } else {
-                            let applied = state.execute_action(action);
-                            reply(socket, json!({"applied":applied}));
-                        }
-                    }
-                    Some(_) if !state.direct_session() => {
-                        reply(socket, json!({"error":"DRM session required"}))
-                    }
-                    Some(Request::Query(outputs)) => reply(socket, state.drm_query(outputs)),
-                    Some(Request::Stats(_, _)) if busy.get() => {
-                        reply(socket, json!({"error":"stats already pending"}))
-                    }
-                    Some(Request::Stats(warm, duration)) => {
-                        let clients = client.0.clone();
-                        let output = reader.clone();
-                        let mut warming = !warm.is_zero();
-                        let delay = if warming { warm } else { duration };
-                        let timer = state.events.insert_source(
-                            Timer::from_duration(delay),
-                            move |_, _, state| {
-                                if warming {
-                                    warming = false;
-                                    state.start_stats();
-                                    return TimeoutAction::ToDuration(duration);
-                                }
-                                reply(&output, state.finish_stats());
-                                clients.busy.set(false);
-                                state.events.remove(connection);
-                                TimeoutAction::Drop
-                            },
-                        );
-                        if let Ok(timer) = timer {
-                            tokens.set(Some((timer, connection)));
-                            measuring = true;
-                            busy.set(true);
-                            if warm.is_zero() {
-                                state.start_stats();
-                            }
-                            return Ok(PostAction::Continue);
-                        }
-                        reply(socket, json!({"error":"cannot schedule measurement"}));
-                    }
-                    None => reply(socket, json!({"error":"invalid request"})),
+    client.watch(state, Interest::READ, move |client, state| {
+        let busy = &client.clients.busy;
+        let bytes = match (&client.stream).read(&mut buf[len..]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return PostAction::Continue,
+            Err(_) => 0,
+            Ok(n) => n,
+        };
+        if measuring {
+            state.cancel_stats();
+            busy.set(false);
+            return PostAction::Remove;
+        }
+        if bytes == 0 {
+            return PostAction::Remove;
+        }
+        len += bytes;
+        if len < buf.len() && !buf[..len].contains(&b'\n') {
+            return PostAction::Continue;
+        }
+        let value = match parse(&buf[..len]) {
+            Some(Request::Action(action)) => {
+                if state.popup_grab.as_ref().is_some_and(|g| !g.has_ended()) {
+                    json!({"error":"popup owns keyboard focus"})
+                } else {
+                    json!({"applied":state.execute_action(action)})
                 }
             }
-            Ok(PostAction::Remove)
-        },
-    )?;
-    let timer = state
-        .events
-        .insert_source(
-            Timer::from_duration(Duration::from_secs(2)),
-            move |_, _, state| {
-                state.events.remove(connection);
-                TimeoutAction::Drop
-            },
-        )
-        .inspect_err(|_| state.events.remove(connection))?;
-    registrations.set(Some((timer, connection)));
-    Ok(())
+            Some(Request::Desktop(query)) => state.desktop_query(query),
+            Some(_) if !state.direct_session() => json!({"error":"DRM session required"}),
+            Some(Request::Drm(outputs)) => state.drm_query(outputs),
+            Some(Request::Stats(_, _)) if busy.get() => json!({"error":"stats already pending"}),
+            Some(Request::Stats(warm, duration)) => {
+                let (deadline, connection) = client.registrations.get().expect("registered reader");
+                let output = client.clone();
+                let mut warming = !warm.is_zero();
+                let delay = if warming { warm } else { duration };
+                let timer =
+                    state
+                        .events
+                        .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                            if warming {
+                                warming = false;
+                                state.start_stats();
+                                return TimeoutAction::ToDuration(duration);
+                            }
+                            let report = state.finish_stats();
+                            output.clients.busy.set(false);
+                            state.events.remove(connection);
+                            output.reply(state, report);
+                            TimeoutAction::Drop
+                        });
+                if let Ok(timer) = timer {
+                    state.events.remove(deadline);
+                    client.registrations.set(Some((timer, connection)));
+                    measuring = true;
+                    busy.set(true);
+                    if warm.is_zero() {
+                        state.start_stats();
+                    }
+                    return PostAction::Continue;
+                }
+                json!({"error":"cannot schedule measurement"})
+            }
+            None => json!({"error":"invalid request"}),
+        };
+        client.reply(state, value);
+        PostAction::Remove
+    })
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DesktopQuery {
+    Windows,
+    Workspaces,
+    FocusedWindow,
 }
 
 enum Request {
     Action(Action),
-    Query(bool),
+    Desktop(DesktopQuery),
+    Drm(bool),
     Stats(Duration, Duration),
+}
+
+fn parse_query(name: &str) -> Option<Request> {
+    match name {
+        "windows" => Some(Request::Desktop(DesktopQuery::Windows)),
+        "workspaces" => Some(Request::Desktop(DesktopQuery::Workspaces)),
+        "focused-window" => Some(Request::Desktop(DesktopQuery::FocusedWindow)),
+        "drm" => Some(Request::Drm(false)),
+        "outputs" => Some(Request::Drm(true)),
+        _ => None,
+    }
 }
 
 fn parse(buf: &[u8]) -> Option<Request> {
     let line = std::str::from_utf8(buf).ok()?.strip_suffix('\n')?;
-    match line {
-        "drm" => Some(Request::Query(false)),
-        "outputs" => Some(Request::Query(true)),
-        _ if line.starts_with("action ") => {
-            let action = line.strip_prefix("action ")?;
-            let (name, arg) = action
-                .split_once(' ')
-                .map_or((action, None), |(name, arg)| (name, Some(arg)));
-            Action::parse(name, arg).map(Request::Action)
-        }
-        _ => {
-            let (warm, duration) = line.strip_prefix("stats ")?.split_once(' ')?;
-            let warm = warm.parse::<u64>().ok()?;
-            let duration = duration.parse::<u64>().ok()?;
-            (warm <= LIMIT && (1..=LIMIT).contains(&duration)).then(|| {
-                Request::Stats(Duration::from_millis(warm), Duration::from_millis(duration))
-            })
-        }
+    if let Some(action) = line.strip_prefix("action ") {
+        let (name, arg) = action
+            .split_once(' ')
+            .map_or((action, None), |(name, arg)| (name, Some(arg)));
+        return Action::parse(name, arg).map(Request::Action);
     }
+    if let Some(times) = line.strip_prefix("stats ") {
+        let (warm, duration) = times.split_once(' ')?;
+        let warm = warm.parse::<u64>().ok()?;
+        let duration = duration.parse::<u64>().ok()?;
+        return (warm <= LIMIT && (1..=LIMIT).contains(&duration))
+            .then(|| Request::Stats(Duration::from_millis(warm), Duration::from_millis(duration)));
+    }
+    parse_query(line)
 }
 
 fn millis(s: &str) -> Option<u64> {
@@ -277,10 +337,11 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 None => format!("action {name}"),
             }
         }
-        Some("query") => match args.next().as_deref().and_then(OsStr::to_str) {
-            Some(q @ ("drm" | "outputs")) => q.to_owned(),
-            _ => return Err(HELP.into()),
-        },
+        Some("query") => {
+            let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
+            parse_query(&name).ok_or(HELP)?;
+            name
+        }
         Some("stats") => {
             let mut warm = 0;
             let mut duration = 5000;
@@ -323,12 +384,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(125)))?;
     writeln!(stream, "{request}")?;
-    let mut response = Vec::new();
-    stream.take(65536).read_to_end(&mut response)?;
-    let value: Value = serde_json::from_slice(&response)?;
-    if let Some(error) = value["error"].as_str() {
-        return Err(error.into());
-    }
+    let value = response::read(stream)?;
     if json_out {
         println!("{}", serde_json::to_string_pretty(&value)?)
     } else {
@@ -351,14 +407,17 @@ fn print_human(value: &Value, depth: usize) {
             } else if v.is_object() || v.get(0).is_some_and(Value::is_object) {
                 println!();
                 print_human(v, depth + 2);
-            } else if let Some(s) = v.as_str() {
+            } else if let Some(s) = v.as_str().filter(|s| !s.chars().any(char::is_control)) {
                 println!("{s}");
             } else {
                 println!("{v}");
             }
         }
     } else if let Some(list) = value.as_array() {
-        for item in list {
+        for (index, item) in list.iter().enumerate() {
+            if index != 0 {
+                println!();
+            }
             print_human(item, depth)
         }
     }
@@ -367,6 +426,28 @@ fn print_human(value: &Value, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queries_require_one_complete_name() {
+        for (line, expected) in [
+            ("windows\n", DesktopQuery::Windows),
+            ("workspaces\n", DesktopQuery::Workspaces),
+            ("focused-window\n", DesktopQuery::FocusedWindow),
+        ] {
+            assert!(matches!(parse(line.as_bytes()), Some(Request::Desktop(q)) if q == expected));
+        }
+        assert!(matches!(parse(b"drm\n"), Some(Request::Drm(false))));
+        assert!(matches!(parse(b"outputs\n"), Some(Request::Drm(true))));
+        for line in [
+            "windows",
+            "focused_window\n",
+            "windows --json\n",
+            "windows\ndrm\n",
+        ] {
+            assert!(parse(line.as_bytes()).is_none());
+        }
+    }
+
     #[test]
     fn action_sizes_distinguish_absolute_values_from_deltas() {
         use crate::layout::Resize;

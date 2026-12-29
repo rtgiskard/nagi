@@ -63,6 +63,19 @@ and the original display resumes. Repeat with the cable change on another
 VT. Check `link_status` after a link failure: a `bad` link calls for a new
 modeset even if the connector and selected mode have not changed.
 
+== Inspecting the desktop
+
+Use `nagi msg query workspaces`, `nagi msg query windows` or
+`nagi msg query focused-window` in either session. Add `--json` for scripts.
+The focused window is `null` on an empty workspace. A workspace reports its
+own selection even when inactive. Only materialized workspaces are listed.
+
+Window IDs survive moves within a session. Workspace, column and row numbers
+start at one and can change as items move or disappear. Floating windows have
+no column or row. `size` is the committed window geometry in logical pixels;
+`target` is the requested `[x, y, width, height]` relative to the display at
+the end of scrolling, or `null` on inactive workspaces.
+
 [[window-actions]]
 == Arranging windows
 

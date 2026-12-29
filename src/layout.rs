@@ -1,3 +1,5 @@
+mod catalog;
+pub(crate) use catalog::WindowView;
 mod floating;
 mod layers;
 mod movement;
@@ -172,6 +174,21 @@ struct Workspace {
     screen_x: f64,
 }
 
+impl Workspace {
+    fn selection(&self) -> Option<WindowId> {
+        if self.floating_active {
+            self.floating.last().map(|item| item.tile.id)
+        } else {
+            self.selected_tile()
+        }
+    }
+
+    fn selected_tile(&self) -> Option<WindowId> {
+        let column = self.columns.get(self.focused_column)?;
+        Some(column.tiles[column.focused].id)
+    }
+}
+
 /// Pure window placement state. It deliberately knows window identities, not
 /// Smithay objects, so layout behavior can be tested without a Wayland server.
 #[derive(Clone, Debug, Default)]
@@ -311,15 +328,7 @@ impl LayoutState {
     }
 
     pub fn focused_window(&self) -> Option<WindowId> {
-        if self.workspace.floating_active {
-            return self.workspace.floating.last().map(|item| item.tile.id);
-        }
-        self.selected_tile()
-    }
-
-    fn selected_tile(&self) -> Option<WindowId> {
-        let column = self.workspace.columns.get(self.workspace.focused_column)?;
-        Some(column.tiles[column.focused].id)
+        self.workspace.selection()
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
@@ -432,7 +441,7 @@ impl LayoutState {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let focused = self.selected_tile();
+        let focused = self.workspace.selected_tile();
         let columns = &self.workspace.columns;
         let active = self.workspace.focused_column;
         let first = first.min(columns.len());

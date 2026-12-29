@@ -1,3 +1,4 @@
+mod catalog;
 mod geometry;
 pub(crate) use geometry::{apply_popup_geometry, popups, track_geometry};
 mod lifecycle;

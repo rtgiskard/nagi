@@ -1,0 +1,142 @@
+use super::{LayoutState, Logical, Rectangle, WindowId, Workspace};
+
+pub(crate) struct WorkspaceView<'a> {
+    pub index: usize,
+    pub active: bool,
+    workspace: &'a Workspace,
+    layout: &'a LayoutState,
+}
+
+pub(crate) struct WindowView {
+    pub id: WindowId,
+    pub workspace: usize,
+    pub tile: Option<(usize, usize)>,
+    pub target: Option<Rectangle<f64, Logical>>,
+}
+
+impl LayoutState {
+    pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceView<'_>> {
+        self.above
+            .iter()
+            .chain([&self.workspace])
+            .chain(self.below.iter().rev())
+            .enumerate()
+            .map(|(i, workspace)| WorkspaceView {
+                index: i + 1,
+                active: i == self.above.len(),
+                workspace,
+                layout: self,
+            })
+    }
+
+    pub(crate) fn focused_view(&self) -> Option<WindowView> {
+        let ws = &self.workspace;
+        let column = ws.focused_column;
+        let view = WorkspaceView {
+            index: self.above.len() + 1,
+            active: true,
+            workspace: ws,
+            layout: self,
+        };
+        if ws.floating_active {
+            let item = ws.floating.last()?;
+            Some(view.floating(item))
+        } else {
+            Some(view.tiled(column, ws.columns.get(column)?.focused))
+        }
+    }
+}
+
+impl WorkspaceView<'_> {
+    pub(crate) fn selected(&self) -> Option<WindowId> {
+        self.workspace.selection()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.workspace
+            .columns
+            .iter()
+            .map(|col| col.tiles.len())
+            .sum::<usize>()
+            + self.workspace.floating.len()
+    }
+
+    // Inactive workspaces have no live target: their constraints are applied
+    // only when reactivated. Do not expose stale rectangles after an output change.
+    fn tiled(&self, column: usize, row: usize) -> WindowView {
+        let col = &self.workspace.columns[column];
+        let target = self.active.then(|| {
+            let mut rect = col.rect(row, self.layout.area);
+            rect.loc.x -= self.layout.view_x();
+            rect
+        });
+        WindowView {
+            id: col.tiles[row].id,
+            workspace: self.index,
+            tile: Some((column + 1, row + 1)),
+            target,
+        }
+    }
+
+    fn floating(&self, item: &super::Floating) -> WindowView {
+        WindowView {
+            id: item.tile.id,
+            workspace: self.index,
+            tile: None,
+            target: self.active.then_some(item.rect),
+        }
+    }
+
+    pub(crate) fn windows(&self) -> impl Iterator<Item = WindowView> + '_ {
+        self.workspace
+            .columns
+            .iter()
+            .enumerate()
+            .flat_map(move |(column, col)| {
+                (0..col.tiles.len()).map(move |row| self.tiled(column, row))
+            })
+            .chain(
+                self.workspace
+                    .floating
+                    .iter()
+                    .map(|item| self.floating(item)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Transfer;
+
+    #[test]
+    fn snapshots_keep_workspace_order_and_omit_parked_geometry() {
+        let id = WindowId::from_raw;
+        let mut l = LayoutState::default();
+        l.set_viewport((1200., 800.).into());
+        for n in 1..=3 {
+            l.insert_window(id(n), Default::default());
+            l.switch_workspace(true, Transfer::Focus);
+        }
+        assert!(l.focused_view().is_none());
+        for _ in 0..2 {
+            l.switch_workspace(false, Transfer::Focus);
+        }
+        l.toggle_floating();
+        let focus = l.focused_view().unwrap();
+        assert_eq!(focus.id, id(2));
+        assert_eq!(focus.tile, None);
+        assert_eq!(focus.workspace, 2);
+        assert_eq!(focus.target.unwrap().loc.x, 316.);
+        for (n, ws) in (1..=3).zip(l.workspaces()) {
+            assert_eq!(ws.selected(), Some(id(n)));
+            assert_eq!(ws.index, n as usize);
+            let item = ws.windows().next().unwrap();
+            assert_eq!(item.id, id(n));
+            assert_eq!(item.target.is_some(), n == 2);
+        }
+        l.remove_window(id(1));
+        assert_eq!(l.focused_view().unwrap().workspace, 1);
+        assert_eq!(l.workspaces().last().unwrap().selected(), Some(id(3)));
+    }
+}
