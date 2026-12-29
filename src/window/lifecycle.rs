@@ -150,7 +150,7 @@ impl WindowState {
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
                 let size = if self.modes.active() {
-                    layout.cover_size()
+                    self.modes.size(layout)
                 } else if toplevel.parent().is_some() {
                     None
                 } else {
@@ -266,7 +266,7 @@ impl Nagi {
                 if size.is_some() {
                     let window = self.scene.windows.windows.get_mut(&id).unwrap();
                     window.resize_to(if window.modes.active() {
-                        layout.cover_size()
+                        window.modes.size(layout)
                     } else {
                         size
                     });
@@ -365,7 +365,7 @@ impl Nagi {
             if !window.modes.active() {
                 window.resize_to(size);
             } else if layout.focused_window() == Some(id) {
-                window.resize_to(layout.cover_size());
+                window.resize_to(window.modes.size(layout));
             } else {
                 // A transfer can displace the destination's covering window.
                 window.restore_mode(size);

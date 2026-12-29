@@ -69,7 +69,7 @@ impl LayoutState {
             let item = self.workspace.floating.last_mut().unwrap();
             let mut rect = item.rect;
             rect.loc = start.loc + delta;
-            return item.apply_drag(rect, self.viewport);
+            return item.apply_drag(rect, self.work_area);
         };
         let dx = if edges.left { -delta.x } else { delta.x }.round();
         let dy = if edges.top { -delta.y } else { delta.y }.round();
@@ -79,27 +79,27 @@ impl LayoutState {
             let item = self.workspace.floating.last_mut().unwrap();
             let limits = item.tile.limits;
             let mut rect = item.rect;
-            // Restrict growth before moving the origin, or the final viewport
-            // clamp would push the opposite edge away from its anchor.
-            let resize = |origin: f64, length: f64, viewport: f64, target: f64, near, min, max| {
-                let room = if near {
-                    origin + length
-                } else {
-                    viewport - origin
+            // Restrict growth before moving the origin, so clamping does not
+            // push the opposite edge away from its anchor.
+            let area = self.work_area;
+            let resize =
+                |origin: f64, length: f64, axis: (f64, f64), target: f64, near, min, max| {
+                    let (base, span) = axis;
+                    let offset = origin - base;
+                    let room = if near { offset + length } else { span - offset };
+                    let size = bounded(target.min(room).min(span), min, max);
+                    let pos = if near {
+                        origin + (length - size)
+                    } else {
+                        origin
+                    };
+                    (pos, size)
                 };
-                let size = bounded(target.min(room), min, max);
-                let pos = if near {
-                    origin + (length - size)
-                } else {
-                    origin
-                };
-                (pos, size)
-            };
             if edges.left || edges.right {
                 (rect.loc.x, rect.size.w) = resize(
                     start.loc.x,
                     start.size.w,
-                    self.viewport.w,
+                    (area.loc.x, area.size.w),
                     width,
                     edges.left,
                     limits.min.w,
@@ -110,14 +110,14 @@ impl LayoutState {
                 (rect.loc.y, rect.size.h) = resize(
                     start.loc.y,
                     start.size.h,
-                    self.viewport.h,
+                    (area.loc.y, area.size.h),
                     height,
                     edges.top,
                     limits.min.h,
                     limits.max.h,
                 );
             }
-            return item.apply_drag(rect, self.viewport);
+            return item.apply_drag(rect, self.work_area);
         }
 
         let index = self.active_column();
@@ -168,6 +168,43 @@ mod tests {
         assert_eq!(rect.size, (200., 100.).into());
         assert!(l.update_drag(&drag, (0., 0.).into()));
         assert_eq!(l.geometry(id).unwrap().loc, (300., 250.).into());
+    }
+
+    #[test]
+    fn floating_center_and_drag_edges_use_the_usable_rectangle() {
+        let mut l = layout();
+        let area = Rectangle::new((100.5, 60.25).into(), (860., 720.).into());
+        l.set_work_area(area);
+        let id = WindowId::from_raw(2);
+        l.insert_floating(
+            id,
+            Limits::default(),
+            (400., 300.).into(),
+            WindowId::from_raw(1),
+        );
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc, (330.5, 270.25).into());
+        let (_, mut projected) = l.floating_placements(-125.).next().unwrap();
+        assert_eq!(l.projected_anchor(id, -125.), Some(projected.loc));
+        projected.loc.x += 125.;
+        assert_eq!(projected, target);
+
+        let corner = l.resize_corner((515., 410.).into()).unwrap();
+        assert!(corner.left && corner.top);
+        let drag = l.begin_drag(Some(corner)).unwrap();
+        assert!(l.update_drag(&drag, (-1000., -1000.).into()));
+        let rect = l.geometry(id).unwrap();
+        assert_eq!(rect.loc, area.loc);
+        assert_eq!(rect.size, (630., 510.).into());
+        let drag = l.begin_drag(None).unwrap();
+        assert!(l.update_drag(&drag, (1000., 1000.).into()));
+        assert_eq!(l.geometry(id).unwrap().loc, (330.5, 270.25).into());
+        assert!(l.update_drag(&drag, (0., 0.).into()));
+        let drag = l.begin_drag(l.resize_corner((700., 500.).into())).unwrap();
+        assert!(l.update_drag(&drag, (1000., 1000.).into()));
+        assert_eq!(l.geometry(id), Some(area));
+        assert!(l.resize_float(Resize::HeightPercent(50)));
+        assert_eq!(l.geometry(id).unwrap().size.h, 360.);
     }
 
     #[test]

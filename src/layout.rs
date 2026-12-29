@@ -80,20 +80,24 @@ impl Width {
 struct Area {
     width: f64,
     height: f64,
+    left: f64,
     top: f64,
     gap: f64,
 }
 
 impl Area {
-    fn new(size: Size<f64, Logical>) -> Self {
+    fn new(work_area: Rectangle<f64, Logical>) -> Self {
+        let size = work_area.size;
+        let width = (size.w - 2. * DEFAULT_MARGIN).max(size.w / 2.);
         let height = (size.h - 2. * DEFAULT_MARGIN)
             .max(size.h / 2.)
             .max(1.)
             .min(size.h);
         Self {
-            width: (size.w - 2. * DEFAULT_MARGIN).max(size.w / 2.),
+            width,
             height,
-            top: (size.h - height) / 2.,
+            left: work_area.loc.x + (size.w - width) / 2.,
+            top: work_area.loc.y + (size.h - height) / 2.,
             gap: DEFAULT_GAP.min(size.w / 4.),
         }
     }
@@ -197,6 +201,7 @@ impl Workspace {
 pub struct LayoutState {
     pub(crate) options: crate::config::layout::LayoutConfig,
     viewport: Size<f64, Logical>,
+    work_area: Rectangle<f64, Logical>,
     area: Area,
     workspace: Workspace,
     above: Vec<Workspace>,
@@ -206,9 +211,28 @@ pub struct LayoutState {
 impl LayoutState {
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
         self.viewport = viewport;
-        self.area = Area::new(viewport);
+        self.set_work_area(Rectangle::from_size(viewport));
+    }
+
+    pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
+        self.work_area
+    }
+
+    /// The usable output rectangle before tiling margins. Fullscreen still
+    /// covers the entire viewport.
+    pub fn set_work_area(&mut self, area: Rectangle<f64, Logical>) -> bool {
+        if area == self.work_area() {
+            return false;
+        }
+        self.work_area = area;
+        self.area = Area::new(area);
+        self.reflow_workspace();
+        true
+    }
+
+    fn reflow_workspace(&mut self) {
         for item in &mut self.workspace.floating {
-            item.reflow(viewport);
+            item.reflow(self.work_area);
         }
         for col in &mut self.workspace.columns {
             col.arrange(self.area);
@@ -262,7 +286,7 @@ impl LayoutState {
         self.workspace.set_limits(&slot, limits);
         let index = match slot {
             Slot::Floating(i) => {
-                self.workspace.floating[i].reflow(self.viewport);
+                self.workspace.floating[i].reflow(self.work_area);
                 return Some(Reflow::Floating);
             }
             Slot::Tiled(index, _) => index,
@@ -531,6 +555,39 @@ mod tests {
             2. * focused.size.w + super::DEFAULT_GAP + 2. * super::DEFAULT_MARGIN,
             1200.
         );
+    }
+
+    #[test]
+    fn fractional_reservations_shift_placements_but_not_fullscreen() {
+        let mut l = layout();
+        let viewport = (1200.5, 800.25).into();
+        l.set_viewport(viewport);
+        let full = l.focused_view().unwrap().target;
+        let mut area = super::Rectangle::new((80.25, 40.5).into(), (1080.5, 736.75).into());
+        assert!(l.set_work_area(area));
+        assert!(!l.set_work_area(area));
+        assert_eq!(l.cover_size(), Some((1201, 801).into()));
+        assert_eq!(
+            l.new_window_size(Default::default()),
+            Some((508, 689).into())
+        );
+
+        let (id, mut rect) = l.placements_in_columns(0, 3).next().unwrap();
+        assert_eq!(l.target_size(id), Some((508, 689).into()));
+        assert_eq!(l.projected_anchor(id, l.view_x()), Some(rect.loc));
+        rect.loc.x -= l.view_x();
+        assert_eq!(rect.loc, (366.375, 64.5).into());
+        assert_eq!(rect.size, (508.25, 688.75).into());
+        assert_eq!(l.focused_view().unwrap().target, Some(rect));
+        let corner = l.resize_corner((600., 400.).into()).unwrap();
+        assert!(corner.left && corner.top);
+
+        area.loc = (0., 0.).into();
+        assert!(l.set_work_area(area));
+        let shifted = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(shifted.loc, (286.125, 24.).into());
+        l.set_viewport(viewport);
+        assert_eq!(l.focused_view().unwrap().target, full);
     }
 
     #[test]

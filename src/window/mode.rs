@@ -24,6 +24,15 @@ impl Modes {
         self.maximized || self.fullscreen
     }
 
+    pub(super) fn size(self, layout: &crate::layout::LayoutState) -> Option<Size<i32, Logical>> {
+        if self.fullscreen {
+            layout.cover_size()
+        } else {
+            let size = layout.work_area().size;
+            (!size.is_empty()).then(|| size.to_i32_ceil())
+        }
+    }
+
     fn change(&mut self, mode: Mode, enable: Option<bool>) {
         let flag = match mode {
             Mode::Maximize => &mut self.maximized,
@@ -135,7 +144,7 @@ impl Nagi {
             return true;
         }
         let size = if window.modes.active() {
-            self.scene.layout.cover_size()
+            window.modes.size(&self.scene.layout)
         } else if mapped {
             self.scene.layout.target_size(id)
         } else {
@@ -157,6 +166,23 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maximization_respects_panels_but_fullscreen_owns_the_output() {
+        let mut layout = crate::layout::LayoutState::default();
+        layout.set_viewport((1000., 800.).into());
+        layout.set_work_area(smithay::utils::Rectangle::new(
+            (20., 36.).into(),
+            (980., 764.).into(),
+        ));
+        let mut modes = Modes::default();
+        modes.change(Mode::Maximize, None);
+        assert_eq!(modes.size(&layout), Some((980, 764).into()));
+        modes.change(Mode::Fullscreen, None);
+        assert_eq!(modes.size(&layout), Some((1000, 800).into()));
+        modes.change(Mode::Fullscreen, None);
+        assert_eq!(modes.size(&layout), Some((980, 764).into()));
+    }
+
     #[test]
     fn exiting_fullscreen_restores_maximization_until_the_client_unsets_it() {
         let mut modes = Modes::default();

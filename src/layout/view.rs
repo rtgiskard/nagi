@@ -8,10 +8,6 @@ impl LayoutState {
             || (self.options.always_center_single_column && self.workspace.columns.len() == 1)
     }
 
-    fn margin(&self) -> f64 {
-        (self.viewport.w - self.area.width) * 0.5
-    }
-
     // Keep the target relative to the active column. Inserting or removing
     // preceding columns then changes neither the anchor nor a live scroll offset.
     pub fn view_x(&self) -> f64 {
@@ -25,7 +21,7 @@ impl LayoutState {
         let Some(col) = self.workspace.columns.get(self.active_column()) else {
             return false;
         };
-        let x = ((self.viewport.w - col.resolved) / 2.).max(0.);
+        let x = self.work_area.loc.x + ((self.work_area.size.w - col.resolved) / 2.).max(0.);
         if self.workspace.screen_x == x {
             return false;
         }
@@ -41,11 +37,11 @@ impl LayoutState {
         if self.centered() || col.resolved >= self.area.width {
             self.center_column();
         } else {
-            let margin = self.margin();
+            let left = self.area.left;
             self.workspace.screen_x = self
                 .workspace
                 .screen_x
-                .clamp(margin, margin + (self.area.width - col.resolved));
+                .clamp(left, left + (self.area.width - col.resolved));
         }
     }
 
@@ -87,7 +83,7 @@ impl LayoutState {
 
         // Only fully visible neighbors reserve space. Use the destination,
         // not an intermediate sample from a focus animation.
-        let left = self.view_x() + self.margin();
+        let left = self.view_x() + self.area.left;
         let right = left + self.area.width;
         let (start, end) = self.horizontal_column_range(left - 1e-7, right);
         let last = cols[start..end].partition_point(|c| c.x + c.resolved <= right + 1e-7) + start;
@@ -102,7 +98,7 @@ impl LayoutState {
         if target <= active.resolved {
             return false;
         }
-        let x = active.x - cols[start].x + self.margin();
+        let x = active.x - cols[start].x + self.area.left;
         if !self.resize_focused(Resize::SetWidth(target as i32)) {
             return false;
         }
@@ -140,6 +136,26 @@ mod tests {
         assert_eq!(x, 316.);
         l.remove_window(WindowId::from_raw(1));
         assert_eq!(l.geometry(id).unwrap().loc.x - l.view_x(), x);
+    }
+
+    #[test]
+    fn asymmetric_side_panels_bound_scrolling_and_neighbor_expansion() {
+        let mut l = pair(CenterFocusedColumn::Never);
+        l.set_work_area(crate::layout::Rectangle::new(
+            (80., 30.).into(),
+            (1080., 730.).into(),
+        ));
+        l.focus_direction(FocusDirection::Left);
+        assert_eq!(l.view_x(), -104.);
+        l.focus_direction(FocusDirection::Right);
+        assert_eq!(l.view_x(), -104.);
+        l.resize_focused(Resize::SetWidth(300));
+        assert!(l.expand_column());
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc.x, 628.);
+        assert_eq!(target.size.w, 508.);
+        l.resize_focused(Resize::SetWidth(1500));
+        assert_eq!(l.focused_view().unwrap().target.unwrap().loc.x, 80.);
     }
 
     #[test]

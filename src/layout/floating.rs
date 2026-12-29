@@ -10,7 +10,11 @@ pub(super) struct Floating {
 }
 
 impl Floating {
-    pub(super) fn new(tile: Tile, size: Size<f64, Logical>, viewport: Size<f64, Logical>) -> Self {
+    pub(super) fn new(
+        tile: Tile,
+        size: Size<f64, Logical>,
+        bounds: Rectangle<f64, Logical>,
+    ) -> Self {
         let mut item = Self {
             tile,
             rect: Rectangle::default(),
@@ -18,38 +22,44 @@ impl Floating {
             height: Width::Fixed(size.h),
             initial_size: size,
         };
-        item.reflow(viewport);
+        item.rect.size = item.resolve_size(bounds.size);
         item.rect.loc = (
-            ((viewport.w - item.rect.size.w) * 0.5).max(0.),
-            ((viewport.h - item.rect.size.h) * 0.5).max(0.),
+            bounds.loc.x + ((bounds.size.w - item.rect.size.w) * 0.5).max(0.),
+            bounds.loc.y + ((bounds.size.h - item.rect.size.h) * 0.5).max(0.),
         )
             .into();
         item
     }
 
-    fn clamp_position(&mut self, viewport: Size<f64, Logical>) {
+    fn clamp_position(&mut self, bounds: Rectangle<f64, Logical>) {
         let rect = &mut self.rect;
-        rect.loc.x = rect.loc.x.clamp(0., (viewport.w - rect.size.w).max(0.));
-        rect.loc.y = rect.loc.y.clamp(0., (viewport.h - rect.size.h).max(0.));
+        let right = bounds.loc.x + (bounds.size.w - rect.size.w).max(0.);
+        let bottom = bounds.loc.y + (bounds.size.h - rect.size.h).max(0.);
+        rect.loc.x = rect.loc.x.clamp(bounds.loc.x, right);
+        rect.loc.y = rect.loc.y.clamp(bounds.loc.y, bottom);
     }
 
-    pub(super) fn reflow(&mut self, viewport: Size<f64, Logical>) {
+    fn resolve_size(&self, available: Size<f64, Logical>) -> Size<f64, Logical> {
         let limits = self.tile.limits;
         let resolve = |spec: Width, length: f64, min, max| {
             bounded(spec.pixels(length, 0.).min(length), min, max)
         };
-        self.rect.size = (
-            resolve(self.width, viewport.w, limits.min.w, limits.max.w),
-            resolve(self.height, viewport.h, limits.min.h, limits.max.h),
+        (
+            resolve(self.width, available.w, limits.min.w, limits.max.w),
+            resolve(self.height, available.h, limits.min.h, limits.max.h),
         )
-            .into();
-        self.clamp_position(viewport);
+            .into()
+    }
+
+    pub(super) fn reflow(&mut self, bounds: Rectangle<f64, Logical>) {
+        self.rect.size = self.resolve_size(bounds.size);
+        self.clamp_position(bounds);
     }
 
     pub(super) fn apply_drag(
         &mut self,
         rect: Rectangle<f64, Logical>,
-        viewport: Size<f64, Logical>,
+        bounds: Rectangle<f64, Logical>,
     ) -> bool {
         let old = self.rect;
         if rect.size.w != old.size.w {
@@ -59,14 +69,14 @@ impl Floating {
             self.height = Width::Fixed(rect.size.h);
         }
         self.rect = rect;
-        self.clamp_position(viewport);
+        self.clamp_position(bounds);
         self.rect != old
     }
 
     pub(super) fn move_by(
         &mut self,
         direction: FocusDirection,
-        viewport: Size<f64, Logical>,
+        bounds: Rectangle<f64, Logical>,
     ) -> bool {
         let old = self.rect.loc;
         match direction {
@@ -75,12 +85,13 @@ impl Floating {
             FocusDirection::Up => self.rect.loc.y -= 48.,
             FocusDirection::Down => self.rect.loc.y += 48.,
         }
-        self.clamp_position(viewport);
+        self.clamp_position(bounds);
         self.rect.loc != old
     }
 
-    pub(super) fn resize(&mut self, change: Resize, viewport: Size<f64, Logical>) -> bool {
+    pub(super) fn resize(&mut self, change: Resize, bounds: Rectangle<f64, Logical>) -> bool {
         let old = (self.width, self.height);
+        let available = bounds.size;
         let delta = |size: f64, length: f64, n: i32| {
             Width::percent((size / length.max(1.)).min(1.) * 100. + f64::from(n), 100.)
         };
@@ -89,11 +100,13 @@ impl Floating {
             Resize::SetHeight(px) => self.height = Width::fixed(px),
             Resize::WidthPercent(p) => self.width = Width::percent(p.into(), 100.),
             Resize::HeightPercent(p) => self.height = Width::percent(p.into(), 100.),
-            Resize::WidthDelta(n) => self.width = delta(self.rect.size.w, viewport.w, n),
-            Resize::HeightDelta(n) => self.height = delta(self.rect.size.h, viewport.h, n),
-            Resize::PresetWidth(forward) => self.width = self.width.preset(viewport.w, 0., forward),
+            Resize::WidthDelta(n) => self.width = delta(self.rect.size.w, available.w, n),
+            Resize::HeightDelta(n) => self.height = delta(self.rect.size.h, available.h, n),
+            Resize::PresetWidth(forward) => {
+                self.width = self.width.preset(available.w, 0., forward)
+            }
             Resize::PresetHeight(forward) => {
-                self.height = self.height.preset(viewport.h, 0., forward)
+                self.height = self.height.preset(available.h, 0., forward)
             }
             Resize::WidthPixels(n) => self.width = Width::adjusted(self.rect.size.w, n),
             Resize::HeightPixels(n) => self.height = Width::adjusted(self.rect.size.h, n),
@@ -104,7 +117,7 @@ impl Floating {
         if old == (self.width, self.height) {
             return false;
         }
-        self.reflow(viewport);
+        self.reflow(bounds);
         true
     }
 }
@@ -117,22 +130,22 @@ mod tests {
     #[test]
     fn pixel_adjustments_start_at_visible_bounds_and_reset_per_axis() {
         let tile = Tile::new(WindowId::from_raw(1), Default::default());
-        let output = (500., 400.).into();
+        let output = Rectangle::from_size((500., 400.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         f.resize(Resize::WidthPixels(-30), output);
         f.resize(Resize::HeightPixels(-50), output);
         assert_eq!(f.rect.size, (470., 350.).into());
         f.resize(Resize::ResetWidth, output);
-        f.reflow((900., 700.).into());
+        f.reflow(Rectangle::from_size((900., 700.).into()));
         assert_eq!(f.rect.size, (650., 350.).into());
     }
     #[test]
     fn smaller_outputs_and_temporary_limits_do_not_destroy_size_intent() {
         let tile = Tile::new(WindowId::from_raw(1), Default::default());
-        let output = (1000., 800.).into();
+        let output = Rectangle::from_size((1000., 800.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         f.resize(Resize::HeightPercent(50), output);
-        f.reflow((500., 500.).into());
+        f.reflow(Rectangle::from_size((500., 500.).into()));
         assert_eq!(f.rect.size, (500., 250.).into());
         assert_eq!(f.rect.loc.x, 0.);
         f.tile.limits.min = (1100, 0).into();

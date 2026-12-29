@@ -34,7 +34,7 @@ impl Nagi {
             let active = focused == Some(entry.id);
             let fullscreen = self.scene.windows.fullscreen(entry.id);
             let target = if active && state.modes.active() {
-                self.scene.bounds().map(|rect| rect.to_f64())
+                self.scene.cover_area(entry.id)
             } else {
                 entry.target
             };

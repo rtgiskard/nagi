@@ -46,7 +46,7 @@ impl LayoutState {
         size: Size<f64, Logical>,
         parent: WindowId,
     ) {
-        let item = Floating::new(Tile::new(id, limits), size, self.viewport);
+        let item = Floating::new(Tile::new(id, limits), size, self.work_area);
         if self.workspace.find(parent).is_some() {
             self.workspace.raise_float(item);
         } else {
@@ -73,7 +73,7 @@ impl LayoutState {
         let size = column.rect(row, self.area).size;
         let (mut tile, empty) = ws.take_row(index, row);
         tile.weight = 1.;
-        ws.raise_float(Floating::new(tile, size, self.viewport));
+        ws.raise_float(Floating::new(tile, size, self.work_area));
         self.reflow_after_removal(index, empty)
     }
 
@@ -82,7 +82,7 @@ impl LayoutState {
             .floating
             .last_mut()
             .unwrap()
-            .move_by(direction, self.viewport)
+            .move_by(direction, self.work_area)
     }
 
     pub(crate) fn resize_float(&mut self, change: Resize) -> bool {
@@ -90,7 +90,7 @@ impl LayoutState {
             .floating
             .last_mut()
             .unwrap()
-            .resize(change, self.viewport)
+            .resize(change, self.work_area)
     }
 
     // Projection subtracts the *sampled* view from every anchor. Use that

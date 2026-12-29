@@ -132,7 +132,7 @@ impl LayoutState {
             }
         }
         // Hidden workspaces defer geometry and configures until reactivation.
-        self.set_viewport(self.viewport);
+        self.reflow_workspace();
         match moved {
             Some(Moved::Column(column)) => self.insert_column(column),
             Some(Moved::Floating(item)) => self.workspace.raise_float(item),
@@ -196,6 +196,27 @@ mod tests {
         l.remove_window(id(2));
         l.remove_window(id(3));
         assert!(!l.switch_workspace(false, Focus));
+    }
+
+    #[test]
+    fn returning_to_a_workspace_applies_current_reservations_to_both_layers() {
+        let mut l = LayoutState::default();
+        let id = WindowId::from_raw;
+        l.set_viewport((1200., 800.).into());
+        l.insert_window(id(1), Limits::default());
+        l.insert_floating(id(2), Limits::default(), (1100., 780.).into(), id(1));
+        assert!(l.switch_workspace(true, Focus));
+        let area = crate::layout::Rectangle::new((90., 40.).into(), (1000., 700.).into());
+        l.set_work_area(area);
+        l.insert_window(id(3), Limits::default());
+        let target = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(target.loc, (356., 64.).into());
+        assert_eq!(target.size, (468., 652.).into());
+        assert!(l.switch_workspace(false, Focus));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert_eq!(l.focused_view().unwrap().target, Some(area));
+        assert!(l.switch_layer());
+        assert_eq!(l.focused_view().unwrap().target, Some(target));
     }
 
     #[test]

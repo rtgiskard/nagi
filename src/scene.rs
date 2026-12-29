@@ -375,13 +375,18 @@ impl Scene {
             .filter(|&id| self.windows.covers_output(id))
     }
 
+    pub(crate) fn cover_area(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
+        let output = self.bounds?;
+        Some(if self.windows.fullscreen(id) {
+            Rectangle::from_size(output.size.to_f64().to_logical(self.scale))
+        } else {
+            self.layout.work_area()
+        })
+    }
+
     fn cover_rect(&self, id: WindowId) -> Rectangle<f64, Logical> {
-        let size = self
-            .bounds
-            .expect("configured output")
-            .size
-            .to_f64()
-            .to_logical(self.scale);
+        let area = self.cover_area(id).expect("configured output");
+        let size = area.size;
         let visual = self
             .windows
             .projected_window(id)
@@ -391,8 +396,8 @@ impl Scene {
             .to_f64();
         Rectangle::new(
             (
-                self.view_x() + ((size.w - visual.w) * 0.5).max(0.),
-                ((size.h - visual.h) * 0.5).max(0.),
+                self.view_x() + area.loc.x + ((size.w - visual.w) * 0.5).max(0.),
+                area.loc.y + ((size.h - visual.h) * 0.5).max(0.),
             )
                 .into(),
             size,
