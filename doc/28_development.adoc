@@ -4,9 +4,13 @@
 
 == Build and test
 
-Install the link:../readme.adoc#_development[Linux build dependencies].
-From the repository root, `rustup toolchain install` selects the compiler,
-rustfmt and Clippy from link:../rust-toolchain.toml[rust-toolchain.toml].
+Use link:../rust-toolchain.toml[the project's Rust toolchain] with rustup, or
+Rust 1.95 or newer with rustfmt and Clippy. On Linux, install a C compiler,
+Make, pkg-config and the development libraries for Wayland, libxkbcommon,
+libdrm, GBM, libudev, libseat and libinput. Running Nagi requires EGL/GLES.
+
+With rustup, run `rustup toolchain install` in the repository root to install
+the selected toolchain and components.
 
 [cols="1,2",options="header"]
 |===
@@ -18,298 +22,14 @@ rustfmt and Clippy from link:../rust-toolchain.toml[rust-toolchain.toml].
 |`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
 |===
 
-[[direct-session]]
-== Choosing a session
+The examples use `nagi` on `PATH`. To use your debug build for both the
+compositor and its IPC client, run `export PATH="$PWD/.cache/target/debug:$PATH"`
+in the shell you start Nagi from.
 
-With `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or `DISPLAY` set, Nagi opens a Winit
-window. A failed connection does not fall back to DRM. For a nested check,
-launch a client on Nagi's socket:
-
-[source,sh]
-----
-cargo run --locked -- --command foot
-----
-
-New windows open in a column immediately to the right of the focused column.
-Two default columns fit side by side including gaps and margins. By default,
-focus centers a column, so its neighbors may be only partly visible. A column wider
-than the display aligns to the left instead.
-
-Use Super+arrows to switch columns or move between rows and Super+Q to
-request that the focused window close. Unmodified arrow keys and Escape go
-to the application. While a popup holds the keyboard grab, shortcuts go to
-the popup instead. Clicking or touching outside the grabbing client dismisses
-its menus without activating the window underneath. The next click or touch
-works normally. Unmapping a submenu returns keyboard focus to its parent.
-
-A data drag starts from an active pointer press or touch contact, not a menu
-grab. Only one data drag can use the seat at a time. Check that an ordinary
-press stays with its original window as it moves, while a data drag follows
-the drop target under the pointer or finger.
-
-Direct startup requires a local Linux VT, no display variables, a valid
-`XDG_RUNTIME_DIR`, libseat access through logind or seatd, and a usable output
-on the primary KMS card. From that VT, run `.cache/target/debug/nagi --command foot`
-as the logged-in user, not as root.
-
-Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
-to exit Nagi. Closing the client does not end the session. On return, check
-input and redraw with the same client. Disconnecting the last usable output
-stops submissions until one returns; removing the card ends the session.
-
-For hotplug checks, keep a client open and connect a higher-priority display,
-then unplug it while the client is drawing. Check that the client survives
-and the original display resumes. Repeat with the cable change on another
-VT. Check `link_status` after a link failure: a `bad` link calls for a new
-modeset even if the connector and selected mode have not changed.
-
-== Inspecting the desktop
-
-Use `nagi msg query workspaces`, `nagi msg query windows` or
-`nagi msg query focused-window` in either session. Add `--json` for scripts.
-The focused window is `null` on an empty workspace or while a layer surface
-holds keyboard focus. Each workspace still reports its own selection. Only
-the active workspace, occupied workspaces and the optional leading empty
-workspace are listed.
-
-Window IDs survive moves within a session. Workspace, column and row numbers
-start at one and can change as items move or disappear. Floating windows have
-no column or row. `size` is the committed window geometry in logical pixels;
-`target` is the requested `[x, y, width, height]` relative to the display at
-the end of scrolling, or `null` on inactive workspaces and unselected tabs.
-`column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
-`tags` lists the window's labels in insertion order. `opacity`, `corner_radius`,
-`clip_to_geometry`, `border`, `border_width`, `border_color`, `focus_ring`,
-`focus_ring_width`, `focus_ring_active_color`, `focus_ring_inactive_color`,
-`focus_ring_urgent_color`, `shadow`, `shadow_softness`, `shadow_spread`,
-`shadow_offset` and `shadow_color` are the effective presentation properties from
-link:../readme.adoc#_window_rules[window rules], not values that consumers should
-reconstruct from tags or configuration.
-
-A background window can request attention via `xdg-activation-v1`. For example,
-with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
-query and event stream without changing workspaces or interrupting typing.
-The flag clears on keyboard focus or unmap. Press Super+U to visit pending
-windows in order of their first request, including those on other workspaces.
-Repeated requests from the same window keep its place in the queue.
-
-To hand focus to an existing window, an application can forward a one-use
-activation token tied to its latest key press, pointer press or touch down.
-The token must be requested and used within five seconds of that input.
-A newer press or a keyboard focus change cancels the handoff. An invalid
-serial is not treated as a bell, and a handoff cannot bypass a popup grab
-or an exclusive layer.
-
-To select a window from a panel, pass its current session ID to
-`nagi msg action focus-window ID --json`. Nagi switches directly to the
-window's workspace and raises it if floating. An ID that is no longer
-mapped returns `{"applied":false}` without changing focus. Use IDs from
-the current session, not workspace positions or application names.
-
-Run `nagi msg event-stream --json` to follow the desktop. The first line is
-an initial snapshot. Each subsequent line replaces it with the current
-`windows` and `workspaces` together. During an interactive move or resize,
-intermediate positions and sizes are sampled on redraw. Ending the drag
-publishes any remaining change without waiting for another frame. Changes
-can be combined; do not count lines to infer individual actions. Omit
-`--json` for human-readable output.
-
-Up to eight streams can run at once. Each JSON snapshot is limited to 1 MiB.
-A reader that stalls while receiving a snapshot for two seconds is disconnected.
-Reconnect to get the current state; there is no event history to replay.
-
-[[desktop-layers]]
-== Panels, backgrounds and launchers
-
-Run Layer Shell clients on Nagi's Wayland socket. For example, with `swaybg`
-installed, `nagi --command swaybg -c '#243446'` starts a session with a solid
-background. Layer surfaces are not windows and do not appear in window queries.
-
-A mapped panel can reserve space along an output edge. Tiling, floating and
-maximized windows use the remaining area. Fullscreen covers ordinary panels,
-but overlays and top-layer clients requesting exclusive keyboard focus remain
-visible.
-
-Click an on-demand layer to type into it; click a window to return. Exclusive
-launchers on the top or overlay layer receive keys before window shortcuts.
-When they leave, focus returns to the current selection. Window actions such
-as close and resize do not affect the window underneath a focused launcher.
-
-[[window-actions]]
-== Arranging windows
-
-Use `nagi msg action NAME [ARGUMENT] [OPTIONS]` in either session. From outside Nagi, set
-`NAGI_SOCKET` to the absolute path printed at startup. An action reports
-`applied: false` if it cannot run, for example at the end of a row. A true
-result does not wait for a client to resize or close. Dismiss any grabbing
-popup before sending actions.
-
-[cols="2,3,4",options="header"]
-|===
-|Binding |Action |Effect
-|Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
-|Super+Up / Down |`focus-window up`, `focus-window down` |Select another row.
-|Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
-|Super+Q |`close-window` |Request close.
-|Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
-|Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
-|Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
-|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through the configured column widths.
-|Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
-|Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
-|Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
-|Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
-|Super+M |`set-maximized toggle` |Toggle maximization up to the usable edges.
-|Super+V |`set-floating toggle` |Detach the selected window or return it to a new column.
-|Super+Space |`focus-layer toggle` |Switch keyboard focus between layers.
-|Super+Tab |`focus-floating next` |Focus and raise the next floating window.
-|Super+C |`center-column` |Center the current column without resizing it.
-|Super+Page Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
-|Super+Shift+Page Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the focused window and follow it.
-|Super+Ctrl+Page Up / Down |`move-column-to-workspace up`, `move-column-to-workspace down` |Move the whole column and follow it.
-|Super+Ctrl+F |`expand-column` |Fill space left by fully visible columns. With forced centering or no visible neighbors, use full width.
-|Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
-|Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
-|===
-
-Hold Super and drag with the left button to move a floating window. Use
-Super+right drag to resize from the nearest corner. On a tiled window this
-adjusts the column width and, in a stack, the selected row's height. Client
-window decorations can also start moves and edge resizes. The cursor shows
-which axes can change: a single tiled row resizes horizontally, and an
-application's fixed dimensions are excluded. Releasing the button ends the
-operation; switching workspaces stops it at the last position.
-
-Dialogs with a mapped parent open floating on the parent's workspace.
-Floating windows stay above the scrolling strip. Click to raise one, or use
-Super+Tab. With a floating window selected, Super+Ctrl+arrows move it by 48
-logical pixels. The width and height controls resize that window relative
-to the usable area. Move it between workspaces as a window, not as a column.
-
-For floating, fullscreen, maximization and full column width, use `on` or
-`off` instead of `toggle` to request a specific state. If it already matches,
-the action returns `applied: false`.
-
-Maximizing or going fullscreen shows just one window without changing its
-column or row. Fullscreen uses a black backdrop and can be toggled over a
-maximized window. Switch workspaces to leave that mode in place, or select
-another window on the same workspace to restore the previous layout. Column
-and row edits are disabled while a window covers the output.
-
-The following actions have no default shortcuts. Run them with
-`nagi msg action` or assign them in `keybinds`.
-
-[cols="2,3",options="header"]
-|===
-|Action |Effect
-|`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
-|`set-column-display normal`, `set-column-display tabbed`, `set-column-display toggle` |Show rows together or give the selected row the column's full height.
-|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
-|`tag clear` |Remove all its labels.
-|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
-|`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
-|`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
-|`move-column-to-workspace INDEX` |Move the entire column and follow it.
-|`move-workspace up`, `move-workspace down` |Swap the current workspace with an occupied neighbor without leaving it. Empty workspaces cannot be reordered.
-|===
-
-In a tabbed column, use `focus-window up` or `focus-window down` to select a
-tab, or focus a window by ID. Other columns keep their own selection. Height
-changes are disabled until you return to `normal`, which restores the row
-sizes. Moving a column preserves its display mode.
-
-Tags are case-sensitive, persist across focus and workspace changes, and clear
-when the window unmaps. A window can have up to 64 tags. Each name is 1–128
-UTF-8 bytes, without control characters or surrounding whitespace. Pass a name
-with spaces as one argument: `nagi msg action tag add "soft focus"`. For a
-name starting with `--`, use `nagi msg action tag add -- --name`. Adding a
-duplicate, removing an absent tag or exceeding the limit returns `applied: false`.
-
-Only windows that held keyboard focus and are still mapped count toward
-`focus-window previous`. From an empty workspace, it returns to the last
-focused window.
-
-Use `nagi msg query workspaces` for the current numbers and
-`nagi msg action focus-workspace 3` to jump to number 3. Numbers start at
-one. Selecting the current workspace does nothing.
-
-To open a new empty workspace, select the number immediately after the last
-occupied workspace or press Super+Page Down from the last occupied workspace.
-Nagi does not fill gaps. Leaving an empty workspace removes it.
-
-With `workspaces { empty-above-first; }`, index 1 is always empty. On an
-empty desktop it is the only workspace. When you open a window there, its
-workspace becomes number 2. Use `focus-workspace up` from 2 to return to
-the empty slot. Reordering skips this slot, but you can move a window or
-column into it to split a workspace or move it ahead of another one.
-
-Use the destination number from *before* a move. For example, with the default
-settings, moving the only window on workspace 1 to workspace 3 removes the
-source. You arrive on
-the old workspace 3, now numbered 2. Moving the entire last workspace to the
-empty one immediately below it does nothing: the order would not change.
-
-For `set-column-width` and `set-window-height`, specify logical pixels (up to
-100000) or a percentage (up to 1000% wide or 100% high). A leading sign
-changes the current size by pixels or percentage points. `reset` restores
-default column width, automatic row height or the floating window's initial
-size on that axis. For example:
-
-[source,sh]
-----
-nagi msg action set-column-width 800
-nagi msg action set-window-height 40%
-nagi msg action set-column-width +10%
-nagi msg action set-window-height -64
-----
-
-Proportions account for gaps and margins and follow the output size. Only
-one row in each column has a manual height. Adjusting a different row shares
-the remaining space among the others using their previous relative heights.
-Client size limits can override the requested dimensions.
-
-[[drm-diagnostics]]
-== Inspecting a running DRM session
-
-Run these commands as the session user. Inside Nagi, `WAYLAND_DISPLAY` selects
-`$XDG_RUNTIME_DIR/nagi-$WAYLAND_DISPLAY.sock`. From SSH, set `NAGI_SOCKET` to
-the absolute IPC path printed by the compositor. The commands neither start a
-session nor take control of a seat.
-
-[source,sh]
-----
-nagi msg query outputs
-nagi msg query drm --json
-nagi msg stats --warmup 1s --duration 5s
-----
-
-Use `--json` with any request. `outputs` describes the selected monitor, not
-all available connectors. `drm` distinguishes the requested cursor and VRR
-settings, the queued planes and the last completed flip. A null value means
-unavailable. The swapchain format describes composition, not a client's direct
-scanout buffer. An `implicit` modifier means the allocation has no explicit
-layout information. `vrr_configured` is the setting for the next commit, not
-a measurement of panel refresh. A hardware cursor assignment does not prove
-pixel placement.
-
-One client at a time can sample. Times are integers in `ms` or `s`, up to 60s
-each (defaults: no warmup, 5s measurement). Disconnecting cancels sampling.
-Idle sessions can report zero draws. Retries count as additional render attempts;
-empty frames do not queue. Only submissions made during measurement contribute
-to `presented`, `abandoned` or `in_flight`. Plane counts describe completed
-frames. A scanout reset breaks timing and sequence continuity; `output_at_end`
-identifies only the final monitor.
-
-Timings are microseconds, with nearest-rank percentiles over the first 16,384
-samples per series; `dropped` counts omissions. Preparation, capture, render,
-explicit fence wait and queue measure elapsed CPU-side calls, not GPU execution.
-Capture time covers a batch of screenshot attempts. Draw-to-queue includes
-retries. `queue_to_event` measures queue return to event handling. With a kernel
-monotonic refresh timestamp, `queue_to_flip` measures queue return to that
-boundary. Earlier boundaries count as `flip_before_queue_return`. Events after
-that boundary contribute to `flip_dispatch`; earlier events contribute their
-positive lead to `event_lead` instead. Neither measures panel response time.
-Sequence gaps include idle refreshes, not just misses.
+See link:10_desktop.adoc[Using Nagi] for nested and direct sessions,
+window actions and IPC. To try a configuration without starting a session,
+run `nagi validate PATH` as described in the
+link:12_configuration.adoc#_configuration_file[configuration reference].
 
 == Choosing a check
 
@@ -321,6 +41,32 @@ Sequence gaps include idle refreshes, not just misses.
 * Use a direct session for device input, hotplug, VT recovery, VRR and scanout.
   Record the backend, output scale and hardware when they affect the result.
   Never take over a running desktop or its seat without explicit permission.
+
+=== Popup and drag checks
+
+While a popup holds the keyboard grab, shortcuts go to the popup instead.
+Clicking or touching outside the grabbing client dismisses its menus without
+activating the window underneath. The next click or touch works normally.
+Unmapping a submenu returns keyboard focus to its parent.
+
+A data drag starts from an active pointer press or touch contact, not a menu
+grab. Only one data drag can use the seat at a time. Check that an ordinary
+press stays with its original window as it moves, while a data drag follows
+the drop target under the pointer or finger. Use a direct session for touch.
+
+=== VT switching and hotplug
+
+In a link:10_desktop.adoc#direct-session[direct session], switch to another
+VT with a client open. On return, check input and redraw with the same client.
+Disconnecting the last usable output
+stops submissions until one returns; removing the card ends the session.
+
+For hotplug checks, keep a client open and connect a higher-priority display,
+then unplug it while the client is drawing. Check that the client survives
+and the original display resumes. Repeat with the cable change on another
+VT. Check `link_status` after a link failure: a `bad` link calls for a new
+modeset even if the connector and selected mode have not changed.
+
 
 === Smithay commit semantics to recheck on upgrade
 
@@ -358,10 +104,53 @@ pipe CRCs for the cursor; a cursor-free screenshot cannot verify it.
 Before removing the clamp, also compare a two-color crop with the same
 image in a standalone buffer to verify that interior interpolation matches.
 
+[[drm-diagnostics]]
+== Inspecting a running DRM session
+
+Use the link:10_desktop.adoc#_inspecting_the_desktop[IPC socket of the direct session].
+These commands neither start a session nor take control of a seat.
+
+[source,sh]
+----
+nagi msg query outputs
+nagi msg query drm --json
+nagi msg stats --warmup 1s --duration 5s
+----
+
+Use `--json` with any request. `outputs` describes the selected monitor, not
+all available connectors. `drm` distinguishes the requested cursor and VRR
+settings, the queued planes and the last completed flip. A null value means
+unavailable. The swapchain format describes composition, not a client's direct
+scanout buffer. An `implicit` modifier means the allocation has no explicit
+layout information. `vrr_configured` is the setting for the next commit, not
+a measurement of panel refresh. A hardware cursor assignment does not prove
+pixel placement.
+
+One client at a time can sample. Times are integers in `ms` or `s`, up to 60s
+each (defaults: no warmup, 5s measurement). The measurement duration must be
+positive. Disconnecting cancels sampling.
+Idle sessions can report zero draws. Retries count as additional render attempts;
+empty frames do not queue. Only submissions made during measurement contribute
+to `presented`, `abandoned` or `in_flight`. Plane counts describe completed
+frames. A scanout reset breaks timing and sequence continuity; `output_at_end`
+identifies only the final monitor.
+
+Timings are microseconds, with nearest-rank percentiles over the first 16,384
+samples per series; `dropped` counts omissions. Preparation, capture, render,
+explicit fence wait and queue measure elapsed CPU-side calls, not GPU execution.
+Capture time covers a batch of screenshot attempts. Draw-to-queue includes
+retries. `queue_to_event` measures queue return to event handling. With a kernel
+monotonic refresh timestamp, `queue_to_flip` measures queue return to that
+boundary. Earlier boundaries count as `flip_before_queue_return`. Events after
+that boundary contribute to `flip_dispatch`; earlier events contribute their
+positive lead to `event_lead` instead. Neither measures panel response time.
+Sequence gaps include idle refreshes, not just misses.
+
 == Nested performance benchmark
 
 Build with `make release` and run inside Wayland or X11. Compare repeated
-runs with the same backend, build profile, window size and workload.
+runs with the same backend, build profile, configuration, window size and
+workload. Benchmarks load the configuration but skip session startup programs.
 
 [source,sh]
 ----
@@ -372,10 +161,10 @@ runs with the same backend, build profile, window size and workload.
 ----
 
 `--warmup` and `--duration` accept integer `ms` or `s` values and default to
-`0s` and `5s`. An external command must stay running through warmup and
-measurement. An early exit, even with status zero, fails the run. Nagi stops
-the command at the deadline. Omit the command to measure idle behavior.
-Warmup is excluded from server counters.
+`0s` and `5s`. Duration must be positive. An external command must stay
+running through warmup and measurement. An early exit, even with status zero,
+fails the run. Nagi stops the command at the deadline. Omit the command to
+measure idle behavior. Warmup is excluded from server counters.
 
 Built-in clients start after warmup. For them, `--duration` is a timeout;
 timeout or client failure fails the run. Each workload waits for the initial
@@ -394,6 +183,10 @@ buffer's presentation before measuring updates:
   surface/output membership during the updates, even if later reversed. Output
   binding and synchronization before and after the updates are outside the
   individual update timings.
+
+To exercise an existing compositor instead of starting a nested one, run
+`nagi benchmark client callbacks` on its Wayland display. This runs only the
+client and does not collect Nagi's server counters.
 
 === Reading the results
 
@@ -421,3 +214,7 @@ nearest-rank p50, p95 and p99, and maximum for nonempty samples.
 |`pending_commits`, `pending_client_resizes`, `pending_output_resizes` |Samples still awaiting submission at measurement end
 |`dropped_samples` |Samples lost to storage limits or window removal
 |===
+
+== Development tools
+
+Reusable agent development skills: https://github.com/rtgiskard/gskd-craft[gskd-craft].

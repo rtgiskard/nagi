@@ -1,0 +1,384 @@
+= Configuring Nagi
+:toc:
+:toclevels: 2
+
+== Configuration file
+
+Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` once at startup. If
+`XDG_CONFIG_HOME` is unset, empty or relative, it uses
+`~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
+or invalid file stops startup. Restart Nagi to apply changes.
+
+Run `nagi validate` to check the active configuration and compile its XKB
+keymap without starting a session. Use `nagi validate PATH` to check a
+candidate file; an explicit path must exist. Validation does not probe
+hardware or launch any configured programs.
+
+The file uses https://kdl.dev/[KDL v2]. Each top-level block may appear only
+once. The examples below can be combined in one file. Quote strings that
+start with a digit, including display modes and rotations such as `"90"`.
+
+== Session startup
+
+Use `environment` for variables shared by session children and `startup`
+for programs that should run for the session:
+
+[source,kdl]
+----
+environment {
+    LANG "zh_CN.UTF-8"
+    QT_IM_MODULES "wayland;fcitx"
+}
+
+startup {
+    // input-method "fcitx5" "-D"
+    spawn "swaybg" "-c" "#243446"
+    spawn "foot" "--title" "Notes"
+}
+----
+
+Each variable takes one literal string, without shell expansion. It overrides
+an inherited value for startup programs, the input method, `--command` and
+shortcut launches, not for Nagi itself or benchmarks. Do not set `DISPLAY`,
+`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `NAGI_SOCKET`,
+`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
+here. Use the `cursor` block for cursor settings.
+
+Nagi starts the input method first, then each `spawn` in file order, then
+`--command` if supplied. Each line runs once, even if repeated. The Wayland
+and IPC sockets are ready, but Nagi does not wait for one application to
+become ready before starting the next. A failed `spawn` is reported without
+skipping later entries. If Nagi cannot launch `--command`, startup fails.
+Benchmarks do not run startup commands.
+
+As with shortcut commands, arguments are literal, without shell expansion.
+Use foreground programs. On session exit, including `SIGTERM` or `SIGINT`,
+Nagi sends `SIGTERM` to the input method, startup programs and `--command`.
+They share one second to exit before Nagi kills any that remain. This applies
+only to the direct children, not to programs launched by shortcuts.
+
+=== Input method
+
+For native Wayland text input, configure one trusted foreground input method
+in `startup`. With Fcitx 5 and a Chinese engine installed, uncomment the
+`input-method` line above.
+
+Nagi launches the command once per session, without shell expansion. Only
+its private Wayland connection can bind the input method and virtual keyboard
+interfaces. An independently launched instance cannot take over. Do not run a
+second Fcitx instance on the same session bus. Select a Chinese engine in
+Fcitx and use its trigger key (normally Ctrl+Space) in a `text-input-v3`
+client such as foot. Omit `input-method` to run without an input method.
+
+== Keyboard shortcuts
+
+Default window shortcuts use Super so applications receive ordinary arrows
+and Escape. Super+arrows changes focus and Super+Q requests close. Override
+individual link:10_desktop.adoc#window-actions[default shortcuts]
+without replacing the others:
+
+[source,kdl]
+----
+keybinds {
+    Super+Return spawn "foot"
+    Super+Left focus-column left repeat=#true cooldown-ms=80
+    Mod+g set-column-display toggle
+    Mod+h tag toggle "transparent"
+    Super+Shift+h set-column-width "-10%"
+    Mod+Ctrl+Up move-workspace up
+    Alt+Tab focus-window down wrap=#true cooldown-ms=100
+    Mod+WheelScrollUp focus-column left cooldown-ms=80
+    Mod+WheelScrollDown focus-column right cooldown-ms=80
+    Super+q unbind
+}
+----
+
+Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
+combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
+is intercepted even while typing. `unbind` passes the combination through.
+
+`WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
+trackpad gestures. A bound direction consumes the scroll even at a layout
+boundary. Unbound directions and horizontal scrolling still reach applications.
+`scroll-factor` scales client scrolling, not shortcut steps.
+
+Keyboard bindings fire once per press. Add `repeat=#true` to repeat a held
+shortcut using the <<_input,keyboard delay and rate>>. Releasing the key or a
+required modifier, pressing another key, or losing session focus stops it.
+Wheel bindings do not accept `repeat`.
+
+`cooldown-ms` sets the minimum interval between triggers of one binding
+(0–65535 ms, default 0). Suppressed input does not extend the interval or
+pass through to the application. IPC actions are independent of bindings.
+
+Write the action and its arguments separately. Use plain decimal numbers for
+absolute pixel sizes and workspace numbers. Quote percentages and signed
+changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
+separate string arguments, without shell expansion. It starts the program on
+Nagi's Wayland display. No terminal is assumed or launched by default.
+
+A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
+application can link:10_desktop.adoc#_attention_and_activation[bring its existing window forward].
+Startup commands do not receive this grant. Nagi does not pass activation or
+startup IDs inherited from the parent desktop to session children.
+
+== Window rules
+
+[source,kdl]
+----
+windows {
+    prefer-no-csd
+    rule {
+        match app-id="^firefox$" title="Picture|Video"
+        corner-radius 8
+        clip-to-geometry
+    }
+    rule {
+        match floating=#true
+        border { on; width 4; color "#ffc87fff"; }
+        focus-ring {
+            on
+            width 4
+            active-color "#7fc8ffff"
+            urgent-color "#ff5c54ff"
+        }
+        shadow {
+            on
+            softness 24
+            spread 0
+            offset x=0 y=6
+            color "#00000080"
+        }
+    }
+    rule {
+        match tag="transparent"
+        opacity 0.12
+    }
+}
+----
+
+The last rule works with the Mod+H binding above. Run
+`nagi msg action tag toggle transparent` to switch the focused window between
+12% opacity and its usual appearance. See
+link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
+
+=== Matching and precedence
+
+* Within a selector, all conditions must hold. `app-id` and `title` use
+  regular expressions. Missing metadata does not match an empty string.
+  `floating` and `tiled` test placement; `tag` matches an exact label.
+* A rule with no `match` applies to every window. Otherwise at least one
+  `match` must succeed. Any matching `exclude` vetoes the rule.
+* Rules apply in file order. Later rules override only the properties they
+  specify. For example, a rule can change a border's color without changing
+  its width or enabling it.
+
+=== Appearance
+
+`opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each
+surface, including popups. `corner-radius` defaults to 0. Use `clip-to-geometry`
+to clip content to the window bounds. These settings do not change input
+regions: even a fully transparent window can receive clicks.
+
+Borders, focus rings and shadows are off by default. Use `on` or `off` inside
+each block. Colors are quoted `"#RRGGBB"` or `"#RRGGBBAA"` strings. Lengths
+are in logical pixels and do not change layout or input geometry.
+
+[cols="1,3",options="header"]
+|===
+|Block |Settings
+|`border` |`width` and `color` control the inner border.
+|`focus-ring` |`width`, `active-color` and `urgent-color` style the ring. It replaces the border only on the focused window. `inactive-color` is accepted and reported over IPC but is not drawn.
+|`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
+|===
+
+`prefer-no-csd` belongs directly under `windows`. It advertises server-side
+XDG decorations to clients that support the protocol; it does not add a
+decoration to clients that do not.
+
+== Workspaces
+
+[source,kdl]
+----
+workspaces {
+    empty-above-first
+}
+----
+
+By default new workspaces open below the last occupied one. Enable
+`empty-above-first` to also keep workspace 1 available above your windows.
+Opening a window there creates a new first workspace and shifts the occupied
+ones down. See link:10_desktop.adoc#workspace-moves[workspace numbering and moves].
+
+== Scrolling layout
+
+[source,kdl]
+----
+layout {
+    gaps 2
+    struts top=2 bottom=4 left=8 right=8
+    center-focused-column never
+    default-column-display normal
+    preset-column-widths "28%" "40%" "50%" "70%" "100%"
+    preset-window-heights "28%" "50%" "70%" "100%"
+}
+----
+
+`gaps` separates tiles and leaves the same space at the outer edges. `struts`
+adds extra space inside the area left by panels. Both use logical pixels.
+The defaults are a 16-pixel gap and 8 extra pixels on each edge. When you
+specify `struts`, omitted sides are zero. Margins shrink on small outputs to
+leave at least half of each dimension for tiling. Floating and maximized
+windows use the panel-adjusted area without these margins.
+
+`default-column-display` sets how new columns show multiple windows. `normal`
+(default) stacks rows vertically. `tabbed` shows only the selected row.
+Use `set-column-display toggle` to switch the current column independently.
+
+Width and height presets accept percentages or positive integer pixel sizes.
+`next` and `previous` cycle in the order given, including for floating windows.
+The default steps are one third, one half and two thirds. See the
+link:10_desktop.adoc#window-sizes[size arguments and limits].
+
+`center-focused-column` defaults to `always`, which centers the focused
+column. `never` scrolls only enough to bring it into view. `on-overflow`
+centers it when it cannot fit alongside its neighbor in the direction focus
+came from. `always-center-single-column` centers a lone column independently
+of this setting. Oversized columns align left. Press Super+C to center a
+column explicitly.
+
+== Input
+
+Keyboard settings apply to both backends. Nested sessions validate physical
+device and output settings but leave the hardware to the host. Direct sessions
+apply them as devices and displays connect.
+
+[source,kdl]
+----
+input {
+    keyboard {
+        xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
+        repeat-delay 250
+        repeat-rate 30
+    }
+    mouse { accel-profile flat; accel-speed -0.2; }
+    touchpad { tap; natural-scroll; dwt; drag-lock #false; }
+    touch { map-to-output eDP-1; }
+}
+----
+
+=== Keyboard
+
+`keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
+strings. `repeat-delay` is in milliseconds (default 200) and `repeat-rate`
+is in repeats per second (default 25). Set `repeat-rate 0` to disable repeat,
+including for shortcuts marked `repeat=#true`.
+
+=== Physical devices (direct sessions)
+
+For libinput switches, a bare name enables the setting; append `#false` to
+turn it off. Omitted settings keep the device defaults. Unsupported settings
+produce a warning without preventing other devices from working.
+
+* `mouse`, `trackball`, `trackpoint` and `touchpad` share `off`, `left-handed`,
+  `natural-scroll`, `middle-emulation`, `accel-speed` (−1 to 1), `accel-profile`
+  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1).
+  `scroll-method` accepts `no-scroll`, `two-finger`, `edge` or
+  `on-button-down`. The last method uses `scroll-button` (Linux button code)
+  and `scroll-button-lock`.
+* `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
+  typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
+  or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
+* `touch` and `tablet` accept `off`, `calibration-matrix` (six numbers, e.g.
+  `calibration-matrix 1 0 0 0 1 0` for identity) and `map-to-output`.
+  By default they follow the active display. With an explicit mapping they
+  only send input while that display is active. `map-to-output` uses the same
+  names as output rules; the display need not be connected or listed in `outputs`.
+  `tablet` also accepts `left-handed`.
+
+== Outputs
+
+[source,kdl]
+----
+outputs {
+    output DP-1 {
+        mode "2560x1440@144"
+        scale 1.25
+        variable-refresh-rate
+    }
+    output eDP-1 { scale 2; }
+}
+----
+
+Nagi drives *one desktop output at a time* on the primary GPU. In the example,
+DP-1 is tried first. If no compatible scanout path is available, Nagi tries
+eDP-1. Unlisted desktop outputs are eligible after listed ones. Use
+`output HDMI-A-1 { off; }` to exclude a connector. `off` must stand alone.
+Startup needs one usable output. A device error or an ambiguous KMS test
+failure at startup is not treated as an incompatible display.
+
+When a preferred display is connected, Nagi tries to switch to it. If KMS
+rejects the switch, Nagi can return to the previous display while it remains
+available. Reconnecting the display or changing its mode can make it eligible
+again. Disconnecting the last display leaves the session running.
+
+Use a connector name or the monitor identity printed in parentheses in the
+DRM log (`"PNP model serial"` from EDID). Matching ignores ASCII case. The
+first matching rule applies in full; duplicate names are rejected. Names must
+be nonempty and have no leading or trailing whitespace.
+
+* `mode "1920x1080"` selects the highest progressive refresh at that size.
+  Append `@60` for the nearest nominal 60 Hz timing or `@59.94` for a specific
+  rate in Hz. Missing or unavailable modes use the preferred progressive mode,
+  then the largest progressive mode.
+* `scale` defaults to 1 and accepts 0.1 to 10, rounded to 1/120 steps.
+  `transform` accepts `normal`, `"90"`, `"180"`, `"270"`, `flipped`,
+  `flipped-90`, `flipped-180` or `flipped-270`.
+* `position x=0 y=0` sets the logical origin advertised to clients. Specify `x`
+  and `y` exactly once each, in either order. This does not enable an extended
+  desktop or move windows within the output.
+* `variable-refresh-rate` requests adaptive sync. If unsupported or rejected
+  during setup, Nagi warns and retries at fixed refresh. Nagi rechecks the
+  display's capability when the driver reports a connector change.
+
+== Cursor
+
+[source,kdl]
+----
+cursor {
+    size 24
+    // theme "Breeze"
+}
+
+drm {
+    cursor auto
+}
+----
+
+Applications can request standard pointer and tablet pen shapes through the
+Wayland cursor shape protocol. In a nested session, the host draws named
+pointer shapes and uses its default arrow for custom cursor surfaces.
+
+`cursor.size` sets the nominal size in logical pixels (1–255, default 24).
+Direct sessions scale each shape and hotspot together, limiting the raster to
+512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
+Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`,
+the input method and programs launched at startup or by shortcuts.
+
+`cursor.theme` selects a theme by name or absolute directory. Nagi looks in
+`XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
+`index.theme` inheritance. It uses the first frame of each scalable SVG
+shape (for example `cursors_scalable/text/metadata.json` or an alias), not
+bitmap cursors. Missing or invalid shapes use built-in artwork. Omit the
+theme to use the built-in set, including the niri arrow.
+
+`drm.cursor` controls cursor presentation in direct sessions only.
+
+* `auto` (default) uses a hardware cursor plane when possible and composites
+  incompatible cursors into the output. If KMS rejects a submission with the
+  cursor plane, Nagi retries with software and keeps that choice until the
+  output is reinitialized.
+* `software` always composites the cursor into the output.
+* `hardware` requires a cursor plane. If none is available or a visible cursor
+  cannot use it, Nagi exits with an error. A client can trigger this by
+  supplying an oversized cursor. Use `auto` for normal operation.

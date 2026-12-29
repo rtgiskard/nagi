@@ -1,0 +1,326 @@
+= Using Nagi
+:toc:
+:toclevels: 2
+
+Use a <<_release_archives,release archive>> or
+link:28_development.adoc#_build_and_test[build from source]. The examples
+assume `nagi` is on `PATH` and use `foot` as a Wayland terminal. No
+link:12_configuration.adoc[configuration file] is required.
+
+== Choosing a session
+
+Nagi currently drives one output at a time. It can run nested on Wayland or
+X11, or directly on DRM/KMS. Xwayland integration is not yet built in.
+
+=== Nested on Wayland or X11
+
+If any of `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or `DISPLAY` is nonempty,
+Nagi opens a Winit window. A failed connection does not fall back to DRM.
+Run `nagi --command foot` to open a terminal on Nagi's display. All arguments
+after `--command` belong to the client. Substitute another installed Wayland
+client if needed. The host may intercept Super shortcuts. Close the outer
+window to exit; closing the last client leaves Nagi running.
+
+A nested session reads the same link:12_configuration.adoc[configuration]
+as a direct session, including startup programs. To test the defaults without
+starting those programs, point `XDG_CONFIG_HOME` at an empty absolute directory
+for this invocation. The client inherits that setting too.
+
+[[direct-session]]
+=== Direct on DRM/KMS
+
+Start on a local Linux VT with standard input attached to that VT and no
+display variables set. You need a valid `XDG_RUNTIME_DIR`, libseat access
+through logind or seatd, and a usable output on the primary KMS card.
+Run `nagi --command foot` as the logged-in user, not as root.
+
+Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
+to exit Nagi. Closing the client does not end the session.
+
+[[window-actions]]
+== Arranging windows
+
+New tiled windows open immediately to the right of the focused column.
+Two default columns fit side by side, but centering the focused column can
+leave its neighbors only partly visible. See the
+link:12_configuration.adoc#_scrolling_layout[scrolling layout settings].
+
+Run `nagi msg action NAME [ARGUMENTS...] [--json]` in the
+<<_inspecting_the_desktop,target session>>. A successful request can report
+`applied: false`, for example when there is no adjacent column. Scripts should
+check `applied`, not just the exit status. A true result does not wait for a
+client to resize or close. A popup holding a keyboard grab blocks IPC actions
+with an error until dismissed.
+
+=== Default shortcuts
+
+[cols="2,3,4",options="header"]
+|===
+|Binding |Action |Effect
+|Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
+|Super+Up / Down |`focus-window up`, `focus-window down` |Select another row.
+|Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
+|Super+Q |`close-window` |Request close.
+|Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
+|Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
+|Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
+|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through the configured column widths.
+|Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
+|Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
+|Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
+|Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
+|Super+M |`set-maximized toggle` |Toggle maximization up to the usable edges.
+|Super+V |`set-floating toggle` |Detach the selected window or return it to a new column.
+|Super+Space |`focus-layer toggle` |Switch between tiled and floating windows.
+|Super+Tab |`focus-floating next` |Focus and raise the next floating window.
+|Super+C |`center-column` |Center the current column without resizing it.
+|Super+Page Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
+|Super+Shift+Page Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the focused window and follow it.
+|Super+Ctrl+Page Up / Down |`move-column-to-workspace up`, `move-column-to-workspace down` |Move the whole column and follow it.
+|Super+Ctrl+F |`expand-column` |Fill space left by fully visible columns. With forced centering or no visible neighbors, use full width.
+|Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
+|Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
+|===
+
+=== Moving, resizing and floating
+
+Hold Super and drag with the left button to move a floating window. Use
+Super+right drag to resize from the nearest corner. On a tiled window this
+adjusts the column width and, in a stack, the selected row's height. Client
+window decorations can also start moves and edge resizes. The cursor shows
+which axes can change: a single tiled row resizes horizontally, and an
+application's fixed dimensions are excluded. Releasing the button ends the
+operation; switching workspaces stops it at the last position.
+
+Dialogs with a mapped parent open floating on the parent's workspace.
+Floating windows stay above the scrolling strip. Click to raise one, or use
+Super+Tab. With a floating window selected, Super+Ctrl+arrows move it by 48
+logical pixels. The width and height controls resize that window relative
+to the usable area. Move it between workspaces as a window, not as a column.
+
+For floating, fullscreen, maximization and full column width, use `on` or
+`off` instead of `toggle` to request a specific state. If it already matches,
+the action returns `applied: false`.
+
+Maximizing or going fullscreen shows just one window without changing its
+column or row. Fullscreen uses a black backdrop and can be toggled over a
+maximized window. Switch workspaces to leave that mode in place, or select
+another window on the same workspace to restore the previous layout. Column
+and row edits are disabled while a window covers the output.
+
+=== Actions without default shortcuts
+
+Run these with `nagi msg action` or assign them in
+link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
+
+[cols="2,3",options="header"]
+|===
+|Action |Effect
+|`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
+|`set-column-display normal`, `set-column-display tabbed`, `set-column-display toggle` |Show rows together or give the selected row the column's full height.
+|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
+|`tag clear` |Remove all its labels.
+|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
+|`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
+|`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
+|`move-column-to-workspace INDEX` |Move the entire column and follow it.
+|`move-workspace up`, `move-workspace down` |Swap the current workspace with an occupied neighbor without leaving it. Empty workspaces cannot be reordered.
+|===
+
+=== Tabs and focus history
+
+In a tabbed column, use `focus-window up` or `focus-window down` to select a
+tab, or focus a window by ID. Other columns keep their own selection. Height
+changes are disabled until you return to `normal`, which restores the row
+sizes. Moving a column preserves its display mode.
+
+Only windows that held keyboard focus and are still mapped count toward
+`focus-window previous`. From an empty workspace, it returns to the last
+focused window.
+
+[[window-tags]]
+=== Window tags
+
+Tags are case-sensitive, persist across focus and workspace changes, and clear
+when the window unmaps. A window can have up to 64 tags. Each name is 1–128
+UTF-8 bytes, without control characters or surrounding whitespace. Pass a name
+with spaces as one argument: `nagi msg action tag add "soft focus"`. For a
+name starting with `--`, use `nagi msg action tag add -- --name`. Adding a
+duplicate, removing an absent tag or exceeding the limit returns `applied: false`.
+
+[[workspace-moves]]
+=== Workspace numbering and moves
+
+Use `nagi msg query workspaces` for the current numbers and
+`nagi msg action focus-workspace 3` to jump to number 3. Numbers start at
+one. Selecting the current workspace does nothing.
+
+To open a new empty workspace, select the number immediately after the last
+occupied workspace or press Super+Page Down from the last occupied workspace.
+Nagi does not fill gaps. Leaving an empty workspace removes it.
+
+With `workspaces { empty-above-first; }`, index 1 is always empty. On an
+empty desktop it is the only workspace. When you open a window there, its
+workspace becomes number 2. Use `focus-workspace up` from 2 to return to
+the empty slot. Reordering skips this slot, but you can move a window or
+column into it to split a workspace or move it ahead of another one.
+
+Use the destination number from *before* a move. For example, with the default
+settings, moving the only window on workspace 1 to workspace 3 removes the
+source. You arrive on the old workspace 3, now numbered 2. Moving the entire
+last workspace to the empty one immediately below it does nothing: the order
+would not change.
+
+[[window-sizes]]
+=== Size arguments
+
+For `set-column-width` and `set-window-height`, specify logical pixels (up to
+100000) or a percentage (up to 1000% wide or 100% high). A leading sign
+changes the current size by pixels or percentage points. `reset` restores
+default column width, automatic row height or the floating window's initial
+size on that axis. For example:
+
+[source,sh]
+----
+nagi msg action set-column-width 800
+nagi msg action set-window-height 40%
+nagi msg action set-column-width +10%
+nagi msg action set-window-height -64
+----
+
+Proportions account for gaps and margins and follow the output size. Only
+one row in each column has a manual height. Adjusting a different row shares
+the remaining space among the others using their previous relative heights.
+Client size limits can override the requested dimensions.
+
+== Inspecting the desktop
+
+Run `nagi msg` commands as the session user. From a terminal inside Nagi,
+`WAYLAND_DISPLAY` selects `$XDG_RUNTIME_DIR/nagi-$WAYLAND_DISPLAY.sock`.
+From the host desktop or SSH, set `NAGI_SOCKET` to the absolute path printed
+after `nagi: IPC` at startup. It takes precedence over `WAYLAND_DISPLAY` for
+IPC only; it does not redirect Wayland clients.
+
+[source,sh]
+----
+nagi msg query workspaces
+nagi msg query windows --json
+nagi msg query focused-window --json
+----
+
+Both backends support desktop queries, <<window-actions,actions>> and the
+<<event-stream,event stream>>. Only direct sessions expose
+link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
+Use `nagi msg --help`
+for syntax and add `--json` to requests for machine-readable output.
+
+=== Focus and selection
+
+`focused_window` is `null` on an empty workspace or while a layer surface
+holds keyboard focus. Each workspace still reports its own `selected_window_id`.
+Only the active workspace, occupied workspaces and the optional leading empty
+workspace are listed.
+
+Window IDs survive moves within a session. Workspace, column and row numbers
+start at one and can change as items move or disappear. Floating windows have
+no column or row. `size` is the committed window geometry in logical pixels;
+`target` is the requested `[x, y, width, height]` relative to the display at
+the end of scrolling, or `null` on inactive workspaces and unselected tabs.
+`column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
+`tags` lists the window's labels in insertion order. `opacity`, `corner_radius`,
+`clip_to_geometry`, `border`, `border_width`, `border_color`, `focus_ring`,
+`focus_ring_width`, `focus_ring_active_color`, `focus_ring_inactive_color`,
+`focus_ring_urgent_color`, `shadow`, `shadow_softness`, `shadow_spread`,
+`shadow_offset` and `shadow_color` are the effective presentation properties from
+link:12_configuration.adoc#_window_rules[window rules], not values that consumers should
+reconstruct from tags or configuration. Colors are `[r, g, b, a]` arrays
+with each channel in the range 0–1 and RGB independent of alpha.
+
+=== Attention and activation
+
+A background window can request attention via `xdg-activation-v1`. For example,
+with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
+query and event stream without changing workspaces or interrupting typing.
+The flag clears on keyboard focus or unmap. Press Super+U to visit pending
+windows in order of their first request, including those on other workspaces.
+Repeated requests from the same window keep its place in the queue.
+
+To hand focus to an existing window, an application can forward a one-use
+activation token tied to its latest key press, pointer press or touch down.
+The token must be requested and used within five seconds of that input.
+A newer press or a keyboard focus change cancels the handoff. An invalid
+serial is not treated as a bell, and a handoff cannot bypass a popup grab
+or an exclusive layer.
+
+To select a window from a panel, pass its current session ID to
+`nagi msg action focus-window ID --json`. Nagi switches directly to the
+window's workspace and raises it if floating. An ID that is no longer
+mapped returns `{"applied":false}` without changing focus. Use IDs from
+the current session, not workspace positions or application names.
+
+[[event-stream]]
+=== Following desktop changes
+
+Run `nagi msg event-stream --json` to follow the desktop. The first line is
+an initial snapshot. Each subsequent line replaces it with the current
+`windows` and `workspaces` together. During an interactive move or resize,
+intermediate positions and sizes are sampled on redraw. Ending the drag
+publishes any remaining change without waiting for another frame. Changes
+can be combined; do not count lines to infer individual actions. Omit
+`--json` for human-readable output.
+
+Up to eight streams can run at once. Each JSON snapshot is limited to 1 MiB.
+A reader that stalls while receiving a snapshot for two seconds is disconnected.
+Reconnect to get the current state; there is no event history to replay.
+
+== Primary selection
+
+In applications that support Wayland primary selection, select text and
+middle-click in another window to paste it. This selection is independent
+of the regular clipboard. Nagi does not keep a copy after the source exits.
+
+[[desktop-layers]]
+== Panels, backgrounds and launchers
+
+Run Layer Shell clients on Nagi's Wayland socket. For example, with `swaybg`
+installed, `nagi --command swaybg -c '#243446'` starts a session with a solid
+background. Layer surfaces are not windows and do not appear in window queries.
+
+A mapped panel can reserve space along an output edge. Tiling, floating and
+maximized windows use the remaining area. Fullscreen covers ordinary panels,
+but overlays and top-layer clients requesting exclusive keyboard focus remain
+visible.
+
+Click an on-demand layer to type into it; click a window to return. Exclusive
+launchers on the top or overlay layer receive keys before window shortcuts.
+When they leave, focus returns to the current selection. Window actions such
+as close and resize do not affect the window underneath a focused launcher.
+
+[[screencopy]]
+== Capturing the output
+
+Both backends expose `wlr-screencopy` to any connected Wayland client without
+a permission prompt. Only give trusted clients access to the display.
+
+With `grim` installed, run `grim shot.png` from a terminal inside Nagi to
+capture the output. Region captures use output-local logical coordinates.
+Nagi copies to shared memory and rejects requests to include the cursor, so
+omit `-c`. A capture shows the composed scene, not proof of a hardware page
+flip or cursor placement.
+
+== Release archives
+
+On https://github.com/rtgiskard/nagi/releases[GitHub Releases], choose
+`nagi-linux-x86_64-v3.tar.zst` for CPUs supporting x86-64-v3 or
+`nagi-linux-aarch64.tar.zst` for 64-bit ARM. Download `BLAKE2SUMS` from the
+same release. For example, to verify and unpack the x86-64-v3 build:
+
+[source,sh]
+----
+b2sum --check --ignore-missing BLAKE2SUMS &&
+    tar --zstd -xf nagi-linux-x86_64-v3.tar.zst &&
+    nagi-linux-x86_64-v3/bin/nagi --version
+----
+
+Run the extracted `bin/nagi` in place. `build-info.txt` records the compiler
+version and build flags.

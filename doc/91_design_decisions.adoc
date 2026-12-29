@@ -1,8 +1,11 @@
 = Nagi project direction and design decisions
+:toc:
+:toclevels: 2
 
 These decisions describe design intent, not a feature list. *Retained* means
 preferred, *proposed* means under consideration, and *deferred* means outside
-current scope. See link:../readme.adoc[the README] for usage and configuration.
+current scope. For current behavior, see link:10_desktop.adoc[Using Nagi]
+and the link:12_configuration.adoc[configuration reference].
 
 == Current implementation boundary
 
@@ -16,11 +19,12 @@ The scene shares placement between rendering and input. Frame callbacks grant
 clients another drawing opportunity; presentation feedback requires a Winit
 swap or a completed DRM page flip. See <<DEC-017>> for the distinction.
 
-Both sessions support link:28_development.adoc#window-actions[window actions over IPC].
-Direct sessions also expose link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
-link:28_development.adoc#desktop-layers[Layer Shell clients] share the active
-output with windows. Multiple simultaneous outputs and custom shader effects
-remain design targets.
+Both sessions support link:10_desktop.adoc#window-actions[window actions],
+link:10_desktop.adoc#_inspecting_the_desktop[desktop queries and subscriptions],
+link:10_desktop.adoc#desktop-layers[Layer Shell clients] and
+link:10_desktop.adoc#screencopy[cursor-free screen capture]. Direct sessions
+also expose link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
+Multiple simultaneous outputs and user-supplied shaders are not supported.
 
 == Project direction
 
@@ -244,10 +248,10 @@ Send leave before withdrawing the output global.
 
 Status: retained.
 
-Nagi's first useful layout is a horizontal scrolling strip of columns, with
-vertical arrangement inside a column, independent workspaces per output, and
-logical-coordinate geometry. Focus movement, column movement, workspace
-switching, floating windows, and fullscreen are part of this core path.
+Each workspace has a horizontal scrolling strip of columns and a floating
+layer. Layout uses logical coordinates. Focus movement, column movement,
+workspace switching and fullscreen are part of this core path. The current
+session has one workspace stack; <<DEC-016>> describes the multi-output goal.
 
 Columns can show all rows or just the selected tab. Both presentations use
 the same row order, selection and saved sizes; switching does not move windows
@@ -257,14 +261,14 @@ are deferred.
 [[DEC-005]]
 === DEC-005: Window tags are window policy, not a second workspace model
 
-Status: manual tags and link:../readme.adoc#_window_rules[window rules] are supported.
+Status: manual tags and link:12_configuration.adoc#_window_rules[window rules] are supported.
 
 Tags belong to a mapped window, not its workspace or column. Bindings and IPC
 modify the same set. Rules read tags but do not write them, so changing a tag
 cannot trigger a cycle of rule updates. The configuration owner matches
 app-id/title regular expressions and floating/tiled facts, then stores one
-effective policy for opacity, clipping, corner radius and border. IPC exposes
-that effective policy directly; consumers do not repeat rule evaluation.
+effective presentation policy per window. IPC exposes that policy directly;
+consumers do not repeat rule evaluation.
 Rule-derived labels and persistent tags are outside this model.
 
 [[DEC-006]]
@@ -272,7 +276,7 @@ Rule-derived labels and persistent tags are outside this model.
 
 Status: direct sessions rasterize named SVG shapes at the output scale.
 The pointer and tablet tools share the same theme and raster cache.
-See link:../readme.adoc#_cursor[cursor settings].
+See link:12_configuration.adoc#_cursor[cursor settings].
 
 Nagi only needs the SVG cursor behavior already present in the local niri fork.
 The default embedded cursor should use the same SVG asset and rendering path as
@@ -292,21 +296,17 @@ counts remain implementation details.
 
 Status: retained.
 
-Nagi uses GPU textures and built-in shaders as the base for surface composition,
-rounded clipping, opacity, gradients, shadows, blur, and animated presentation.
-The current rounded path masks each window tree in the shader, keeps rounded
-corners out of opaque-region claims, and emits a fixed-width inner border as a
-separate render element. The intended path is:
+GPU textures and built-in shaders are the foundation for surface composition,
+rounded clipping and opacity, and the intended path for further effects.
+The rounded path masks each window tree in the shader and keeps rounded
+corners out of opaque-region claims. Borders, focus rings and shadows are
+render elements, not additions to layout or input geometry. See the
+link:12_configuration.adoc#_appearance[appearance settings].
 
-[source,text]
-----
-Wayland surface -> GPU texture -> shader/effect passes -> composite -> output
-----
-
-Blur is therefore not a special CPU feature. Its main path is a bounded GPU
-pipeline using a captured scene, downsampling, separable horizontal and vertical
-passes, and compositing. CPU code owns resource lifetime, parameters, damage,
-and scheduling; it must not read pixels back for ordinary blur.
+Blur is a design target. It should use a bounded GPU pipeline: capture the
+scene, downsample it, filter horizontally and vertically, then composite.
+CPU code owns resource lifetime, parameters, damage and scheduling; ordinary
+blur must not require reading pixels back to the CPU.
 
 Nagi should start with built-in, maintainable effects rather than making
 user-supplied GLSL part of the configuration contract. A general render graph
@@ -339,27 +339,10 @@ static compositor stops scheduling animation work when the transitions finish.
 
 Status: retained.
 
-The configuration uses KDL v2 with a niri-like readable style. Root-level
-nodes are domains rather than individual properties. The following groups
-illustrate the target structure, not a list of accepted settings:
-
-[source,kdl]
-----
-input { ... }
-outputs { ... }
-drm { ... }
-workspaces { ... }
-layout { ... }
-windows { ... }
-appearance { ... }
-animations { ... }
-cursor { ... }
-keybinds { ... }
-environment { ... }
-startup { ... }
-capture { ... }
-debug { ... }
-----
+The link:12_configuration.adoc[configuration reference] describes the
+accepted KDL v2 blocks. Group settings by what the user controls, not by the
+module that happens to implement them. For example, `startup` owns the input
+method command, while `input` owns the keyboard layout.
 
 Use niri's device capabilities as the reference, not its file syntax. `input`
 owns seat-wide keyboard and XKB settings, device-class settings and absolute
@@ -374,9 +357,8 @@ position is external to the output-local scene and its input coordinates.
 software cursor affects scanout, not pointer motion (`input`) or the image
 and hotspot (`cursor`).
 
-Properties such as `screenshot-path`, `prefer-no-csd`, `input-method`, and
-blur parameters must live inside their owning group. `misc` is intentionally not
-a configuration group: it hides ownership and becomes a dumping ground.
+Avoid a `misc` group: it hides ownership and makes related settings harder
+to find.
 
 Implementation terms such as shader names, framebuffer formats, texture pool
 sizes, and render-pass order do not belong in the user configuration. The
@@ -387,8 +369,9 @@ configuration expresses intent; the renderer chooses a valid implementation.
 
 Status: retained.
 
-Animation events are grouped under `animations`, with reusable named curves and
-per-event transition settings:
+The current focus scroll does not require configuration. The following is a
+design example, not valid input to `nagi validate`. It groups events under
+`animations`, with reusable named curves and per-event transition settings:
 
 [source,kdl]
 ----
@@ -421,25 +404,16 @@ internal shader or animation implementation.
 
 Status: retained.
 
-Keyboard bindings, pointer gestures, IPC requests, and command-line messages
-should all resolve to the same action definitions. Nagi should not maintain
-parallel implementations of `focus-column left`, `tag toggle`, or workspace
-movement for each entry point.
+Keyboard and wheel bindings share the same
+link:10_desktop.adoc#window-actions[window actions] as `nagi msg action`.
+Syntax can differ at the boundary: KDL uses
+`wrap=#true` where the CLI uses `--wrap`. Both request the same row traversal.
+Repeat and cooldown belong to the binding, not the action. `spawn` and
+`unbind` are local configuration operations, not IPC commands.
 
-The command-line surface should follow niri's shallow help hierarchy:
-
-[source,text]
-----
-nagi [OPTIONS] [-- COMMAND...]
-nagi msg action <ACTION> [ARGS...]
-nagi msg query <QUERY> [--json]
-nagi msg event-stream
-nagi validate [PATH]
-nagi completions <SHELL>
-----
-
-Domain nouns such as `window`, `workspace`, `cursor`, and `layout` should not
-automatically become separate CLI subcommand trees.
+Keep the CLI shallow. `nagi --help` lists session startup, validation, IPC and
+benchmark entry points. `nagi msg --help` lists actions and queries without a
+separate subcommand tree for each desktop object.
 
 == Scope and reconsideration
 
@@ -448,15 +422,15 @@ automatically become separate CLI subcommand trees.
 
 Status: deferred.
 
-Overview, tabs, scratchpads, multiple layout families, complex visual plug-ins,
-HDR, tearing, virtual outputs, full screen sharing, and broad desktop
-ecosystem integration are not part of the initial contract.
+Overview, scratchpads, multiple layout families, complex visual plug-ins,
+HDR, tearing, virtual outputs and broad desktop integration are deferred.
+Tabbed columns are part of <<DEC-004>>, not a separate layout family.
 
-Nagi is intended to work with Noctalia as its desktop shell. The protocols and
-interfaces needed for that path—especially Layer Shell, focused IPC, startup
-coordination, and the required output/window state—belong to the planned daily-
-use integration. This does not commit Nagi to reproducing Noctalia's shell,
-Umbriel's ecosystem, or every desktop integration protocol.
+Nagi targets Noctalia as its desktop shell. Layer Shell, session startup and
+desktop IPC provide integration points, not a guarantee of compatibility with
+the entire shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
+lets a Wayland client copy the output; it does not provide a permission
+portal or a complete screen-sharing service.
 
 For X11 compatibility, Nagi may follow niri's satellite model rather than
 embedding Xwayland window-management logic. Nagi would create and monitor the
@@ -464,9 +438,7 @@ X11 socket, start `xwayland-satellite` on demand, and manage the resulting
 Wayland surfaces like other windows. The satellite would own the X11-specific
 compatibility work, including restart handling, instead of expanding Nagi's
 core state model. This remains a planned integration choice, not an immediate
-implementation requirement. Session lock, accessibility, and screen capture
-should be added when the daily-use path requires them, with their protocol and
-security boundaries documented at that time.
+implementation requirement. Session lock and accessibility remain deferred.
 
 This is a scope boundary, not a permanent rejection. Reconsider a deferred
 feature when there is a concrete workflow, a clear owner in the state model, and
@@ -524,15 +496,16 @@ thread or process structure.
 [[DEC-016]]
 === DEC-016: Keep output and configuration composition deterministic
 
-Status: retained direction; syntax pending.
+Status: retained direction. Multiple active outputs and configuration includes
+are not implemented.
 
-Each output owns its workspaces and layout view. Outputs may be connected or
-disconnected without turning the global layout into one shared coordinate
-space; when an output returns, workspace restoration should follow a defined
-identity and fallback policy rather than incidental ordering.
+Today, switching the active display preserves the workspace stack. With
+multiple outputs, each should own its workspaces and view. Restoration after
+hotplug should follow a defined identity and fallback policy rather than
+incidental connection order.
 
-Configuration includes should expand in a deterministic order. Singleton
-sections should not be silently merged, while repeated objects such as outputs,
-workspaces, rules, and named animation curves should have explicit duplicate
-and override semantics. The exact KDL syntax and merge policy remain to be
-finalized with the parser, but ambiguous deep merging is not a desired default.
+Nagi reads one configuration file and rejects duplicate top-level blocks.
+Order matters within a block: the first matching output rule wins, while
+matching window rules contribute properties in declaration order. Any future
+include mechanism should preserve these distinctions and define expansion
+order rather than silently merging duplicate sections.
