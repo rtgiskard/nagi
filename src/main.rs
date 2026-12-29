@@ -96,6 +96,7 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
     let startup = session::Startup::take(&mut config, command);
     state.scene.layout.options = std::mem::take(&mut config.layout);
+    state.scene.layout.empty_above_first = config.workspaces.empty_above_first;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
         return benchmark::measure(&mut event_loop, &mut state, settings);

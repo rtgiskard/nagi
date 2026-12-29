@@ -173,6 +173,20 @@ application can link:doc/28_development.adoc#_inspecting_the_desktop[bring its e
 Startup commands do not receive this grant. Nagi does not pass activation or
 startup IDs inherited from the parent desktop to session children.
 
+=== Workspaces
+
+[source,kdl]
+----
+workspaces {
+    empty-above-first
+}
+----
+
+By default new workspaces open below the last occupied one. Enable
+`empty-above-first` to also keep workspace 1 available above your windows.
+Opening a window there creates a new first workspace and shifts the occupied
+ones down. See link:doc/28_development.adoc#window-actions[workspace numbering and moves].
+
 === Scrolling layout
 
 [source,kdl]

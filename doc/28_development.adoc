@@ -69,7 +69,8 @@ Use `nagi msg query workspaces`, `nagi msg query windows` or
 `nagi msg query focused-window` in either session. Add `--json` for scripts.
 The focused window is `null` on an empty workspace or while a layer surface
 holds keyboard focus. Each workspace still reports its own selection. Only
-materialized workspaces are listed.
+the active workspace, occupied workspaces and the optional leading empty
+workspace are listed.
 
 Window IDs survive moves within a session. Workspace, column and row numbers
 start at one and can change as items move or disappear. Floating windows have
@@ -218,11 +219,17 @@ one. Selecting the current workspace does nothing.
 
 To open a new empty workspace, select the number immediately after the last
 occupied workspace or press Super+Page Down from the last occupied workspace.
-Nagi does not fill gaps or open a second empty workspace. Empty workspaces
-disappear when you leave them.
+Nagi does not fill gaps. Leaving an empty workspace removes it.
 
-Use the destination number from *before* a move. For example, moving the
-only window on workspace 1 to workspace 3 removes the source. You arrive on
+With `workspaces { empty-above-first; }`, index 1 is always empty. On an
+empty desktop it is the only workspace. When you open a window there, its
+workspace becomes number 2. Use `focus-workspace up` from 2 to return to
+the empty slot. Reordering skips this slot, but you can move a window or
+column into it to split a workspace or move it ahead of another one.
+
+Use the destination number from *before* a move. For example, with the default
+settings, moving the only window on workspace 1 to workspace 3 removes the
+source. You arrive on
 the old workspace 3, now numbered 2. Moving the entire last workspace to the
 empty one immediately below it does nothing: the order would not change.
 

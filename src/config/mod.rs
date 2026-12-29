@@ -21,10 +21,26 @@ pub(crate) struct Config {
     pub environment: BTreeMap<String, String>,
     pub input: input::Input,
     pub keybinds: keybinds::Keybinds,
+    pub workspaces: Workspaces,
     pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Workspaces {
+    pub empty_above_first: bool,
+}
+
+impl Group for Workspaces {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        match setting.name() {
+            "empty-above-first" => self.empty_above_first = setting.flag()?,
+            _ => return Err(setting.unknown()),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -196,6 +212,7 @@ impl Group for Config {
             "environment" => decoder.group(setting, &mut self.environment),
             "input" => decoder.group(setting, &mut self.input),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
+            "workspaces" => decoder.group(setting, &mut self.workspaces),
             "layout" => decoder.group(setting, &mut self.layout),
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),

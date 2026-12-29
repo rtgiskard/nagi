@@ -129,32 +129,50 @@ impl LayoutState {
         true
     }
 
+    // Stacks store only occupied workspaces. Once an empty first workspace
+    // becomes active it supplies the leading slot itself, even at startup.
+    pub(super) fn leading_empty(&self) -> bool {
+        self.empty_above_first && (!self.above.is_empty() || !self.workspace.empty())
+    }
+
+    pub(super) fn workspace_index(&self) -> usize {
+        self.above.len() + 1 + usize::from(self.leading_empty())
+    }
+
     pub(crate) fn switch_workspace(&mut self, target: WorkspaceTarget, transfer: Transfer) -> bool {
         let (down, end) = match target {
             WorkspaceTarget::Up => (false, self.above.len()),
             WorkspaceTarget::Down => (true, self.below.len()),
             WorkspaceTarget::Index(index) => {
-                let current = self.above.len() + 1;
+                let current = self.workspace_index();
                 let tail = current + self.below.len() + 1;
                 let destination = index.get();
                 if destination == current || destination > tail {
                     return false;
                 }
                 if destination < current {
-                    (false, destination)
+                    (false, destination - usize::from(self.leading_empty()))
                 } else {
                     (true, tail - destination)
                 }
             }
         };
-        // Only the lower stack has an implicit empty workspace. Moving the
-        // whole source there is useful only if it changes workspace order.
-        if end == 0
-            && (!down
-                || self.workspace.empty()
-                || (self.below.is_empty() && !self.workspace.can_split(transfer)))
-        {
-            return false;
+        if end == 0 {
+            // Moving a whole workspace to an adjacent empty slot cannot
+            // change its order. A jump past occupied neighbors can.
+            let adjacent = if down {
+                self.below.is_empty()
+            } else {
+                self.above.is_empty()
+            };
+            if (!down && !self.leading_empty())
+                || (down
+                    && self.workspace.empty()
+                    && !(self.empty_above_first && self.above.is_empty()))
+                || (adjacent && !self.workspace.can_split(transfer))
+            {
+                return false;
+            }
         }
         let moved = if transfer == Transfer::Focus {
             None
@@ -399,6 +417,67 @@ mod tests {
         assert!(l.switch_workspace(index(1), Focus));
         assert!(l.switch_workspace(index(3), Column));
         assert!(l.ids().eq([id(1), id(4)]));
+    }
+
+    #[test]
+    fn leading_slot_tracks_activation_transfers_and_last_close() {
+        let mut l = LayoutState {
+            empty_above_first: true,
+            ..Default::default()
+        };
+        let id = WindowId::from_raw;
+        let index = |n| Index(std::num::NonZeroUsize::new(n).unwrap());
+        assert!(!l.switch_workspace(Up, Focus));
+        assert_eq!(l.workspaces().count(), 1);
+        l.insert_window(id(1), Limits::default());
+        assert_eq!(l.focused_view().unwrap().workspace, 2);
+        assert!(!l.switch_workspace(index(1), Window));
+        l.insert_window(id(2), Limits::default());
+        assert!(l.switch_workspace(Up, Column));
+        assert!(
+            l.workspaces()
+                .map(|ws| ws.selected())
+                .eq([None, Some(id(2)), Some(id(1))])
+        );
+        assert!(!l.move_workspace(false));
+        assert!(l.switch_workspace(index(4), Focus));
+        assert!(!l.switch_workspace(Down, Focus));
+        assert!(l.switch_workspace(index(1), Focus));
+        assert!(!l.switch_workspace(Up, Focus));
+        assert!(l.focus_hidden_window(id(1)));
+        assert_eq!(l.focused_view().unwrap().workspace, 3);
+        assert!(l.switch_workspace(index(1), Window));
+        assert_eq!(l.focused_view().unwrap().workspace, 2);
+        assert!(l.switch_workspace(index(3), Focus));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        l.remove_window(id(1));
+        assert_eq!(l.focused_view().unwrap().workspace, 2);
+        l.remove_window(id(2));
+        assert_eq!(l.workspaces().count(), 1);
+        assert!(!l.switch_workspace(Up, Focus));
+    }
+
+    #[test]
+    fn splitting_a_stack_into_the_leading_slot_keeps_the_source_below() {
+        let mut l = LayoutState {
+            empty_above_first: true,
+            ..Default::default()
+        };
+        let id = WindowId::from_raw;
+        for n in 1..=2 {
+            l.insert_window(id(n), Limits::default());
+        }
+        assert!(l.consume_or_expel(false));
+        assert!(!l.switch_workspace(Up, Column));
+        assert!(l.switch_workspace(Up, Window));
+        assert_eq!(l.focused_window(), Some(id(2)));
+        assert!(l.switch_workspace(Down, Focus));
+        assert_eq!(l.focused_window(), Some(id(1)));
+        assert!(l.switch_workspace(Up, Window));
+        assert_eq!(l.workspaces().count(), 2);
+        assert!(l.switch_workspace(Up, Focus));
+        assert!(l.switch_workspace(Index(3.try_into().unwrap()), Focus));
+        assert_eq!(l.workspaces().find(|ws| ws.active).unwrap().index, 3);
     }
 
     #[test]

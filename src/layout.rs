@@ -243,6 +243,7 @@ impl Workspace {
 #[derive(Clone, Debug, Default)]
 pub struct LayoutState {
     pub(crate) options: crate::config::layout::LayoutConfig,
+    pub(crate) empty_above_first: bool,
     viewport: Size<f64, Logical>,
     work_area: Rectangle<f64, Logical>,
     area: Area,

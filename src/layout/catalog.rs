@@ -17,14 +17,18 @@ pub(crate) struct WindowView {
 
 impl LayoutState {
     pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceView<'_>> {
-        self.above
-            .iter()
+        static EMPTY: std::sync::LazyLock<Workspace> = std::sync::LazyLock::new(Workspace::default);
+        let active = self.workspace_index();
+        self.leading_empty()
+            .then(|| &*EMPTY)
+            .into_iter()
+            .chain(&self.above)
             .chain([&self.workspace])
             .chain(self.below.iter().rev())
             .enumerate()
-            .map(|(i, workspace)| WorkspaceView {
+            .map(move |(i, workspace)| WorkspaceView {
                 index: i + 1,
-                active: i == self.above.len(),
+                active: i + 1 == active,
                 workspace,
                 layout: self,
             })
@@ -34,7 +38,7 @@ impl LayoutState {
         let ws = &self.workspace;
         let column = ws.focused_column;
         let view = WorkspaceView {
-            index: self.above.len() + 1,
+            index: self.workspace_index(),
             active: true,
             workspace: ws,
             layout: self,
