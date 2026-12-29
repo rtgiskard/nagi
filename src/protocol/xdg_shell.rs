@@ -65,6 +65,7 @@ impl XdgShellHandler for Nagi {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        crate::window::track_geometry(surface.wl_surface());
         let popup = PopupKind::Xdg(surface);
         if let Ok(root) = find_popup_root_surface(&popup) {
             with_states(popup.wl_surface(), |states| {
@@ -143,6 +144,7 @@ impl Nagi {
         let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) else {
             return;
         };
+        crate::window::apply_popup_geometry(&popup);
         if popup.get_parent_surface().is_none() {
             let Some(root) = take_root(surface) else {
                 return;

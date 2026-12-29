@@ -70,7 +70,7 @@ impl WindowState {
     // Inspect the applied commit before Smithay takes its buffer assignment.
     // Compare both sides of a region/transform change without copying regions.
     fn callback_output(&mut self, surface: &WlSurface, settled: bool) -> Option<Output> {
-        let output = with_states(surface, |states| {
+        with_states(surface, |states| {
             let mut guard = states.cached_state.get::<SurfaceAttributes>();
             let attrs = guard.current();
             let callbacks_only = self.root_surface.update(
@@ -88,6 +88,13 @@ impl WindowState {
                 || attrs.buffer_delta.is_some()
                 || !attrs.damage.is_empty()
                 || attrs.frame_callbacks.is_empty()
+                || matches!(
+                    states
+                        .cached_state
+                        .get::<super::geometry::Geometry>()
+                        .current(),
+                    super::geometry::Geometry::Requested(_)
+                )
                 || !states
                     .cached_state
                     .get::<PresentationFeedbackCachedState>()
@@ -98,9 +105,7 @@ impl WindowState {
                 return None;
             }
             surface_primary_scanout_output(surface, states)
-        })?;
-        // Window::geometry accesses surface state, so query outside with_states.
-        (self.geometry?.visual == self.window.geometry()).then_some(output)
+        })
     }
 
     // Content, opacity, sampling and input can change without moving the root.
@@ -109,7 +114,7 @@ impl WindowState {
     fn refresh_geometry(&mut self, tree: bool) -> bool {
         let previous_bounds = (!tree).then(|| self.window.bbox());
         self.window.on_commit();
-        let visual = self.window.geometry();
+        let visual = super::geometry::apply_window_geometry(&self.window);
         if let Some(bounds) = previous_bounds
             && bounds == self.window.bbox()
             && self.geometry.is_some_and(|old| old.visual == visual)
@@ -118,7 +123,7 @@ impl WindowState {
         }
         self.geometry = Some(WindowGeometry {
             visual,
-            bounds: self.window.bbox_with_popups(),
+            bounds: super::geometry::bounds(&self.window),
         });
         self.overlap_dirty.set(true);
         true
@@ -152,6 +157,12 @@ impl WindowState {
                 }
             }
             (Mapping::Mapped, false) => {
+                with_states(surface, |states| {
+                    *states
+                        .cached_state
+                        .get::<super::geometry::Geometry>()
+                        .current() = super::geometry::Geometry::Automatic;
+                });
                 self.window.set_activated(false);
                 self.mapping = Mapping::AwaitingCommit;
                 self.resize = None;

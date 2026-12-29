@@ -1,3 +1,5 @@
+mod geometry;
+pub(crate) use geometry::{apply_popup_geometry, popups, track_geometry};
 mod lifecycle;
 pub(crate) use lifecycle::WindowCommit;
 
@@ -132,6 +134,7 @@ pub struct WindowRegistry {
 
 impl WindowRegistry {
     pub(crate) fn insert(&mut self, surface: ToplevelSurface) {
+        track_geometry(surface.wl_surface());
         self.next_id += 1;
         let id = WindowId(self.next_id);
         self.surfaces.insert(surface.wl_surface().id(), id);
@@ -180,14 +183,14 @@ impl WindowRegistry {
     pub(crate) fn begin_measurement(&mut self) {
         for state in self.windows.values_mut() {
             if matches!(state.mapping, Mapping::Mapped) {
-                state.measured_size = Some(state.window.geometry().size);
+                state.measured_size = state.geometry.map(|geometry| geometry.visual.size);
             }
         }
     }
 
     pub(crate) fn measure_resize(&mut self, id: WindowId) -> bool {
         let state = self.windows.get_mut(&id).expect("registered window");
-        let size = state.window.geometry().size;
+        let size = state.geometry.expect("mapped window").visual.size;
         record_size(&mut state.measured_size, size)
     }
 

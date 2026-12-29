@@ -2,7 +2,7 @@
 //! start new pixel-aligned trees, subsurface offsets accumulate unrounded.
 use smithay::{
     backend::renderer::utils::RendererSurfaceStateUserData,
-    desktop::{PopupManager, Window},
+    desktop::Window,
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size},
@@ -22,8 +22,7 @@ pub(crate) fn trees<T>(
     mut visit: impl FnMut(&WlSurface, Pixel) -> Option<T>,
 ) -> Option<T> {
     let root = window.toplevel()?.wl_surface();
-    for (popup, offset) in PopupManager::popups_for_surface(root) {
-        let offset = window.geometry().loc + offset - popup.geometry().loc;
+    for (popup, offset) in crate::window::popups(window) {
         let offset: Pixel = offset.to_physical_precise_round(scale);
         if let Some(found) = visit(popup.wl_surface(), origin + offset) {
             return Some(found);
