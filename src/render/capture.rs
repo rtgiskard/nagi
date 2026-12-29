@@ -1,0 +1,108 @@
+use std::ptr;
+
+use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
+use smithay::wayland::shm;
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
+        },
+    },
+    output::Output,
+    utils::{Physical, Rectangle, Transform},
+};
+
+pub(crate) fn render(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    elements: &[super::FrameElement],
+    texture: &mut Option<GlesTexture>,
+    rect: Rectangle<i32, Physical>,
+    buffer: &WlBuffer,
+) -> crate::Result<()> {
+    // All requests serviced during this draw share one cursor-free rendering.
+    let fresh = texture.is_none();
+    let texture = match texture {
+        Some(texture) => texture,
+        None => {
+            let size = output.current_mode().ok_or("missing capture mode")?.size;
+            let size = size.to_logical(1).to_buffer(1, Transform::Normal);
+            texture.insert(renderer.create_buffer(Fourcc::Argb8888, size)?)
+        }
+    };
+    let mut target = renderer.bind(texture)?;
+    if fresh {
+        OutputDamageTracker::from_output(output).render_output(
+            renderer,
+            &mut target,
+            0,
+            elements,
+            super::BACKGROUND,
+        )?;
+    }
+    let region = Rectangle::new(
+        (rect.loc.x, rect.loc.y).into(),
+        (rect.size.w, rect.size.h).into(),
+    );
+    let mapping = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
+    let bytes = renderer.map_texture(&mapping)?;
+    copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)
+}
+
+/// Copy tightly packed XRGB/ARGB pixels into a client SHM buffer, honoring its
+/// offset and stride. Rendering is deliberately kept outside this helper so
+/// the caller can bind an independent capture target.
+pub(crate) fn copy_shm_pixels(
+    buffer: &WlBuffer,
+    width: i32,
+    height: i32,
+    pixels: &[u8],
+) -> crate::Result<()> {
+    if width <= 0 || height <= 0 {
+        return Err("invalid capture size".into());
+    }
+    let row_len = usize::try_from(width)
+        .map_err(|_| "invalid width")?
+        .checked_mul(4)
+        .ok_or("row overflow")?;
+    let rows = usize::try_from(height).map_err(|_| "invalid height")?;
+    if pixels.len() < row_len.checked_mul(rows).ok_or("buffer overflow")? {
+        return Err("short capture pixels".into());
+    }
+    shm::with_buffer_contents_mut(buffer, |pool, pool_len, data| -> crate::Result<()> {
+        if !matches!(data.format, Format::Xrgb8888 | Format::Argb8888) {
+            return Err("unsupported SHM capture format".into());
+        }
+        if data.width != width
+            || data.height != height
+            || data.stride < row_len as i32
+            || data.offset < 0
+        {
+            return Err("invalid SHM capture buffer".into());
+        }
+        let offset = usize::try_from(data.offset).map_err(|_| "invalid offset")?;
+        let stride = usize::try_from(data.stride).map_err(|_| "invalid stride")?;
+        let end = stride
+            .checked_mul(rows - 1)
+            .and_then(|v| v.checked_add(row_len))
+            .and_then(|v| v.checked_add(offset))
+            .ok_or("SHM buffer overflow")?;
+        if end > pool_len {
+            return Err("SHM buffer too small".into());
+        }
+        unsafe {
+            for y in 0..rows {
+                ptr::copy_nonoverlapping(
+                    pixels.as_ptr().add(y * row_len),
+                    pool.add(offset + y * stride),
+                    row_len,
+                );
+            }
+        }
+        Ok(())
+    })??;
+    Ok(())
+}

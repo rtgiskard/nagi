@@ -115,6 +115,7 @@ pub(super) fn init(
         }
         match event {
             Event::PauseSession => {
+                state.screencopy.cancel();
                 state.cancel_frame_timer();
                 let direct = state.direct();
                 if let Some(active) = direct.active.as_mut() {
@@ -397,6 +398,7 @@ impl Nagi {
         }
         if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
             self.cancel_absolute_input();
+            self.screencopy.cancel();
             self.remove_output(&monitor.output);
             self.display_handle
                 .disable_global::<Self>(monitor.global.clone());
@@ -457,7 +459,8 @@ impl Nagi {
             ),
         };
         let started = std::time::Instant::now();
-        let (output, frame) = active.draw(&mut self.scene, cursor, position)?;
+        let (output, frame) =
+            active.draw(&mut self.scene, &mut self.screencopy, cursor, position)?;
         self.finish_tick(&output, started, frame)
     }
 }

@@ -408,6 +408,7 @@ impl Active {
     pub(super) fn draw(
         &mut self,
         scene: &mut crate::scene::Scene,
+        screencopy: &mut crate::protocol::screencopy::Screencopy,
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> Result<(Output, FrameOutcome)> {
@@ -425,6 +426,7 @@ impl Active {
         }
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
+        screencopy.draw(output, &mut self.renderer, &self.elements[cursor_count..]);
         let (states, submitted) =
             scanout.submit(&mut self.renderer, &self.elements, cursor_count)?;
         self.elements.clear();

@@ -58,15 +58,17 @@ impl WinitFrame {
         });
         let result = {
             let (renderer, mut framebuffer) = backend.bind()?;
-            crate::render::compose(
-                output,
-                &mut state.scene,
+            crate::render::append_scene(output, &mut state.scene, renderer, &mut self.elements);
+            state.screencopy.draw(output, renderer, &self.elements);
+            let result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,
                 age,
-                &mut self.damage,
-                &mut self.elements,
-            )?
+                &self.elements,
+                crate::render::BACKGROUND,
+            );
+            self.elements.clear();
+            result?
         };
         let submitted_at = if let Some(damage) = result.damage.filter(|damage| !damage.is_empty()) {
             backend.submit(Some(damage))?;

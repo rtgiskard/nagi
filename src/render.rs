@@ -1,13 +1,13 @@
+pub(crate) mod capture;
 use smithay::{
     backend::renderer::{
-        damage::{OutputDamageTracker, RenderOutputResult},
         element::{
             Kind,
             memory::MemoryRenderBufferRenderElement,
             render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
-        gles::{GlesRenderer, GlesTarget},
+        gles::GlesRenderer,
     },
     output::Output,
 };
@@ -40,20 +40,4 @@ pub(crate) fn append_scene(
             None::<()>
         });
     }
-}
-
-pub fn compose<'a>(
-    output: &Output,
-    scene: &mut crate::scene::Scene,
-    renderer: &mut GlesRenderer,
-    framebuffer: &mut GlesTarget<'_>,
-    buffer_age: usize,
-    damage_tracker: &'a mut OutputDamageTracker,
-    elements: &mut Vec<FrameElement>,
-) -> crate::Result<RenderOutputResult<'a>> {
-    append_scene(output, scene, renderer, elements);
-    let result =
-        damage_tracker.render_output(renderer, framebuffer, buffer_age, elements, BACKGROUND);
-    elements.clear();
-    Ok(result?)
 }

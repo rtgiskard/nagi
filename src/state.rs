@@ -26,6 +26,7 @@ pub struct Nagi {
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub presentation_sequence: u64,
+    pub(crate) screencopy: crate::protocol::screencopy::Screencopy,
     pub scene: Scene,
     pub pointer_state: PointerState,
     pub popups: PopupManager,
@@ -61,6 +62,7 @@ impl Nagi {
         seat.add_pointer();
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
+        crate::protocol::screencopy::Screencopy::register(&display_handle);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&display_handle);
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(
             &display_handle,
@@ -78,6 +80,7 @@ impl Nagi {
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             presentation_sequence: 0,
+            screencopy: Default::default(),
             scene: Scene::default(),
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),

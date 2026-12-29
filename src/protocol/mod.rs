@@ -1,6 +1,7 @@
 mod client;
 mod compositor;
 pub(crate) mod presentation;
+pub(crate) mod screencopy;
 mod xdg_shell;
 
 #[cfg(test)]
