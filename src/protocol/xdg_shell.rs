@@ -44,6 +44,14 @@ impl XdgShellHandler for Nagi {
         self.scene.windows.insert(surface);
     }
 
+    fn title_changed(&mut self, _: ToplevelSurface) {
+        self.subscriptions.changed();
+    }
+
+    fn app_id_changed(&mut self, _: ToplevelSurface) {
+        self.subscriptions.changed();
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.destroy_toplevel(surface.wl_surface());
     }

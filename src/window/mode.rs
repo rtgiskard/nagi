@@ -142,6 +142,9 @@ impl Nagi {
             self.scene.layout.new_window_size(window.limits)
         };
         window.configure_mode(size);
+        if mapped && !focused {
+            self.subscriptions.changed();
+        }
         if mapped && focused {
             self.scene.snap_to_target();
             self.invalidate_scene();

@@ -1,4 +1,6 @@
 mod response;
+mod subscriptions;
+pub(crate) use subscriptions::Subscriptions;
 
 use crate::{Result, action::Action, state::Nagi};
 use response::Response;
@@ -28,6 +30,7 @@ use std::{
 
 const HELP: &str = "Usage: nagi msg action NAME [ARGUMENT] [--json]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
+       nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 Actions:
   close-window | center-column | expand-column
@@ -158,8 +161,7 @@ impl Connection {
         Ok(())
     }
 
-    fn reply(self: &Rc<Self>, state: &Nagi, value: Value) {
-        let mut response = Response::new(value);
+    fn reply(self: &Rc<Self>, state: &Nagi, mut response: Response) {
         if response.send(&self.stream) == PostAction::Continue {
             // The read source must be unregistered before watching the same
             // fd for writes. Keep the connection slot through the handoff.
@@ -214,6 +216,15 @@ fn serve(state: &Nagi, stream: UnixStream, clients: Rc<Clients>) -> Result<()> {
                 }
             }
             Some(Request::Desktop(query)) => state.desktop_query(query),
+            Some(Request::Subscribe) => {
+                if !state.subscriptions.subscribe(client) {
+                    client.reply(
+                        state,
+                        Response::line(json!({"error":"too many event streams"})),
+                    );
+                }
+                return PostAction::Remove;
+            }
             Some(_) if !state.direct_session() => json!({"error":"DRM session required"}),
             Some(Request::Drm(outputs)) => state.drm_query(outputs),
             Some(Request::Stats(_, _)) if busy.get() => json!({"error":"stats already pending"}),
@@ -234,7 +245,7 @@ fn serve(state: &Nagi, stream: UnixStream, clients: Rc<Clients>) -> Result<()> {
                             let report = state.finish_stats();
                             output.clients.busy.set(false);
                             state.events.remove(connection);
-                            output.reply(state, report);
+                            output.reply(state, Response::new(report));
                             TimeoutAction::Drop
                         });
                 if let Ok(timer) = timer {
@@ -251,7 +262,7 @@ fn serve(state: &Nagi, stream: UnixStream, clients: Rc<Clients>) -> Result<()> {
             }
             None => json!({"error":"invalid request"}),
         };
-        client.reply(state, value);
+        client.reply(state, Response::new(value));
         PostAction::Remove
     })
 }
@@ -266,6 +277,7 @@ pub(crate) enum DesktopQuery {
 enum Request {
     Action(Action),
     Desktop(DesktopQuery),
+    Subscribe,
     Drm(bool),
     Stats(Duration, Duration),
 }
@@ -283,6 +295,9 @@ fn parse_query(name: &str) -> Option<Request> {
 
 fn parse(buf: &[u8]) -> Option<Request> {
     let line = std::str::from_utf8(buf).ok()?.strip_suffix('\n')?;
+    if line == "event-stream" {
+        return Some(Request::Subscribe);
+    }
     if let Some(action) = line.strip_prefix("action ") {
         let (name, arg) = action
             .split_once(' ')
@@ -337,6 +352,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 None => format!("action {name}"),
             }
         }
+        Some("event-stream") => "event-stream".to_owned(),
         Some("query") => {
             let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
             parse_query(&name).ok_or(HELP)?;
@@ -382,8 +398,11 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         )?,
     };
     let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(Duration::from_secs(125)))?;
     writeln!(stream, "{request}")?;
+    if request == "event-stream" {
+        return subscriptions::follow(stream, json_out);
+    }
+    stream.set_read_timeout(Some(Duration::from_secs(125)))?;
     let value = response::read(stream)?;
     if json_out {
         println!("{}", serde_json::to_string_pretty(&value)?)

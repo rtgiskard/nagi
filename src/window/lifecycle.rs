@@ -236,6 +236,9 @@ impl Nagi {
             || state.root_surface != RootSurface::Plain;
         if geometry_changed {
             let geometry = state.geometry;
+            if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
+                self.subscriptions.changed();
+            }
             let was_candidate = state.render_candidate.get();
             self.scene
                 .invalidate_window(id, old, geometry, was_candidate);
@@ -318,6 +321,9 @@ impl Nagi {
         let old = state.geometry;
         state.refresh_geometry(true);
         let geometry = state.geometry;
+        if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
+            self.subscriptions.changed();
+        }
         let was_candidate = state.render_candidate.get();
         self.scene
             .invalidate_window(id, old, geometry, was_candidate);
@@ -371,10 +377,12 @@ impl Nagi {
         self.finish_window_drag();
         self.cancel_frame_timer();
         self.scene.remove_output(output);
+        self.subscriptions.changed();
         self.invalidate_pointer();
     }
 
     pub(crate) fn invalidate_scene(&mut self) {
+        self.subscriptions.changed();
         self.scene.invalidate_layout();
         self.invalidate_pointer();
     }

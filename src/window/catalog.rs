@@ -3,7 +3,20 @@ use serde_json::{Value, json};
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 
 impl Nagi {
+    pub(crate) fn desktop_snapshot(&self) -> Value {
+        let mut result = serde_json::Map::new();
+        self.add_query(&mut result, DesktopQuery::Windows);
+        self.add_query(&mut result, DesktopQuery::Workspaces);
+        Value::Object(result)
+    }
+
     pub(crate) fn desktop_query(&self, query: DesktopQuery) -> Value {
+        let mut result = serde_json::Map::new();
+        self.add_query(&mut result, query);
+        Value::Object(result)
+    }
+
+    fn add_query(&self, result: &mut serde_json::Map<String, Value>, query: DesktopQuery) {
         let layout = &self.scene.layout;
         let focused = layout.focused_window();
         let window = |entry: WindowView| {
@@ -37,19 +50,31 @@ impl Nagi {
             value["app_id"] = app_id.into();
             value
         };
-        let (key,value)=match query {
-            DesktopQuery::FocusedWindow=>("focused_window",layout.focused_view().map(window).unwrap_or(Value::Null)),
-            DesktopQuery::Workspaces=>("workspaces",Value::Array(layout.workspaces().map(|ws|json!({
-                "index":ws.index,"active":ws.active,"window_count":ws.len(),"selected_window_id":ws.selected().map(|id|id.0),
-            })).collect())),
-            DesktopQuery::Windows=>{
-                let mut entries=Vec::with_capacity(self.scene.windows.windows.len());
-                for ws in layout.workspaces(){entries.extend(ws.windows().map(window));}
-                ("windows",Value::Array(entries))
+        let (key, value) = match query {
+            DesktopQuery::FocusedWindow => (
+                "focused_window",
+                layout.focused_view().map_or(Value::Null, window),
+            ),
+            DesktopQuery::Workspaces => {
+                let entries = layout
+                    .workspaces()
+                    .map(|ws| {
+                        json!({
+                            "index":ws.index, "active":ws.active, "window_count":ws.len(),
+                            "selected_window_id":ws.selected().map(|id|id.0),
+                        })
+                    })
+                    .collect();
+                ("workspaces", Value::Array(entries))
+            }
+            DesktopQuery::Windows => {
+                let mut entries = Vec::with_capacity(self.scene.windows.windows.len());
+                for ws in layout.workspaces() {
+                    entries.extend(ws.windows().map(window));
+                }
+                ("windows", Value::Array(entries))
             }
         };
-        let mut result = serde_json::Map::new();
         result.insert(key.into(), value);
-        Value::Object(result)
     }
 }

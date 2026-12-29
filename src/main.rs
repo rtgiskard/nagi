@@ -179,6 +179,7 @@ fn finish_dispatch(state: &mut Nagi) {
     if let Err(error) = state.display_handle.flush_clients() {
         state.fail(error.into());
     }
+    state.publish_desktop();
 }
 
 fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::Child> {

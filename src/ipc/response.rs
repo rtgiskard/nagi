@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use smithay::reexports::calloop::PostAction;
 use std::io::{self, Read, Write};
 
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 const TOO_LARGE: &str = "IPC response exceeds 1 MiB";
 
 // Limit encoded bytes, including JSON escapes. No part of the snapshot can
@@ -29,7 +29,7 @@ impl Write for Buffer {
 }
 
 pub(super) struct Response {
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
     sent: usize,
 }
 
@@ -48,26 +48,39 @@ impl Response {
         }
     }
 
+    pub(super) fn line(value: Value) -> Self {
+        let mut response = Self::new(value);
+        response.bytes.reserve_exact(1);
+        response.bytes.push(b'\n');
+        response
+    }
+
     // One nonblocking write per readiness event, retaining only the offset.
-    pub(super) fn send(&mut self, mut socket: impl Write) -> PostAction {
-        match socket.write(&self.bytes[self.sent..]) {
-            Ok(0) => return PostAction::Remove,
-            Ok(n) => self.sent += n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                return PostAction::Continue;
-            }
-            Err(_) => return PostAction::Remove,
-        }
+    pub(super) fn send(&mut self, socket: impl Write) -> PostAction {
+        let Ok(n) = write_some(socket, &self.bytes[self.sent..]) else {
+            return PostAction::Remove;
+        };
+        self.sent += n;
         if self.sent == self.bytes.len() {
             PostAction::Remove
         } else {
             PostAction::Continue
         }
+    }
+}
+
+pub(super) fn write_some(mut socket: impl Write, bytes: &[u8]) -> io::Result<usize> {
+    match socket.write(bytes) {
+        Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(0)
+        }
+        result => result,
     }
 }
 
@@ -80,7 +93,11 @@ pub(super) fn read(mut stream: impl Read) -> Result<Value> {
     if bytes.len() == MAX_BYTES && stream.read(&mut [0])? != 0 {
         return Err(TOO_LARGE.into());
     }
-    let value: Value = serde_json::from_slice(&bytes)?;
+    decode(&bytes)
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Value> {
+    let value: Value = serde_json::from_slice(bytes)?;
     if let Some(error) = value["error"].as_str() {
         return Err(error.into());
     }
