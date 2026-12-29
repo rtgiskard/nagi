@@ -454,6 +454,7 @@ impl Nagi {
     fn unmap_window(&mut self, id: WindowId) {
         self.forget_window_drag(id);
         let state = self.scene.windows.windows.get_mut(&id).unwrap();
+        state.urgent = false;
         let old = state.geometry.take();
         let was_candidate = state.render_candidate.take();
         self.scene.invalidate_window(id, old, None, was_candidate);

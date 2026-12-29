@@ -89,6 +89,7 @@ impl Serialize for Window<'_> {
             size: [i32; 2],
             target: Option<[f64; 4]>,
             title: Option<&'a str>,
+            urgent: bool,
             workspace: usize,
         }
 
@@ -121,6 +122,7 @@ impl Serialize for Window<'_> {
                 size: [size.w, size.h],
                 target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
                 title: role.title.as_deref(),
+                urgent: state.urgent,
                 workspace: entry.workspace,
             }
             .serialize(serializer)

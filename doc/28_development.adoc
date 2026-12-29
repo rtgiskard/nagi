@@ -77,6 +77,11 @@ no column or row. `size` is the committed window geometry in logical pixels;
 `target` is the requested `[x, y, width, height]` relative to the display at
 the end of scrolling, or `null` on inactive workspaces.
 
+A background window can request attention via `xdg-activation-v1`. For example,
+with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
+query and event stream without changing workspaces or interrupting typing.
+The flag clears on keyboard focus or unmap.
+
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
 an initial snapshot. Each subsequent line replaces it with the current
 `windows` and `workspaces` together. During an interactive move or resize,

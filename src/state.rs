@@ -11,6 +11,7 @@ use smithay::{
     wayland::{
         compositor::CompositorState, output::OutputManagerState, presentation::PresentationState,
         selection::data_device::DataDeviceState, shell::xdg::XdgShellState, shm::ShmState,
+        xdg_activation::XdgActivationState,
     },
 };
 use std::{ffi::OsString, time::Instant};
@@ -42,6 +43,7 @@ pub struct Nagi {
     pub compositor_state: CompositorState,
     pub fractional_surfaces: std::collections::HashSet<WlSurface>,
     pub xdg_shell_state: XdgShellState,
+    pub(crate) activation: XdgActivationState,
     pub shm_state: ShmState,
     pub data_device_state: DataDeviceState,
     pub(crate) primary: crate::protocol::PrimarySelection,
@@ -116,6 +118,7 @@ impl Nagi {
                 &display_handle,
                 [WmCapabilities::Maximize, WmCapabilities::Fullscreen],
             ),
+            activation: XdgActivationState::new::<Self>(&display_handle),
             shm_state: ShmState::new::<Self>(&display_handle, vec![]),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             primary: crate::protocol::PrimarySelection::new(&display_handle),

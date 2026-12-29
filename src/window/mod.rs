@@ -85,6 +85,7 @@ enum RootSurface {
 struct WindowState {
     window: Window,
     mapping: Mapping,
+    urgent: bool,
     modes: mode::Modes,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
@@ -148,6 +149,7 @@ impl WindowRegistry {
             WindowState {
                 window: Window::new_wayland_window(surface),
                 mapping: Mapping::AwaitingCommit,
+                urgent: false,
                 modes: Default::default(),
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
@@ -168,12 +170,21 @@ impl WindowRegistry {
             .map(|state| state.toplevel().wl_surface().clone())
     }
 
-    pub(crate) fn activate(&self, previous: Option<WindowId>, focused: Option<WindowId>) {
+    pub(crate) fn mark_urgent(&mut self, id: WindowId) -> bool {
+        let state = self.windows.get_mut(&id).unwrap();
+        !std::mem::replace(&mut state.urgent, true)
+    }
+
+    pub(crate) fn activate(&mut self, previous: Option<WindowId>, focused: Option<WindowId>) {
         for id in [previous, focused].into_iter().flatten() {
-            if let Some(state) = self.windows.get(&id)
+            if let Some(state) = self.windows.get_mut(&id)
                 && matches!(state.mapping, Mapping::Mapped)
             {
-                state.window.set_activated(Some(id) == focused);
+                let active = Some(id) == focused;
+                if active {
+                    state.urgent = false;
+                }
+                state.window.set_activated(active);
                 state.toplevel().send_pending_configure();
             }
         }
