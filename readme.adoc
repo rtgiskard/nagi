@@ -133,6 +133,10 @@ left. Press Super+C to center a column explicitly.
 strings. The default repeat delay is 200 ms and the rate is 25 per second.
 Set `repeat-rate 0` to disable repeat.
 
+In applications that support Wayland primary selection, select text and
+middle-click in another window to paste it. This selection is independent
+of the regular clipboard. Nagi does not keep a copy after the source exits.
+
 For native Wayland text input, configure a trusted foreground input method.
 For example, with Fcitx 5 and a Chinese engine installed:
 

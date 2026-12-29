@@ -4,12 +4,14 @@ mod ime;
 mod layer;
 mod offer;
 pub(crate) mod presentation;
+mod primary;
 pub(crate) mod screencopy;
 mod xdg_shell;
 
 #[cfg(test)]
 pub(crate) use client::ClientState;
 pub(crate) use client::DeferredFocus;
+pub(crate) use primary::PrimarySelection;
 
 use offer::CheckedSource;
 use std::{
@@ -80,6 +82,7 @@ impl SeatHandler for Nagi {
             keys.entered();
         }
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
+        self.primary.focus(&self.display_handle, client.as_ref());
         set_data_device_focus(&self.display_handle, seat, client);
     }
 }

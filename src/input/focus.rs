@@ -1,6 +1,7 @@
 use crate::{scene::Target, state::Nagi, window::WindowId};
 use smithay::{
     backend::input::{KeyState, Keycode},
+    input::SeatHandler,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Serial,
     wayland::shell::wlr_layer::KeyboardInteractivity,
@@ -132,11 +133,7 @@ impl Nagi {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         if focus.is_none() {
             // Smithay reports keyboard entry but not the transition to None.
-            smithay::wayland::selection::data_device::set_data_device_focus(
-                &self.display_handle,
-                &self.seat,
-                None,
-            );
+            self.focus_changed(&self.seat.clone(), None);
         }
         keyboard.set_focus(self, focus, serial);
     }
