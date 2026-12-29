@@ -1,6 +1,6 @@
 mod press;
 
-use press::Press;
+pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
@@ -9,9 +9,13 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, keysyms},
-        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, RelativeMotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, PointerHandle,
+            RelativeMotionEvent,
+        },
     },
-    utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Size},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
 
 use crate::{action::Action, backend::Backend, layout::FocusDirection, scene::Hit, state::Nagi};
@@ -24,12 +28,38 @@ enum Refresh {
     Current,
 }
 
+struct HeldButton {
+    code: u32,
+    serial: Serial,
+    sequence: Serial,
+    recipient: Option<WlSurface>,
+}
+
 #[derive(Default)]
 pub struct PointerState {
     hit: Option<Hit>,
     refresh: Refresh,
     tablets_dirty: bool,
-    buttons: Vec<u32>,
+    buttons: Vec<HeldButton>,
+    // Only consulted inside the synchronous PointerHandle::button callback.
+    suppress_release: bool,
+}
+
+impl PointerState {
+    fn take_button(&mut self, code: u32) -> Option<HeldButton> {
+        let index = self.buttons.iter().position(|b| b.code == code)?;
+        Some(self.buttons.swap_remove(index))
+    }
+
+    // The initial press authorizes a drag. Other buttons in its chord can
+    // keep the grab alive, but cannot renew that authorization.
+    fn holds_press(&self, serial: Serial) -> bool {
+        self.buttons.iter().any(|b| b.serial == serial)
+    }
+
+    fn holds_sequence(&self, sequence: Serial) -> bool {
+        self.buttons.iter().any(|b| b.sequence == sequence)
+    }
 }
 
 pub(crate) fn clamp_pointer(
@@ -79,21 +109,24 @@ impl Nagi {
             self.refresh_tablets();
         }
         self.refresh_touch_drag();
+        self.sync_cursor_output();
     }
 
     pub(crate) fn press_start(
         &self,
-        pointer: &smithay::input::pointer::PointerHandle<Self>,
-        serial: smithay::utils::Serial,
+        pointer: &PointerHandle<Self>,
+        serial: Serial,
     ) -> Option<GrabStartData<Self>> {
         pointer.with_grab(|active, grab| {
-            let press = grab.downcast_ref::<Press>()?;
-            if active != serial || !self.pointer_state.buttons.contains(&press.start.button) {
+            let ButtonGrab::Press { start, .. } = grab.downcast_ref::<ButtonGrab>()? else {
+                return None;
+            };
+            if active != serial || !self.pointer_state.holds_press(serial) {
                 return None;
             }
-            let (origin, _) = press.start.focus.as_ref()?;
+            let (origin, _) = start.focus.as_ref()?;
             self.scene.surface_mapping(origin)?;
-            Some(press.start.clone())
+            Some(start.clone())
         })?
     }
 
@@ -137,20 +170,23 @@ impl Nagi {
 
     fn dispatch_pointer(
         &mut self,
-        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        pointer: &PointerHandle<Self>,
         location: Point<f64, Logical>,
         time: Option<InputTime>,
         relative: Option<RelativeMotionEvent>,
     ) {
+        self.move_pointer_icon(location);
         // Smithay discards dead grabs *inside* motion. Supply a fresh target
         // for the default grab that will receive that same event.
         let pressed = pointer.with_grab(|_, grab| {
-            grab.is::<Press>()
-                && grab
-                    .start_data()
-                    .focus
-                    .as_ref()
-                    .is_none_or(|(s, _)| s.alive())
+            matches!(
+                grab.downcast_ref::<ButtonGrab>(),
+                Some(ButtonGrab::Press { .. })
+            ) && grab
+                .start_data()
+                .focus
+                .as_ref()
+                .is_none_or(|(s, _)| s.alive())
         }) == Some(true);
         let hit = if pressed {
             None
@@ -175,6 +211,9 @@ impl Nagi {
                 !matches!(&self.drag, Some(crate::protocol::SeatDrag::Pointer(drag)) if !drag.allows(&h.surface))
             })
             .map(|h| (h.surface.clone(), h.event_offset));
+        if let Some(crate::protocol::SeatDrag::Pointer(drag)) = &mut self.drag {
+            drag.target_changed(target.as_ref().map(|(surface, _)| surface));
+        }
         let motion = MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
@@ -189,11 +228,7 @@ impl Nagi {
         pointer.frame(self);
     }
 
-    pub(crate) fn focus_input_window(
-        &mut self,
-        id: crate::window::WindowId,
-        serial: smithay::utils::Serial,
-    ) {
+    pub(crate) fn focus_input_window(&mut self, id: crate::window::WindowId, serial: Serial) {
         self.change_focus(serial, |layout| {
             layout.focused_window() != Some(id) && layout.focus_window(id)
         });
@@ -232,68 +267,108 @@ impl Nagi {
                 });
             }
             InputEvent::PointerButton { event, .. } => {
-                let button = event.button_code();
-                let pointer = self.seat.get_pointer().expect("pointer device");
                 self.refresh_pointer();
-                let serial = SERIAL_COUNTER.next_serial();
-                if event.state() == ButtonState::Pressed {
-                    if self.popup_grab.is_some()
-                        && self.dismiss_outside_popup(
-                            pointer.current_focus().as_ref(),
-                            serial,
-                            event.time(),
-                        )
-                    {
+                let pointer = self.seat.get_pointer().expect("pointer device");
+                let event = ButtonEvent {
+                    button: event.button_code(),
+                    state: event.state(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time(),
+                };
+                if event.state == ButtonState::Pressed {
+                    let recipient = pointer.current_focus();
+                    if self.dismiss_outside_popup(recipient.as_ref(), event.serial, event.time) {
                         return;
                     }
-                    self.pointer_state.buttons.push(button);
+                    let active = pointer.with_grab(|serial, _| serial);
+                    if active.is_none() {
+                        let hit = self.pointer_state.hit.as_ref();
+                        let grab = ButtonGrab::Press {
+                            sequence: event.serial,
+                            start: GrabStartData {
+                                focus: hit.map(|h| (h.surface.clone(), h.event_offset)),
+                                button: event.button,
+                                location: pointer.current_location(),
+                            },
+                            mapping: hit.map(|h| h.mapping),
+                            epoch: self.scene.geometry_epoch(),
+                        };
+                        pointer.set_grab(self, grab, event.serial, Focus::Keep);
+                        if let Some(hit) = &self.pointer_state.hit {
+                            self.focus_input_window(hit.window, event.serial);
+                        }
+                    }
+                    self.popup_trigger = recipient
+                        .as_ref()
+                        .and_then(|surface| self.scene.windows.owner(surface))
+                        .map(|window| (event.serial, window));
+                    self.pointer_state.buttons.push(HeldButton {
+                        code: event.button,
+                        serial: event.serial,
+                        sequence: active.unwrap_or(event.serial),
+                        recipient,
+                    });
+                    pointer.button(self, &event);
                 } else {
-                    let buttons = &mut self.pointer_state.buttons;
-                    let Some(index) = buttons.iter().position(|&b| b == button) else {
+                    let Some(button) = self.pointer_state.take_button(event.button) else {
                         return; // Consumed dismiss or already released on suspend.
                     };
-                    buttons.swap_remove(index);
-                }
-                if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
-                    let focus = self
-                        .pointer_state
-                        .hit
-                        .as_ref()
-                        .map(|hit| (hit.surface.clone(), hit.event_offset));
-                    let start = GrabStartData {
-                        focus,
-                        button: event.button_code(),
-                        location: pointer.current_location(),
-                    };
-                    let mapping = self.pointer_state.hit.as_ref().map(|h| h.mapping);
-                    let press = Press {
-                        start,
-                        mapping,
-                        epoch: self.scene.geometry_epoch(),
-                    };
-                    pointer.set_grab(self, press, serial, Focus::Keep);
-                    if let Some(hit) = &self.pointer_state.hit {
-                        self.focus_input_window(hit.window, serial);
+                    if self.pointer_state.buttons.is_empty() {
+                        self.check_pointer_drop();
                     }
+                    self.release_button(&pointer, button, &event);
                 }
-                if event.state() == ButtonState::Pressed && pointer.current_focus().is_some() {
-                    self.popup_trigger = Some(serial);
-                }
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button: event.button_code(),
-                        state: event.state(),
-                        serial,
-                        time: event.time(),
-                    },
-                );
                 self.sync_pointer_drag();
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => self.send_axis(axis_frame::<I>(&event, None)),
             _ => {}
         }
+    }
+
+    fn release_button(
+        &mut self,
+        pointer: &PointerHandle<Self>,
+        button: HeldButton,
+        event: &ButtonEvent,
+    ) {
+        // An explicit popup grab can transfer the release from a live parent
+        // to its menu (owner events). A dead owner never transfers a press.
+        let deliver = button.recipient.as_ref().is_some_and(|owner| {
+            owner.alive()
+                && pointer.current_focus().is_some_and(|focus| {
+                    *owner == focus
+                        || self.popup_grab.as_ref().is_some_and(|grab| {
+                            let root = grab.keyboard_grab_start_data().focus.as_ref().unwrap();
+                            crate::window::tree_root(owner).as_ref() == root
+                                && crate::window::tree_root(&focus).as_ref() == root
+                        })
+                })
+        });
+        // Smithay updates pressed_buttons *before* invoking the grab. If the
+        // original grab disappeared, intercept this one release rather than
+        // letting DefaultGrab send it to a newly entered client. A live DnD
+        // grab must always see the release, including the one ending a drop.
+        if !deliver
+            && !pointer
+                .with_grab(|_, grab| {
+                    grab.start_data()
+                        .focus
+                        .as_ref()
+                        .is_none_or(|(s, _)| s.alive())
+                })
+                .unwrap_or(false)
+        {
+            let discard = ButtonGrab::Discard(GrabStartData {
+                focus: None,
+                button: event.button,
+                location: pointer.current_location(),
+            });
+            pointer.set_grab(self, discard, event.serial, Focus::Keep);
+        }
+        self.pointer_state.suppress_release = !deliver;
+        pointer.button(self, event);
+        self.pointer_state.suppress_release = false;
     }
 
     pub(crate) fn suspend_input(&mut self) {
@@ -322,15 +397,13 @@ impl Nagi {
         self.consumed_keys.clear();
         let pointer = self.seat.get_pointer().expect("pointer device");
         while let Some(button) = self.pointer_state.buttons.pop() {
-            pointer.button(
-                self,
-                &ButtonEvent {
-                    button,
-                    state: ButtonState::Released,
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time,
-                },
-            );
+            let event = ButtonEvent {
+                button: button.code,
+                state: ButtonState::Released,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            self.release_button(&pointer, button, &event);
         }
         self.sync_pointer_drag();
         pointer.frame(self);
@@ -346,13 +419,14 @@ impl Nagi {
         let time = event.time();
         let pressed = event.state() == KeyState::Pressed;
         let direct = self.direct_session();
+        let mut filtered_press = false;
         let action = keyboard.input(
             self,
             code,
             event.state(),
             serial,
             time,
-            move |state, mods, key| {
+            |state, mods, key| {
                 if let Some(index) = state.consumed_keys.iter().position(|key| *key == code) {
                     if !pressed {
                         state.consumed_keys.swap_remove(index);
@@ -362,6 +436,7 @@ impl Nagi {
                 if !pressed {
                     return FilterResult::Forward;
                 }
+                filtered_press = true;
                 let sym = key.modified_sym();
                 if direct && mods.ctrl && mods.alt {
                     // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n.
@@ -376,7 +451,6 @@ impl Nagi {
                     state.consumed_keys.push(code);
                     return FilterResult::Intercept(None);
                 }
-                state.popup_trigger = Some(serial);
                 if state
                     .popup_grab
                     .as_ref()
@@ -409,6 +483,14 @@ impl Nagi {
                 }
             },
         );
+        // A popup keyboard grab can change focus while forwarding this key.
+        // Absorbed repeats never ran our filter; don't mint a serial for them.
+        if filtered_press && action.is_none() {
+            self.popup_trigger = keyboard
+                .current_focus()
+                .and_then(|surface| self.scene.windows.owner(&surface))
+                .map(|window| (serial, window));
+        }
         if let Some(action) = action.flatten() {
             self.execute_action(action);
         }
@@ -446,6 +528,30 @@ pub(crate) fn axis_frame<I: InputBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_orphan_does_not_hold_a_new_grab_or_renew_drag_authority() {
+        let held = |code, serial: u32, sequence: u32| HeldButton {
+            code,
+            serial: serial.into(),
+            sequence: sequence.into(),
+            recipient: None,
+        };
+        let mut pointer = PointerState::default();
+        pointer.buttons.push(held(1, 10, 10)); // Owner disappeared.
+        pointer.buttons.push(held(2, 20, 20));
+        pointer.buttons.push(held(3, 21, 20));
+        assert!(pointer.holds_press(20.into()));
+        pointer.take_button(2).unwrap();
+        assert!(pointer.holds_sequence(20.into()));
+        pointer.buttons.push(held(2, 22, 20));
+        assert!(!pointer.holds_press(20.into()));
+        pointer.take_button(3).unwrap();
+        pointer.take_button(2).unwrap();
+        assert!(!pointer.holds_sequence(20.into()));
+        assert_eq!(pointer.take_button(1).unwrap().serial, 10.into());
+        assert!(pointer.take_button(1).is_none());
+    }
 
     #[test]
     fn fine_wheel_steps_accumulate_independently_across_axes() {

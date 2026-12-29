@@ -3,19 +3,22 @@ use std::{any::Any, time::Instant};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     desktop::utils::with_surfaces_surface_tree,
+    input::pointer::CursorImageSurfaceData,
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         backend::ClientId,
-        protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
+        protocol::{wl_buffer, wl_data_device, wl_seat, wl_surface::WlSurface},
     },
     wayland::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
         compositor::{
             CompositorClientState, CompositorHandler, CompositorState, SUBSURFACE_ROLE,
-            SubsurfaceUserData, add_destruction_hook, get_parent, get_role, is_sync_subsurface,
-            with_states,
+            SubsurfaceUserData, SurfaceAttributes, add_destruction_hook, get_parent, get_role,
+            is_sync_subsurface, with_states,
         },
+        seat::CURSOR_IMAGE_ROLE,
+        selection::data_device::DND_ICON_ROLE,
         shell::xdg::XDG_POPUP_ROLE,
         shm::{ShmHandler, ShmState},
     },
@@ -26,7 +29,7 @@ use crate::{
     window::{SubsurfaceCount, WindowCommit, tree_root},
 };
 
-// As delegate_dispatch2!, with hooks for touch binding and subsurface unlink.
+// As delegate_dispatch2!, preserving request data that Smithay consumes.
 impl<I: Resource, U: GlobalDispatch2<I, Self>> GlobalDispatch<I, U> for Nagi {
     fn bind(
         state: &mut Self,
@@ -54,6 +57,21 @@ impl<I: Resource<Request: 'static>, U: Dispatch2<I, Self> + Any> Dispatch<I, U> 
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        // Smithay passes only the source (not origin) for non-local drags.
+        // Reject before it assigns an icon role or registers the source.
+        if let Some(wl_data_device::Request::StartDrag {
+            origin,
+            source,
+            serial,
+            ..
+        }) = (&request as &dyn Any).downcast_ref::<wl_data_device::Request>()
+            && !state.drag_origin_matches(origin, (*serial).into())
+        {
+            if let Some(source) = source {
+                source.cancelled();
+            }
+            return;
+        }
         let bind_touch = matches!(
             (&request as &dyn Any).downcast_ref::<wl_seat::Request>(),
             Some(wl_seat::Request::GetTouch { .. })
@@ -126,12 +144,48 @@ impl CompositorHandler for Nagi {
             }
         } else {
             on_commit_buffer_handler::<Self>(surface);
-            if get_role(surface) == Some(XDG_POPUP_ROLE) {
-                self.handle_popup_commit(surface);
-            }
-            if let Some(id) = self.scene.windows.owner(surface) {
-                redraw = self.update_window_tree(id);
-            }
+            let delta = match get_role(surface) {
+                Some(XDG_POPUP_ROLE) => {
+                    self.handle_popup_commit(surface);
+                    None
+                }
+                Some(CURSOR_IMAGE_ROLE | super::TABLET_CURSOR_ROLE) => {
+                    with_states(surface, |states| {
+                        if let Some(delta) = states
+                            .cached_state
+                            .get::<SurfaceAttributes>()
+                            .current()
+                            .buffer_delta
+                            .take()
+                        {
+                            let mut image = states
+                                .data_map
+                                .get::<CursorImageSurfaceData>()
+                                .expect("cursor role")
+                                .lock()
+                                .unwrap();
+                            image.hotspot.x = image.hotspot.x.saturating_sub(delta.x);
+                            image.hotspot.y = image.hotspot.y.saturating_sub(delta.y);
+                        }
+                    });
+                    None
+                }
+                Some(DND_ICON_ROLE) => with_states(surface, |states| {
+                    states
+                        .cached_state
+                        .get::<SurfaceAttributes>()
+                        .current()
+                        .buffer_delta
+                        .take()
+                }),
+                _ => None,
+            };
+            let root = tree_root(surface);
+            redraw = if let Some(id) = self.scene.windows.id_for_surface(&root) {
+                self.update_window_tree(id)
+            } else {
+                self.scene.overlay_changed(&root, delta)
+            };
             None
         };
         if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
@@ -149,6 +203,15 @@ impl CompositorHandler for Nagi {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.fractional_surfaces.remove(surface);
+        if self
+            .scene
+            .drag_icon()
+            .is_some_and(|icon| &icon.surface == surface)
+        {
+            self.end_icon();
+        } else if self.scene.overlay_surfaces().any(|s| s == surface) {
+            self.scene.set_cursor_tree(None);
+        }
         if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend
             && direct.cursor_destroyed(surface)
         {
@@ -174,6 +237,34 @@ impl CompositorHandler for Nagi {
 }
 
 impl Nagi {
+    fn drag_origin_matches(&self, origin: &WlSurface, serial: smithay::utils::Serial) -> bool {
+        if self.drag.is_some() || self.popup_grab.is_some() {
+            return false;
+        }
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.with_grab(|active, grab| {
+                active == serial
+                    && grab
+                        .start_data()
+                        .focus
+                        .as_ref()
+                        .is_some_and(|(s, _)| s == origin)
+            }) == Some(true)
+        {
+            return true;
+        }
+        self.seat.get_touch().and_then(|touch| {
+            touch.with_grab(|active, grab| {
+                active == serial
+                    && grab
+                        .start_data()
+                        .focus
+                        .as_ref()
+                        .is_some_and(|(s, _)| s == origin)
+            })
+        }) == Some(true)
+    }
+
     pub(super) fn leave_surface_tree(&self, surface: &WlSurface) {
         if let Some(output) = self.scene.output() {
             with_surfaces_surface_tree(surface, |child, _| output.leave(child));
@@ -190,9 +281,7 @@ impl Nagi {
             if self.update_window_tree(id) {
                 self.request_redraw();
             }
-        } else if let Some(crate::backend::Backend::Drm(direct)) = &self.backend
-            && direct.cursor_surface() == Some(root.as_ref())
-        {
+        } else if self.scene.overlay_changed(&root, None) {
             self.request_redraw();
         }
     }

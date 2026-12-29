@@ -6,7 +6,7 @@ use smithay::{
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
         find_popup_root_surface,
     },
-    input::pointer::Focus,
+    input::pointer::{Focus, MotionEvent},
     reexports::wayland_server::{
         Resource, Weak,
         protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
@@ -19,6 +19,7 @@ use smithay::{
 };
 
 use crate::{
+    input::ButtonGrab,
     state::Nagi,
     window::{WindowId, tree_root},
 };
@@ -104,10 +105,10 @@ impl XdgShellHandler for Nagi {
             surface.send_popup_done();
             return;
         };
+        let owner = self.scene.windows.id_for_surface(&root);
         if !self.seat.owns(&seat)
-            || self.popup_trigger != Some(serial)
-            || self.scene.windows.id_for_surface(&root) != self.scene.layout.focused_window()
-            || self.scene.layout.focused_window().is_none()
+            || !owner.is_some_and(|id| self.popup_trigger == Some((serial, id)))
+            || owner != self.scene.layout.focused_window()
             || self.drag.is_some()
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);
@@ -124,7 +125,8 @@ impl XdgShellHandler for Nagi {
                 keyboard.unset_grab(self);
             }
             if let Some(pointer) = self.seat.get_pointer() {
-                pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+                let popup = ButtonGrab::Popup(PopupPointerGrab::new(&grab));
+                pointer.set_grab(self, popup, serial, Focus::Keep);
             }
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
             keyboard.set_focus(
@@ -260,6 +262,9 @@ impl Nagi {
     }
 
     fn dismiss_grab(&mut self, serial: Serial, time: InputTime) {
+        // The outside click is consumed, so neither focus nor a new trigger
+        // necessarily replaces the authorization for this menu chain.
+        self.popup_trigger = None;
         let mut grab = self.popup_grab.take().unwrap();
         let root = grab.keyboard_grab_start_data().focus.clone().unwrap();
         let before = PopupManager::popups_for_surface(&root);
@@ -269,24 +274,34 @@ impl Nagi {
     }
 
     fn cleanup_popup_grab(&mut self) {
-        if self
-            .popup_grab
-            .as_ref()
-            .is_some_and(|grab| grab.has_ended())
+        if let Some(grab) = &self.popup_grab
+            && grab.has_ended()
         {
+            // A client closing its last popup may already have received a
+            // new press for a different menu. Retire only the used serial.
+            if self.popup_trigger.is_some_and(|(s, _)| s == grab.serial()) {
+                self.popup_trigger = None;
+            }
             self.popup_grab = None;
             self.unset_popup_pointer(SERIAL_COUNTER.next_serial(), InputTime::now());
         }
     }
 
     fn unset_popup_pointer(&mut self, serial: Serial, time: InputTime) {
-        // Unsetting restores keyboard and pending pointer focus, but Smithay
-        // doesn't frame that enter if the pointer never moves again.
+        // Public unset_grab restores pending_focus, which can still point at
+        // the dismissed menu. End from inside the grab without restoring it;
+        // hit-test once the current scene update (possibly unmap) is complete.
         if let Some(pointer) = self.seat.get_pointer()
-            && pointer.with_grab(|_, g| g.is::<PopupPointerGrab<Self>>()) == Some(true)
+            && pointer.with_grab(|_, g| {
+                matches!(g.downcast_ref::<ButtonGrab>(), Some(ButtonGrab::Popup(_)))
+            }) == Some(true)
         {
-            pointer.unset_grab(self, serial, time);
-            pointer.frame(self);
+            let motion = MotionEvent {
+                location: pointer.current_location(),
+                serial,
+                time,
+            };
+            pointer.motion(self, None, &motion);
         }
         self.invalidate_pointer();
     }

@@ -1,7 +1,7 @@
-//! Implicit pointer grab. Keep the recipient fixed, not its position on a
-//! moving workspace. Smithay still owns buttons, serials and grab replacement.
+//! Filter releases at the grab boundary, after Smithay has updated the seat.
 use crate::state::Nagi;
 use smithay::{
+    desktop::PopupPointerGrab,
     input::pointer::{self, GrabStartData, MotionEvent, PointerGrab, PointerInnerHandle},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
@@ -10,10 +10,15 @@ use smithay::{
 type Target = Option<(WlSurface, Point<f64, Logical>)>;
 type Handle<'a> = PointerInnerHandle<'a, Nagi>;
 
-pub(super) struct Press {
-    pub start: GrabStartData<Nagi>,
-    pub mapping: Option<crate::scene::SurfaceMapping>,
-    pub epoch: u64,
+pub(crate) enum ButtonGrab {
+    Press {
+        sequence: smithay::utils::Serial,
+        start: GrabStartData<Nagi>,
+        mapping: Option<crate::scene::SurfaceMapping>,
+        epoch: u64,
+    },
+    Popup(PopupPointerGrab<Nagi>),
+    Discard(GrabStartData<Nagi>),
 }
 
 macro_rules! forward_gestures {
@@ -24,14 +29,35 @@ macro_rules! forward_gestures {
     )*};
 }
 
-impl PointerGrab<Nagi> for Press {
-    fn motion(&mut self, data: &mut Nagi, handle: &mut Handle<'_>, _: Target, event: &MotionEvent) {
-        let target = self.start.focus.as_ref().and_then(|(surface, _)| {
-            if self.epoch != data.scene.geometry_epoch() {
-                self.mapping = data.scene.surface_mapping(surface);
-                self.epoch = data.scene.geometry_epoch();
+impl PointerGrab<Nagi> for ButtonGrab {
+    fn motion(
+        &mut self,
+        data: &mut Nagi,
+        handle: &mut Handle<'_>,
+        focus: Target,
+        event: &MotionEvent,
+    ) {
+        let (start, mapping, epoch) = match self {
+            Self::Popup(_) if data.popup_grab.is_none() => {
+                handle.unset_grab(self, data, event.serial, event.time, false);
+                return;
             }
-            Some((surface.clone(), self.mapping?.offset(event.location)))
+            Self::Popup(grab) => return grab.motion(data, handle, focus, event),
+            Self::Discard(_) => unreachable!("synchronous release only"),
+            Self::Press {
+                start,
+                mapping,
+                epoch,
+                ..
+            } => (start, mapping, epoch),
+        };
+        // Keep the recipient fixed, not its position on a moving workspace.
+        let target = start.focus.as_ref().and_then(|(surface, _)| {
+            if *epoch != data.scene.geometry_epoch() {
+                *mapping = data.scene.surface_mapping(surface);
+                *epoch = data.scene.geometry_epoch();
+            }
+            Some((surface.clone(), (*mapping)?.offset(event.location)))
         });
         if event.location != handle.current_location() || target != handle.current_focus() {
             handle.motion(data, target, event);
@@ -49,10 +75,27 @@ impl PointerGrab<Nagi> for Press {
     }
 
     fn button(&mut self, data: &mut Nagi, handle: &mut Handle<'_>, event: &pointer::ButtonEvent) {
-        handle.button(data, event);
-        if handle.current_pressed().is_empty() {
-            handle.unset_grab(self, data, event.serial, event.time, false);
+        let forward = !data.pointer_state.suppress_release;
+        match self {
+            Self::Popup(grab) => {
+                if forward {
+                    grab.button(data, handle, event);
+                }
+                return;
+            }
+            Self::Press { sequence, .. } => {
+                if forward {
+                    handle.button(data, event);
+                }
+                // Stale holds from a previous grab cannot extend this one.
+                if data.pointer_state.holds_sequence(*sequence) {
+                    return;
+                }
+            }
+            Self::Discard(_) => {}
         }
+        // In particular, a discarded release must not restore pending_focus.
+        handle.unset_grab(self, data, event.serial, event.time, false);
     }
 
     fn axis(&mut self, data: &mut Nagi, handle: &mut Handle<'_>, frame: pointer::AxisFrame) {
@@ -75,10 +118,25 @@ impl PointerGrab<Nagi> for Press {
     }
 
     fn start_data(&self) -> &GrabStartData<Nagi> {
-        &self.start
+        match self {
+            Self::Press { start, .. } | Self::Discard(start) => start,
+            Self::Popup(grab) => grab.start_data(),
+        }
     }
 
     fn unset(&mut self, data: &mut Nagi) {
-        data.invalidate_pointer();
+        match self {
+            Self::Press { .. } => {
+                if matches!(data.drag, Some(crate::protocol::SeatDrag::Pointer(_))) {
+                    // DnD owns these buttons now, including after cancellation.
+                    for button in &mut data.pointer_state.buttons {
+                        button.recipient = None;
+                    }
+                }
+                data.invalidate_pointer();
+            }
+            Self::Popup(grab) => grab.unset(data),
+            Self::Discard(_) => {}
+        }
     }
 }

@@ -1,5 +1,6 @@
 mod client;
 mod compositor;
+mod offer;
 pub(crate) mod presentation;
 pub(crate) mod screencopy;
 mod xdg_shell;
@@ -7,7 +8,16 @@ mod xdg_shell;
 #[cfg(test)]
 pub(crate) use client::ClientState;
 
-use std::any::Any;
+use offer::CheckedSource;
+use std::{
+    any::Any,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub(crate) const TABLET_CURSOR_ROLE: &str = "zwp_tablet_tool_v2_cursor";
 
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, input::InputTime, renderer::ImportDma},
@@ -20,7 +30,7 @@ use smithay::{
         Client, Resource,
         protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
     },
-    utils::{IsAlive, SERIAL_COUNTER, Serial},
+    utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Serial},
     wayland::{
         compositor::CompositorClientState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
@@ -102,6 +112,8 @@ pub(crate) enum SeatDrag {
 pub(crate) struct Drag {
     origin: WlSurface,
     source: Option<WlDataSource>,
+    target: Option<WlSurface>,
+    rejected: Option<Arc<AtomicBool>>,
 }
 
 impl Drag {
@@ -117,7 +129,28 @@ impl Drag {
             }
             None
         };
-        Some(Self { origin, source })
+        let rejected = source.as_ref().map(|_| Arc::new(AtomicBool::new(false)));
+        Some(Self {
+            origin,
+            source,
+            target: None,
+            rejected,
+        })
+    }
+
+    pub(crate) fn target_changed(&mut self, target: Option<&WlSurface>) {
+        if let Some(rejected) = &self.rejected
+            && self.target.as_ref() != target
+        {
+            rejected.store(false, Ordering::Relaxed);
+            self.target = target.cloned();
+        }
+    }
+
+    pub(crate) fn rejected(&self) -> bool {
+        self.rejected
+            .as_ref()
+            .is_some_and(|r| r.load(Ordering::Relaxed))
     }
 
     pub(crate) fn allows(&self, target: &WlSurface) -> bool {
@@ -130,6 +163,30 @@ impl Drag {
 }
 
 impl Nagi {
+    pub(crate) fn move_pointer_icon(&mut self, position: Point<f64, Logical>) {
+        if matches!(self.drag, Some(SeatDrag::Pointer(_))) && self.scene.move_icon(position) {
+            self.request_redraw();
+        }
+    }
+
+    fn end_icon(&mut self) {
+        if self.scene.end_icon() {
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn check_pointer_drop(&mut self) {
+        if matches!(&self.drag, Some(SeatDrag::Pointer(drag)) if drag.rejected()) {
+            let pointer = self.seat.get_pointer().expect("pointer device");
+            let event = smithay::input::pointer::MotionEvent {
+                location: pointer.current_location(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            };
+            pointer.motion(self, None, &event);
+        }
+    }
+
     pub(crate) fn touch_drag(&self) -> Option<&Drag> {
         match &self.drag {
             Some(SeatDrag::Touch(drag)) => Some(drag),
@@ -142,6 +199,7 @@ impl Nagi {
             return false;
         }
         self.drag = None;
+        self.end_icon();
         self.touch_drag_dirty = false;
         true
     }
@@ -160,8 +218,8 @@ impl Nagi {
         };
         let pointer = self.seat.get_pointer().expect("pointer device");
         if pointer.with_grab(|_, grab| {
-            grab.is::<DnDGrab<Self, WlDataSource, WlSurface>>()
-                || grab.is::<DnDGrab<Self, WlSurface, WlSurface>>()
+            grab.is::<DnDGrab<Self, CheckedSource<WlDataSource>, WlSurface>>()
+                || grab.is::<DnDGrab<Self, CheckedSource<WlSurface>, WlSurface>>()
         }) == Some(true)
         {
             if !cancel && drag.alive() {
@@ -180,6 +238,7 @@ impl Nagi {
         }
         // A client-local drag may have suppressed the actual pointer target.
         self.drag = None;
+        self.end_icon();
         self.invalidate_pointer();
     }
 }
@@ -190,7 +249,7 @@ impl WaylandDndGrabHandler for Nagi {
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
-        _icon: Option<WlSurface>,
+        icon: Option<WlSurface>,
         seat: Seat<Self>,
         serial: Serial,
         kind: GrabType,
@@ -216,6 +275,14 @@ impl WaylandDndGrabHandler for Nagi {
                     source.cancel();
                     return;
                 };
+                if let Some(icon) = icon {
+                    self.scene.start_icon(icon, pointer.current_location());
+                    self.request_redraw();
+                }
+                let source = CheckedSource {
+                    source,
+                    rejected: drag.rejected.clone(),
+                };
                 self.drag = Some(SeatDrag::Pointer(drag));
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Clear);
@@ -236,6 +303,14 @@ impl WaylandDndGrabHandler for Nagi {
                 else {
                     source.cancel();
                     return;
+                };
+                if let Some(icon) = icon {
+                    self.scene.start_icon(icon, start.location);
+                    self.request_redraw();
+                }
+                let source = CheckedSource {
+                    source,
+                    rejected: drag.rejected.clone(),
                 };
                 self.drag = Some(SeatDrag::Touch(drag));
                 self.touch_drag_dirty = true;

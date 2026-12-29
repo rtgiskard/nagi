@@ -30,7 +30,7 @@ pub struct Nagi {
     pub pointer_state: PointerState,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Self>>,
-    pub popup_trigger: Option<smithay::utils::Serial>,
+    pub popup_trigger: Option<(smithay::utils::Serial, crate::window::WindowId)>,
     pub(crate) drag: Option<crate::protocol::SeatDrag>,
     pub(crate) touch_drag_dirty: bool,
     pub compositor_state: CompositorState,

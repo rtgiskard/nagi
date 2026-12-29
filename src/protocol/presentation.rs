@@ -4,7 +4,10 @@ use smithay::{
         OutputPresentationFeedback, surface_presentation_feedback_flags_from_states,
         surface_primary_scanout_output, update_surface_primary_scanout_output,
     },
-    desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
+    desktop::utils::{
+        send_frames_surface_tree, take_presentation_feedback_surface_tree,
+        with_surfaces_surface_tree,
+    },
     input::pointer::CursorImageStatus,
     output::Output,
     reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -21,9 +24,7 @@ impl Nagi {
         for window in self.scene.feedback_windows(false) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
-        if let Some(crate::backend::Backend::Drm(direct)) = &self.backend
-            && let Some(surface) = direct.cursor_surface()
-        {
+        for surface in self.scene.overlay_surfaces() {
             send_frames_surface_tree(
                 surface,
                 output,
@@ -77,8 +78,8 @@ pub(crate) fn collect_feedback(
     cursor: &CursorImageStatus,
 ) -> (OutputPresentationFeedback, bool) {
     let mut feedback = OutputPresentationFeedback::new(output);
-    let mut pending = false;
-    let mut visit =
+    let pending = std::cell::Cell::new(false);
+    let primary =
         |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
          states: &smithay::wayland::compositor::SurfaceData| {
             let primary = update_surface_primary_scanout_output(
@@ -91,27 +92,31 @@ pub(crate) fn collect_feedback(
                 // still keep the previous output alive for late binds.
                 |_, _, presented, _| presented,
             );
-            if !pending && primary.as_ref() == Some(output) {
-                pending = !states
-                    .cached_state
-                    .get::<SurfaceAttributes>()
-                    .current()
-                    .frame_callbacks
-                    .is_empty();
+            if !pending.get() && primary.as_ref() == Some(output) {
+                pending.set(
+                    !states
+                        .cached_state
+                        .get::<SurfaceAttributes>()
+                        .current()
+                        .frame_callbacks
+                        .is_empty(),
+                );
             }
+            primary
         };
     if let CursorImageStatus::Surface(surface) = cursor {
-        with_surfaces_surface_tree(surface, &mut visit);
+        with_surfaces_surface_tree(surface, |s, states| {
+            primary(s, states);
+        });
+    }
+    let flags = |surface: &_, _: &_| {
+        surface_presentation_feedback_flags_from_states(surface, None, render_states)
+    };
+    if let Some(icon) = scene.drag_icon() {
+        take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
     }
     for window in scene.feedback_windows(true) {
-        window.with_surfaces(&mut visit);
-        window.take_presentation_feedback(
-            &mut feedback,
-            surface_primary_scanout_output,
-            |surface, _| {
-                surface_presentation_feedback_flags_from_states(surface, None, render_states)
-            },
-        );
+        window.take_presentation_feedback(&mut feedback, primary, flags);
     }
-    (feedback, pending)
+    (feedback, pending.get())
 }

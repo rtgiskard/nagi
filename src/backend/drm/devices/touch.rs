@@ -239,7 +239,15 @@ impl Nagi {
             .contacts
             .0
             .push((event.clone(), device));
-        self.popup_trigger = Some(event.serial);
+        self.popup_trigger = touch
+            .with_grab(|_, grab| {
+                let (target, _) = grab.start_data().focus.as_ref()?;
+                self.scene
+                    .windows
+                    .owner(target)
+                    .map(|window| (event.serial, window))
+            })
+            .flatten();
         touch.down(self, None, &event);
     }
 
@@ -277,6 +285,12 @@ impl Nagi {
                 .filter(|h| drag.allows(&h.surface))
                 .map(|h| (h.surface, h.event_offset))
         });
+        if let Some(crate::protocol::SeatDrag::Touch(drag)) = &mut self.drag {
+            drag.target_changed(focus.as_ref().map(|(surface, _)| surface));
+            if self.scene.move_icon(location) {
+                self.request_redraw();
+            }
+        }
         self.touch_drag_dirty = false;
         touch.motion(
             self,
@@ -305,6 +319,11 @@ impl Nagi {
         let slot = Some(slot).into();
         if self.direct().devices.contacts.release(slot) {
             let touch = self.seat.get_touch().expect("active touch");
+            if self.touch_drag().is_some_and(|drag| drag.rejected()) {
+                touch.cancel(self);
+                self.end_touch_drag();
+                return;
+            }
             touch.up(
                 self,
                 &UpEvent {

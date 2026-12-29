@@ -1,3 +1,4 @@
+mod overlay;
 mod surfaces;
 pub(crate) use surfaces::{SurfaceMapping, trees};
 
@@ -48,6 +49,8 @@ pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
     output: Option<Output>,
+    cursor: Option<overlay::Overlay>,
+    icon: Option<overlay::Overlay>,
     bounds: Option<Rectangle<i32, Physical>>,
     scale: f64,
     period: Duration,
@@ -291,6 +294,9 @@ impl Scene {
     }
 
     pub fn set_output(&mut self, output: &Output) {
+        for overlay in self.overlays_mut() {
+            overlay.dirty = true;
+        }
         self.scale = output.current_scale().fractional_scale();
         let mode = output.current_mode().expect("configured output");
         self.scroll = None;
@@ -450,6 +456,11 @@ impl Scene {
     }
 
     pub fn sync_outputs(&mut self) {
+        if let (Some(output), Some(bounds)) = (&self.output, self.bounds) {
+            for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
+                overlay.sync(output, bounds, self.scale);
+            }
+        }
         let all = std::mem::take(&mut self.overlap_dirty);
         let local_changes = std::mem::take(&mut self.local_changes);
         if !all && !local_changes {
@@ -501,6 +512,9 @@ impl Scene {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        for overlay in self.overlays_mut() {
+            overlay.leave(output);
+        }
         for window in self.windows() {
             window.with_surfaces(|surface, _| output.leave(surface));
         }

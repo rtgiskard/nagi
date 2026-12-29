@@ -20,7 +20,7 @@ use smithay::{
     utils::{Point, user_data::UserDataMap},
     wayland::{
         Dispatch2, GlobalDispatch2,
-        compositor::{self, SurfaceAttributes, with_states},
+        compositor::{self, with_states},
     },
 };
 
@@ -288,60 +288,24 @@ impl Dispatch2<ZwpTabletToolV2, Nagi> for TabletData {
 
 struct CursorOwner(ObjectId);
 
-#[derive(Debug, PartialEq)]
-enum Claim {
-    First,
-    Repeat,
-    Conflict,
-}
-
-fn claim_cursor(data: &UserDataMap, tool: ObjectId) -> Claim {
+fn claim_cursor(data: &UserDataMap, tool: ObjectId) -> bool {
     if let Some(owner) = data.get::<CursorOwner>() {
-        return if owner.0 == tool {
-            Claim::Repeat
-        } else {
-            Claim::Conflict
-        };
+        return owner.0 == tool;
     }
     data.insert_if_missing_threadsafe(|| CursorOwner(tool));
-    Claim::First
+    true
 }
 
 fn cursor_role(surface: &WlSurface, tool: &ZwpTabletToolV2) -> bool {
     // give_role also succeeds when the same role was assigned previously.
-    if compositor::give_role(surface, "zwp_tablet_tool_v2_cursor").is_err() {
+    if compositor::give_role(surface, crate::protocol::TABLET_CURSOR_ROLE).is_err() {
         return false;
     }
-    match with_states(surface, |states| claim_cursor(&states.data_map, tool.id())) {
-        Claim::Conflict => return false,
-        Claim::Repeat => return true,
-        Claim::First => (),
-    }
-    compositor::add_post_commit_hook::<Nagi, _>(surface, |_, _, surface| {
-        with_states(surface, |states| {
-            if let Some(delta) = states
-                .cached_state
-                .get::<SurfaceAttributes>()
-                .current()
-                .buffer_delta
-                .take()
-            {
-                let mut image = states
-                    .data_map
-                    .get::<CursorImageSurfaceData>()
-                    .unwrap()
-                    .lock()
-                    .unwrap();
-                image.hotspot.x = image.hotspot.x.saturating_sub(delta.x);
-                image.hotspot.y = image.hotspot.y.saturating_sub(delta.y);
-            }
-        });
-    });
-    true
+    with_states(surface, |states| claim_cursor(&states.data_map, tool.id()))
 }
 
 #[test]
-fn cursor_claim_is_permanent_and_only_first_claim_needs_a_hook() {
+fn cursor_claim_is_permanent_and_exclusive_to_one_tool() {
     use smithay::reexports::wayland_server::Display;
     use std::{os::unix::net::UnixStream, sync::Arc};
 
@@ -357,8 +321,8 @@ fn cursor_claim_is_permanent_and_only_first_claim_needs_a_hook() {
     let first = tool();
     let second = tool();
     let data = UserDataMap::default();
-    assert_eq!(claim_cursor(&data, first.id()), Claim::First);
-    assert_eq!(claim_cursor(&data, first.id()), Claim::Repeat);
-    assert_eq!(claim_cursor(&data, second.id()), Claim::Conflict);
-    assert_eq!(claim_cursor(&data, first.id()), Claim::Repeat);
+    assert!(claim_cursor(&data, first.id()));
+    assert!(claim_cursor(&data, first.id()));
+    assert!(!claim_cursor(&data, second.id()));
+    assert!(claim_cursor(&data, first.id()));
 }

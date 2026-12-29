@@ -17,11 +17,45 @@ use smithay::{
     output::Output,
     reexports::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
-        wayland_server::{Resource, backend::ObjectId},
+        wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     },
     utils::{Buffer, Logical, Point, Rectangle, Size, Transform},
     wayland::compositor::with_states,
 };
+
+fn surface_origin(surface: &WlSurface, location: Point<f64, Logical>) -> Point<f64, Logical> {
+    let hotspot = with_states(surface, |state| {
+        state
+            .data_map
+            .get::<CursorImageSurfaceData>()
+            .expect("cursor role")
+            .lock()
+            .unwrap()
+            .hotspot
+    });
+    location - hotspot.to_f64()
+}
+
+impl crate::state::Nagi {
+    pub(crate) fn sync_cursor_output(&mut self) {
+        let cursor = match &self.backend {
+            Some(crate::backend::Backend::Drm(direct)) => direct.cursor_surface().map(|surface| {
+                let location = direct.devices.tablets.pen().map_or_else(
+                    || {
+                        self.seat
+                            .get_pointer()
+                            .expect("seat pointer")
+                            .current_location()
+                    },
+                    |pen| pen.position,
+                );
+                (surface, surface_origin(surface, location))
+            }),
+            _ => None,
+        };
+        self.scene.set_cursor_tree(cursor);
+    }
+}
 
 // Smithay copies the entire SHM buffer when the source starts at (0, 0)
 // and is unscaled. Compare in buffer pixels, before output scaling.
@@ -124,16 +158,7 @@ impl Cursor {
                 .into(),
             ),
             CursorImageStatus::Surface(surface) => {
-                let hotspot = with_states(surface, |state| {
-                    state
-                        .data_map
-                        .get::<CursorImageSurfaceData>()
-                        .expect("cursor role")
-                        .lock()
-                        .unwrap()
-                        .hotspot
-                });
-                let origin = (location - hotspot.to_f64()).to_physical_precise_round(scale);
+                let origin = surface_origin(surface, location).to_physical_precise_round(scale);
                 elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
                     renderer,
                     surface,
