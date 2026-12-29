@@ -1,15 +1,25 @@
 use std::{
+    collections::{HashMap, HashSet},
     env,
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
+    rc::Rc,
 };
 
+use crate::protocol::cursor::ICONS;
 use resvg::usvg;
 use smithay::{
     input::pointer::CursorIcon,
     reexports::rustix::fs::{Mode, OFlags, open},
 };
+
+const MAX_THEMES: usize = 32;
+const MAX_SVG_BYTES: u64 = 1024 * 1024;
+
+pub(super) struct Theme {
+    icons: HashMap<CursorIcon, Rc<Source>>,
+}
 
 pub(super) struct Source {
     pub tree: usvg::Tree,
@@ -17,25 +27,72 @@ pub(super) struct Source {
     pub hotspot: (f64, f64),
 }
 
-impl Source {
+impl Theme {
     pub fn load(theme: Option<&str>) -> Self {
+        let mut icons = HashMap::with_capacity(ICONS.len());
         if let Some(name) = theme {
-            if let Some(source) = resolve(name, &roots()) {
-                return source;
+            resolve_all(name, &roots(), &mut icons);
+            if !icons.contains_key(&CursorIcon::Default) {
+                eprintln!(
+                    "nagi: no usable SVG arrow in cursor theme {name:?}; using built-in arrow"
+                );
             }
-            eprintln!("nagi: no usable SVG arrow in cursor theme {name:?}; using built-in arrow");
         }
-        Self {
-            tree: usvg::Tree::from_str(
-                include_str!("../../../../resources/cursor/default.svg"),
-                &usvg::Options::default(),
-            )
-            .expect("invalid built-in cursor SVG"),
-            nominal: 16.,
-            hotspot: (4., 2.),
+        let mut builtins = HashMap::new();
+        for icon in ICONS {
+            icons.entry(icon).or_insert_with(|| {
+                let (name, svg, hotspot) = builtin(icon);
+                builtins
+                    .entry(name)
+                    .or_insert_with(|| {
+                        Rc::new(Source {
+                            tree: usvg::Tree::from_str(svg, &usvg::Options::default())
+                                .expect("invalid built-in cursor SVG"),
+                            nominal: 16.,
+                            hotspot,
+                        })
+                    })
+                    .clone()
+            });
         }
+        Self { icons }
     }
 
+    pub fn source(&self, icon: CursorIcon) -> &Source {
+        &self.icons[&icon]
+    }
+}
+
+fn builtin(icon: CursorIcon) -> (&'static str, &'static str, (f64, f64)) {
+    use CursorIcon::*;
+    macro_rules! asset {
+        ($name:literal, $x:literal, $y:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../../../resources/cursor/", $name, ".svg")),
+                ($x, $y),
+            )
+        };
+    }
+    match icon {
+        Progress | Wait => asset!("wait", 8., 8.),
+        NoDrop | NotAllowed => asset!("not-allowed", 8., 8.),
+        ZoomIn => asset!("zoom", 6., 6.),
+        ZoomOut => asset!("zoom-out", 6., 6.),
+        Pointer | Grab | Grabbing => asset!("hand", 6., 2.),
+        Text => asset!("text", 8., 8.),
+        VerticalText => asset!("text-horizontal", 8., 8.),
+        Crosshair | Cell => asset!("crosshair", 8., 8.),
+        Move | AllScroll | AllResize => asset!("move", 8., 8.),
+        EResize | WResize | EwResize | ColResize => asset!("resize-ew", 8., 8.),
+        NResize | SResize | NsResize | RowResize => asset!("resize-ns", 8., 8.),
+        NeResize | SwResize | NeswResize => asset!("resize-nesw", 8., 8.),
+        NwResize | SeResize | NwseResize => asset!("resize-nwse", 8., 8.),
+        _ => asset!("default", 4., 2.),
+    }
+}
+
+impl Source {
     fn read(dir: &Path) -> Option<Self> {
         let text = read_text(&dir.join("metadata.json"), 64 * 1024)?;
         let metadata: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -52,7 +109,7 @@ impl Source {
         if nominal <= 0. {
             return None;
         }
-        let svg = read_text(&dir.join(file), 1024 * 1024)?;
+        let svg = read_text(&dir.join(file), MAX_SVG_BYTES)?;
         let options = usvg::Options {
             image_href_resolver: usvg::ImageHrefResolver {
                 resolve_data: Box::new(|_, _, _| None),
@@ -70,7 +127,7 @@ impl Source {
                 hotspot.1.abs(),
             ]
             .into_iter()
-            .any(|v| v / nominal > 16.)
+            .any(|v| !v.is_finite() || v / nominal > 16.)
         {
             return None;
         }
@@ -128,8 +185,6 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
-const MAX_THEMES: usize = 32;
-
 fn inherit(dir: &Path, themes: &mut Vec<PathBuf>) {
     let Some(index) = read_text(&dir.join("index.theme"), 64 * 1024) else {
         return;
@@ -160,36 +215,47 @@ fn inherit(dir: &Path, themes: &mut Vec<PathBuf>) {
     }
 }
 
-fn lookup(dir: &Path, themes: &mut Vec<PathBuf>) -> Option<Source> {
-    let icon = CursorIcon::Default;
+fn lookup_all(dir: &Path, themes: &mut Vec<PathBuf>, icons: &mut HashMap<CursorIcon, Rc<Source>>) {
     let scalable = dir.join("cursors_scalable");
-    for alias in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
-        if let Some(source) = Source::read(&scalable.join(alias)) {
-            return Some(source);
+    if scalable.is_dir() {
+        for icon in ICONS {
+            if icons.contains_key(&icon) {
+                continue;
+            }
+            for alias in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
+                if let Some(source) = Source::read(&scalable.join(alias)) {
+                    icons.insert(icon, Rc::new(source));
+                    break;
+                }
+            }
         }
     }
     if themes.len() < MAX_THEMES {
         inherit(dir, themes);
     }
-    None
 }
 
-fn resolve(name: &str, roots: &[PathBuf]) -> Option<Source> {
-    // Breadth first: exhaust the selected theme before following inheritance.
+fn resolve_all(name: &str, roots: &[PathBuf], icons: &mut HashMap<CursorIcon, Rc<Source>>) {
+    // Exhaust each theme across all roots before following inheritance.
     let mut themes = vec![PathBuf::from(name)];
+    let mut seen = HashSet::new();
     let mut i = 0;
     while let Some(name) = themes.get(i).cloned() {
         i += 1;
-        let source = if name.is_absolute() {
-            lookup(&name, &mut themes)
+        if name.is_absolute() {
+            if seen.insert(name.clone()) {
+                lookup_all(&name, &mut themes, icons);
+            }
         } else {
-            roots
-                .iter()
-                .find_map(|root| lookup(&root.join(&name), &mut themes))
-        };
-        if source.is_some() {
-            return source;
+            for root in roots {
+                let path = root.join(&name);
+                if seen.insert(path.clone()) {
+                    lookup_all(&path, &mut themes, icons);
+                }
+            }
+        }
+        if icons.len() == ICONS.len() {
+            break;
         }
     }
-    None
 }

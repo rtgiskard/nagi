@@ -3,7 +3,7 @@ mod tests;
 
 use smithay::{
     backend::input::TabletToolDescriptor,
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     reexports::{
         wayland_protocols::wp::tablet::zv2::server::{
             zwp_tablet_manager_v2::{self, ZwpTabletManagerV2},
@@ -208,6 +208,51 @@ impl Tablets {
     }
 }
 
+impl Nagi {
+    pub(crate) fn set_tool_shape(&mut self, tool: &ZwpTabletToolV2, serial: u32, icon: CursorIcon) {
+        self.set_tool_cursor(tool, serial, || {
+            Some((CursorImageStatus::Named(icon), false))
+        });
+    }
+
+    fn set_tool_cursor(
+        &mut self,
+        resource: &ZwpTabletToolV2,
+        serial: u32,
+        image: impl FnOnce() -> Option<(CursorImageStatus, bool)>,
+    ) {
+        let direct = self.direct();
+        let Some((tool, i, visible)) = direct.devices.tablets.instance_mut(resource) else {
+            return;
+        };
+        let Some(pen) = &mut tool.pen else { return };
+        if pen.set_cursor(&tool.instances[i], serial, image) && visible {
+            direct.request_redraw();
+        }
+    }
+}
+
+impl super::Pen {
+    fn set_cursor(
+        &mut self,
+        instance: &Instance,
+        serial: u32,
+        image: impl FnOnce() -> Option<(CursorImageStatus, bool)>,
+    ) -> bool {
+        // Check proximity before even assigning a cursor role to a surface.
+        if instance.entered != Some(serial) {
+            return false;
+        }
+        let Some((image, hotspot_changed)) = image() else {
+            return false;
+        };
+        let changed = hotspot_changed || self.cursor.image != image;
+        self.cursor.image = image;
+        self.cursor_owner = Some(instance.resource.id());
+        changed
+    }
+}
+
 impl Dispatch2<ZwpTabletToolV2, Nagi> for TabletData {
     fn request(
         &self,
@@ -227,29 +272,23 @@ impl Dispatch2<ZwpTabletToolV2, Nagi> for TabletData {
         else {
             return;
         };
-        let direct = state.direct();
-        let Some((tool, i, visible)) = direct.devices.tablets.instance_mut(resource) else {
-            return;
-        };
-        let Some(pen) = &mut tool.pen else { return };
-        if tool.instances[i].entered != Some(serial) {
-            return;
-        }
-        let mut hotspot_changed = false;
-        let image = if let Some(surface) = surface {
+        state.set_tool_cursor(resource, serial, || {
+            let Some(surface) = surface else {
+                return Some((CursorImageStatus::Hidden, false));
+            };
             if !cursor_role(&surface, resource) {
                 resource.post_error(
                     zwp_tablet_tool_v2::Error::Role,
                     "surface already has another role or tool",
                 );
-                return;
+                return None;
             }
             let scale = crate::protocol::client_compositor_state(client).client_scale();
             let hotspot = Point::from((hotspot_x, hotspot_y))
                 .to_f64()
                 .downscale(scale)
                 .to_i32_round();
-            hotspot_changed = with_states(&surface, |states| {
+            let hotspot_changed = with_states(&surface, |states| {
                 let mut image = states
                     .data_map
                     .get_or_insert_threadsafe(CursorImageSurfaceData::default)
@@ -257,16 +296,8 @@ impl Dispatch2<ZwpTabletToolV2, Nagi> for TabletData {
                     .unwrap();
                 std::mem::replace(&mut image.hotspot, hotspot) != hotspot
             });
-            CursorImageStatus::Surface(surface)
-        } else {
-            CursorImageStatus::Hidden
-        };
-        let changed = hotspot_changed || pen.cursor.image != image;
-        pen.cursor.image = image;
-        pen.cursor_owner = Some(resource.id());
-        if visible && changed {
-            direct.request_redraw();
-        }
+            Some((CursorImageStatus::Surface(surface), hotspot_changed))
+        });
     }
 
     fn destroyed(&self, state: &mut Nagi, _: ClientId, resource: &ZwpTabletToolV2) {

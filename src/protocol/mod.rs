@@ -1,5 +1,6 @@
 mod client;
 mod compositor;
+pub(crate) mod cursor;
 mod ime;
 mod layer;
 mod offer;
@@ -73,8 +74,22 @@ impl SeatHandler for Nagi {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
-        if let Some(crate::backend::Backend::Drm(backend)) = &mut self.backend {
-            backend.set_cursor(image);
+        use crate::backend::Backend;
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        match &mut self.backend {
+            Some(Backend::Drm(backend)) => backend.set_cursor(image),
+            Some(Backend::Winit(backend)) => {
+                let window = backend.window();
+                let icon = match image {
+                    CursorImageStatus::Hidden => return window.set_cursor_visible(false),
+                    CursorImageStatus::Named(icon) => icon,
+                    // Nested sessions use the host cursor, not a client buffer.
+                    CursorImageStatus::Surface(_) => CursorIcon::Default,
+                };
+                window.set_cursor(icon.into());
+                window.set_cursor_visible(true);
+            }
+            None => {}
         }
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {

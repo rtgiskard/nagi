@@ -71,6 +71,7 @@ impl Nagi {
             keyboard.repeat_rate.into(),
         )?;
         seat.add_pointer();
+        crate::protocol::cursor::register(&display_handle);
         let has_input_method = config.startup.input_method.is_some();
         if has_input_method {
             Self::register_input_method(&display_handle);

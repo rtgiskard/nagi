@@ -280,9 +280,9 @@ unless an actual use case requires independent lifecycle or persistence.
 [[DEC-006]]
 === DEC-006: Vector cursors are a first-class rendering capability
 
-Status: direct sessions rasterize the configured SVG arrow or embedded fallback
-at the output scale and share one raster between pointer and tablet tools.
-See link:../readme.adoc#_drm_cursor[DRM cursor settings].
+Status: direct sessions rasterize named SVG shapes at the output scale.
+The pointer and tablet tools share the same theme and raster cache.
+See link:../readme.adoc#_cursor[cursor settings].
 
 Nagi only needs the SVG cursor behavior already present in the local niri fork.
 The default embedded cursor should use the same SVG asset and rendering path as

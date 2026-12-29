@@ -245,20 +245,24 @@ be nonempty and have no leading or trailing whitespace.
   during setup, Nagi warns and retries at fixed refresh. Nagi rechecks the
   display's capability when the driver reports a connector change.
 
-=== DRM cursor
+=== Cursor
+
+Applications can request standard pointer and tablet pen shapes through the
+Wayland cursor shape protocol. In a nested session, the host draws named
+pointer shapes and uses its default arrow for custom cursor surfaces.
 
 `cursor.size` sets the nominal size in logical pixels (1–255, default 24).
-Direct sessions scale the arrow and hotspot together, limiting the raster to
+Direct sessions scale each shape and hotspot together, limiting the raster to
 512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
 Nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`,
 the input method and programs launched at startup or by shortcuts.
 
 `cursor.theme` selects a theme by name or absolute directory. Nagi looks in
 `XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
-`index.theme` inheritance. It uses the first frame of the scalable SVG arrow
-(`cursors_scalable/default/metadata.json` or an alias), not bitmap cursors.
-Omit the theme to use the embedded niri arrow. An unavailable or invalid SVG
-arrow also falls back to the embedded arrow with a warning.
+`index.theme` inheritance. It uses the first frame of each scalable SVG
+shape (for example `cursors_scalable/text/metadata.json` or an alias), not
+bitmap cursors. Missing or invalid shapes use built-in artwork. Omit the
+theme to use the built-in set, including the niri arrow.
 
 `drm.cursor` controls cursor presentation in direct sessions only.
 

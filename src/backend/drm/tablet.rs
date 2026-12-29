@@ -277,6 +277,10 @@ fn hidden_pen_masks_pointer_and_movement_until_visibility_changes() {
         contact: Contact::default(),
     };
     let shown = pointer.presentation(Some(&pen));
+    pen.cursor.image = CursorImageStatus::Named(smithay::input::pointer::CursorIcon::Crosshair);
+    assert!(shown != pointer.presentation(Some(&pen)));
+    pen.reset_cursor();
+    assert!(shown == pointer.presentation(Some(&pen)));
     pen.position.x += 1.;
     assert!(shown != pointer.presentation(Some(&pen)));
     pen.cursor.image = CursorImageStatus::Hidden;

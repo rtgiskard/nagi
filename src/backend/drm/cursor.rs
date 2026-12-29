@@ -18,7 +18,7 @@ use smithay::{
         },
     },
     desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree},
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
@@ -27,7 +27,10 @@ use smithay::{
     utils::{Logical, Physical, Point, Transform},
     wayland::compositor::with_states,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{RefCell, RefMut},
+    rc::Rc,
+};
 
 fn surface_origin(surface: &WlSurface, location: Point<f64, Logical>) -> Point<f64, Logical> {
     let hotspot = with_states(surface, |state| {
@@ -69,34 +72,40 @@ impl crate::state::Nagi {
 pub(super) enum Presentation {
     Hidden,
     Pointer,
-    Pen(Point<f64, Logical>, Option<ObjectId>),
+    PenShape(Point<f64, Logical>, CursorIcon),
+    PenSurface(Point<f64, Logical>, ObjectId),
 }
 
 pub(super) struct Cursor {
     pub image: CursorImageStatus,
-    arrow: Rc<Arrow>,
+    shapes: Rc<Shapes>,
 }
 
-struct Arrow {
-    source: theme::Source,
+struct Shapes {
+    theme: theme::Theme,
     size: u8,
-    raster: RefCell<Option<Raster>>,
+    rasters: RefCell<Vec<Raster>>,
 }
+
+// Keep a few recent icon/scale pairs warm without retaining one large buffer per icon forever.
+const MAX_RASTERS: usize = 8;
 
 struct Raster {
+    icon: CursorIcon,
     scale: f64,
     hotspot: Point<i32, Physical>,
     buffer: MemoryRenderBuffer,
 }
 
-impl Arrow {
-    fn rasterize(&self, scale: f64) -> Raster {
-        let svg = &self.source.tree;
+impl Shapes {
+    fn rasterize(&self, icon: CursorIcon, scale: f64) -> Raster {
+        let source = self.theme.source(icon);
+        let svg = &source.tree;
         let size = svg.size();
         let target = (f64::from(self.size) * scale).round().max(1.);
-        // Limit the shared ARGB raster to 1 MiB, preserving the aspect ratio and hotspot.
+        // Limit each shared ARGB raster to 1 MiB, preserving its aspect ratio and hotspot.
         let factor =
-            (target / self.source.nominal).min(512. / f64::from(size.width().max(size.height())));
+            (target / source.nominal).min(512. / f64::from(size.width().max(size.height())));
         let dimension = |v: f32| (f64::from(v) * factor).ceil().clamp(1., 512.) as i32;
         let (w, h) = (dimension(size.width()), dimension(size.height()));
         let mut memory = MemoryBuffer::new(Fourcc::Argb8888, (w, h));
@@ -110,12 +119,33 @@ impl Arrow {
         for pixel in memory.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
-        let (x, y) = self.source.hotspot;
+        let (x, y) = source.hotspot;
         Raster {
+            icon,
             scale,
             hotspot: ((x * factor).round() as i32, (y * factor).round() as i32).into(),
             buffer: MemoryRenderBuffer::from_memory(memory, 1, Transform::Normal, None),
         }
+    }
+
+    fn raster(&self, icon: CursorIcon, scale: f64) -> RefMut<'_, Raster> {
+        RefMut::map(self.rasters.borrow_mut(), |cache| {
+            if let Some(i) = cache
+                .iter()
+                .rposition(|r| r.icon == icon && r.scale == scale)
+            {
+                // The most recent shape is last; constant work on ordinary motion.
+                if i + 1 != cache.len() {
+                    cache[i..].rotate_left(1);
+                }
+            } else {
+                if cache.len() == MAX_RASTERS {
+                    cache.remove(0);
+                }
+                cache.push(self.rasterize(icon, scale));
+            }
+            cache.last_mut().unwrap()
+        })
     }
 }
 
@@ -123,10 +153,10 @@ impl Cursor {
     pub fn new(config: &crate::config::CursorConfig) -> Self {
         Self {
             image: CursorImageStatus::default_named(),
-            arrow: Rc::new(Arrow {
-                source: theme::Source::load(config.theme.as_deref()),
+            shapes: Rc::new(Shapes {
+                theme: theme::Theme::load(config.theme.as_deref()),
                 size: config.size,
-                raster: RefCell::default(),
+                rasters: RefCell::default(),
             }),
         }
     }
@@ -135,8 +165,8 @@ impl Cursor {
         match pen {
             Some(pen) => match &pen.cursor.image {
                 CursorImageStatus::Hidden => Presentation::Hidden,
-                CursorImageStatus::Named(_) => Presentation::Pen(pen.position, None),
-                CursorImageStatus::Surface(s) => Presentation::Pen(pen.position, Some(s.id())),
+                CursorImageStatus::Named(icon) => Presentation::PenShape(pen.position, *icon),
+                CursorImageStatus::Surface(s) => Presentation::PenSurface(pen.position, s.id()),
             },
             None if matches!(self.image, CursorImageStatus::Hidden) => Presentation::Hidden,
             None => Presentation::Pointer,
@@ -146,7 +176,7 @@ impl Cursor {
     pub fn for_tool(&self) -> Self {
         Self {
             image: CursorImageStatus::default_named(),
-            arrow: self.arrow.clone(),
+            shapes: self.shapes.clone(),
         }
     }
 
@@ -159,15 +189,11 @@ impl Cursor {
     ) -> Result<()> {
         match &self.image {
             CursorImageStatus::Hidden => (),
-            CursorImageStatus::Named(_) => {
-                let mut cache = self.arrow.raster.borrow_mut();
-                let arrow = match &*cache {
-                    Some(arrow) if arrow.scale == scale => arrow,
-                    _ => cache.insert(self.arrow.rasterize(scale)),
-                };
-                let origin = location.to_physical_precise_round::<_, i32>(scale) - arrow.hotspot;
+            CursorImageStatus::Named(icon) => {
+                let raster = self.shapes.raster(*icon, scale);
+                let origin = location.to_physical_precise_round::<_, i32>(scale) - raster.hotspot;
                 elements.push(
-                    PhysicalCursorElement::from_buffer(renderer, origin, &arrow.buffer)?.into(),
+                    PhysicalCursorElement::from_buffer(renderer, origin, &raster.buffer)?.into(),
                 );
             }
             CursorImageStatus::Surface(surface) => {
@@ -249,9 +275,21 @@ mod tests {
             theme: Some(child.to_str().unwrap().into()),
             size: 32,
         };
+        let text = parent.join("cursors_scalable/xterm");
+        fs::create_dir(&text).unwrap();
+        fs::copy(dir.join("metadata.json"), text.join("metadata.json")).unwrap();
+        fs::copy(dir.join("arrow.svg"), text.join("arrow.svg")).unwrap();
         let cursor = Cursor::new(&config);
         fs::remove_dir_all(root).unwrap();
-        let mut raster = cursor.arrow.rasterize(1.25);
+        assert_eq!(
+            cursor.shapes.raster(CursorIcon::Text, 1.25).hotspot,
+            (10, 8).into()
+        );
+        assert_eq!(
+            cursor.shapes.raster(CursorIcon::Crosshair, 1.25).hotspot,
+            (20, 20).into()
+        );
+        let mut raster = cursor.shapes.raster(CursorIcon::Default, 1.25);
         assert_eq!(raster.hotspot, (10, 8).into());
         raster
             .buffer
@@ -262,7 +300,55 @@ mod tests {
                 Ok::<_, std::convert::Infallible>(Vec::new())
             })
             .unwrap();
-        let fallback = Cursor::new(&config).arrow.rasterize(1.25);
+        let fallback = Cursor::new(&config)
+            .shapes
+            .rasterize(CursorIcon::Default, 1.25);
         assert_eq!(fallback.hotspot, (10, 5).into());
+    }
+
+    #[test]
+    fn named_fallbacks_have_distinct_shapes_and_fractional_hotspots() {
+        let cursor = Cursor::new(&CursorConfig::default());
+        let coverage = |icon| {
+            let mut raster = cursor.shapes.raster(icon, 1.25);
+            assert_eq!(raster.hotspot, (15, 15).into());
+            let mut ink = [0; 2];
+            raster
+                .buffer
+                .render()
+                .draw(|pixels| {
+                    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                        if pixel[3] != 0 {
+                            let x = index % 30;
+                            let y = index / 30;
+                            if x < 10 && y < 10 {
+                                ink[0] += 1;
+                            }
+                            if x > 20 && y < 10 {
+                                ink[1] += 1;
+                            }
+                        }
+                    }
+                    Ok::<_, std::convert::Infallible>(Vec::new())
+                })
+                .unwrap();
+            ink
+        };
+        let [nw, ne] = coverage(CursorIcon::NwseResize);
+        assert!(nw > 0 && ne == 0);
+        let [nw, ne] = coverage(CursorIcon::NeswResize);
+        assert!(ne > 0 && nw == 0);
+        assert_eq!(
+            cursor.shapes.raster(CursorIcon::Text, 1.).hotspot,
+            (12, 12).into()
+        );
+        assert_eq!(
+            cursor
+                .for_tool()
+                .shapes
+                .raster(CursorIcon::Text, 1.25)
+                .hotspot,
+            (15, 15).into()
+        );
     }
 }

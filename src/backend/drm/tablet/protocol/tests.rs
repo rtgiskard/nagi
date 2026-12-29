@@ -198,8 +198,10 @@ fn stationary_pen_tracks_scrolling_and_replays_only_absolute_state_after_unmap()
         }),
     );
     let entered = instances[0].entered.unwrap();
-    pen.cursor_owner = Some(resource.id());
-    pen.cursor.image = CursorImageStatus::Hidden;
+    assert!(pen.set_cursor(&instances[0], entered, || Some((
+        CursorImageStatus::Hidden,
+        false
+    ))));
     let wire = flush(&mut display, &mut socket);
     assert!(
         events(&wire, &resource)
@@ -235,7 +237,17 @@ fn stationary_pen_tracks_scrolling_and_replays_only_absolute_state_after_unmap()
         motion(Some((second.clone(), (3., 2.).into()))),
         None,
     );
-    assert_ne!(instances[0].entered.unwrap(), entered);
+    let next = instances[0].entered.unwrap();
+    assert_ne!(next, entered);
+    let shape = || Some((CursorImageStatus::Named(CursorIcon::Crosshair), false));
+    assert!(!pen.set_cursor(&instances[0], entered, shape));
+    assert_eq!(pen.cursor.image, CursorImageStatus::default_named());
+    assert!(pen.set_cursor(&instances[0], next, shape));
+    assert_eq!(
+        pen.cursor.image,
+        CursorImageStatus::Named(CursorIcon::Crosshair)
+    );
+    assert_eq!(pen.cursor_owner, Some(resource.id()));
     let wire = flush(&mut display, &mut socket);
     let packets = events(&wire, &resource);
     assert_eq!(
