@@ -6,12 +6,18 @@ use crate::{
     window::Mode,
 };
 
-pub(super) fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
+pub(super) fn resolve(
+    keys: &crate::config::keybinds::Keybinds,
+    mods: &ModifiersState,
+    raw: u32,
+) -> Option<Action> {
     // Ignore Caps Lock and Num Lock, but never steal alternate-level input.
-    if mods.alt || mods.iso_level3_shift || mods.iso_level5_shift {
+    if !mods.logo || mods.alt || mods.iso_level3_shift || mods.iso_level5_shift {
         return None;
     }
-
+    if let Some(action) = keys.lookup(mods, raw) {
+        return *action;
+    }
     let direction = match raw {
         keysyms::KEY_Left => Some(FocusDirection::Left),
         keysyms::KEY_Right => Some(FocusDirection::Right),
@@ -20,18 +26,15 @@ pub(super) fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
         _ => None,
     };
     if let Some(direction) = direction {
-        return match (mods.logo, mods.ctrl, mods.shift) {
-            (_, false, false) => Some(Action::Focus(direction)),
-            (true, true, false) => Some(Action::Move(direction)),
+        return match (mods.ctrl, mods.shift) {
+            (false, false) => Some(Action::Focus(direction)),
+            (true, false) => Some(Action::Move(direction)),
             _ => None,
         };
     }
 
-    if !mods.logo {
-        return (raw == keysyms::KEY_Escape && !mods.ctrl && !mods.shift)
-            .then_some(Action::CloseFocused);
-    }
     Some(match (mods.ctrl, mods.shift, raw) {
+        (false, false, keysyms::KEY_q) => Action::CloseFocused,
         (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
             Action::Workspace {
                 down: raw == keysyms::KEY_Page_Down,
@@ -70,6 +73,10 @@ mod tests {
     use super::*;
     use keysyms::*;
 
+    fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
+        resolve(&Default::default(), mods, raw)
+    }
+
     #[test]
     fn locks_do_not_change_shortcuts_but_extra_modifiers_belong_to_clients() {
         let mut mods = ModifiersState {
@@ -78,8 +85,8 @@ mod tests {
             ..Default::default()
         };
         let focus = Some(Action::Focus(FocusDirection::Left));
-        assert_eq!(action(&mods, KEY_Left), focus);
-        assert_eq!(action(&mods, KEY_Escape), Some(Action::CloseFocused));
+        assert_eq!(action(&mods, KEY_Left), None);
+        assert_eq!(action(&mods, KEY_Escape), None);
         mods.ctrl = true;
         assert_eq!(action(&mods, KEY_Left), None);
         assert_eq!(action(&mods, KEY_Escape), None);

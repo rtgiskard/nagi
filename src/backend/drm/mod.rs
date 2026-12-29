@@ -232,7 +232,7 @@ pub(super) fn init(
     };
     state.backend = Some(Backend::Drm(Box::new(Direct {
         events: handle,
-        cursor: Cursor::new(&config.cursor),
+        cursor: Cursor::new(&state.cursor_config),
         devices: devices::Devices::default(),
         config,
         active: None,

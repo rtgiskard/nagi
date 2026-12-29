@@ -81,6 +81,31 @@ drm {
 }
 ----
 
+=== Keyboard shortcuts
+
+Window shortcuts use Super so that applications receive ordinary arrows and
+Escape. Super+arrows changes focus and Super+Q requests close. Override
+individual link:doc/28_development.adoc#window-actions[default shortcuts]
+without replacing the others:
+
+[source,kdl]
+----
+keybinds {
+    Super+Return spawn "foot"
+    Super+h focus-column left
+    Super+Shift+h set-column-width "-10%"
+    Super+q unbind
+}
+----
+
+Use Super, optionally Ctrl and Shift, and an unshifted XKB key name such as
+`Return` or `equal`. `unbind` passes that combination to the application.
+Write the action and its argument separately. Use plain decimal numbers for
+absolute pixel sizes. Quote percentages and signed
+changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
+separate string arguments, without shell expansion. It starts the program on
+Nagi's Wayland display. No terminal is assumed or launched by default.
+
 === Scrolling layout
 
 [source,kdl]

@@ -9,6 +9,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     CloseFocused,
+    Spawn(crate::config::keybinds::Program),
     SetMode(Mode, Option<bool>),
     SetFloating(Option<bool>),
     SwitchLayer,
@@ -131,6 +132,17 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
         match action {
+            Action::Spawn(program) => {
+                let mut command = self.keybinds.command(program);
+                command
+                    .stdin(std::process::Stdio::null())
+                    .env_remove("DISPLAY");
+                if let Err(error) = self.launch(&mut command, false) {
+                    eprintln!("nagi: launching {:?}: {error}", command.get_program());
+                    return false;
+                }
+                return true;
+            }
             Action::SetMode(mode, enable) => {
                 return self.scene.layout.focused_window().is_some_and(|id| {
                     enable != Some(self.scene.windows.mode_enabled(id, mode))

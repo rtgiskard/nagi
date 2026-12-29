@@ -35,9 +35,10 @@ Two default columns fit side by side including gaps and margins. By default,
 focus centers a column, so its neighbors may be only partly visible. A column wider
 than the display aligns to the left instead.
 
-Use the arrow keys to switch columns or move between rows, and Escape to
-request that the focused window close. While a popup holds the keyboard grab, these keys go to the
-popup instead. Clicking or touching outside the grabbing client dismisses
+Use Super+arrows to switch columns or move between rows and Super+Q to
+request that the focused window close. Unmodified arrow keys and Escape go
+to the application. While a popup holds the keyboard grab, shortcuts go to
+the popup instead. Clicking or touching outside the grabbing client dismisses
 its menus without activating the window underneath. The next click or touch
 works normally. Unmapping a submenu returns keyboard focus to its parent.
 
@@ -74,9 +75,9 @@ popup before sending actions.
 [cols="2,3,4",options="header"]
 |===
 |Binding |Action |Effect
-|Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
-|Up / Down |`focus-window up`, `focus-window down` |Select another row.
-|Escape |`close-window` |Request close.
+|Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
+|Super+Up / Down |`focus-window up`, `focus-window down` |Select another row.
+|Super+Q |`close-window` |Request close.
 |Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
 |Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
 |Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.

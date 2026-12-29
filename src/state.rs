@@ -42,18 +42,21 @@ pub struct Nagi {
     pub seat_state: SeatState<Self>,
     pub seat: Seat<Self>,
     pub consumed_keys: Vec<smithay::backend::input::Keycode>,
+    pub keybinds: crate::config::keybinds::Keybinds,
+    pub cursor_config: crate::config::CursorConfig,
 }
 
 impl Nagi {
     pub fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
-        keyboard: &crate::config::input::Keyboard,
+        config: &mut crate::config::Config,
     ) -> crate::Result<Self> {
         let display_handle = display.handle();
         let socket_name = Self::init_wayland_listener(display, event_loop)?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
+        let keyboard = &config.input.keyboard;
         seat.add_keyboard(
             keyboard.xkb_config(),
             keyboard.repeat_delay.into(),
@@ -98,6 +101,8 @@ impl Nagi {
             seat_state,
             seat,
             consumed_keys: Vec::new(),
+            keybinds: std::mem::take(&mut config.keybinds),
+            cursor_config: std::mem::take(&mut config.cursor),
         })
     }
 }

@@ -462,7 +462,7 @@ impl Nagi {
                 {
                     return FilterResult::Forward;
                 }
-                if let Some(action) = bindings::action(mods, raw) {
+                if let Some(action) = bindings::resolve(&state.keybinds, mods, raw) {
                     state.popup_trigger = None;
                     state.consumed_keys.push(code);
                     FilterResult::Intercept(Some(action))

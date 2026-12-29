@@ -167,14 +167,38 @@ impl<'a> Setting<'a> {
         Ok(())
     }
 
-    fn arguments<const N: usize>(self) -> Result<&'a [KdlEntry; N]> {
+    fn positional(self) -> Result<&'a [KdlEntry]> {
         if let Some(key) = self.0.entries().iter().find_map(KdlEntry::name) {
             return Err(error(
                 key.span(),
                 format!("unexpected property `{}`", key.value()),
             ));
         }
-        self.0.entries().try_into().map_err(|_| {
+        Ok(self.0.entries())
+    }
+
+    pub fn binding(self) -> Result<(&'a str, &'a [KdlEntry])> {
+        self.leaf()?;
+        let Some((action, args)) = self.positional()?.split_first() else {
+            return Err(self.invalid("expected an action, spawn or unbind"));
+        };
+        Ok((string(action)?, args))
+    }
+
+    pub fn command(self, words: impl Iterator<Item = Result<&'a str>>) -> Result<Vec<String>> {
+        let args = words
+            .map(|word| word.map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        if args.first().is_none_or(|s| s.trim().is_empty())
+            || args.iter().any(|arg| arg.contains('\0'))
+        {
+            return Err(self.invalid("expected a program and optional arguments without NUL bytes"));
+        }
+        Ok(args)
+    }
+
+    fn arguments<const N: usize>(self) -> Result<&'a [KdlEntry; N]> {
+        self.positional()?.try_into().map_err(|_| {
             let span = self
                 .0
                 .entries()
@@ -332,7 +356,7 @@ impl<'a> Setting<'a> {
     }
 }
 
-fn string(entry: &KdlEntry) -> Result<&str> {
+pub(super) fn string(entry: &KdlEntry) -> Result<&str> {
     entry
         .value()
         .as_string()

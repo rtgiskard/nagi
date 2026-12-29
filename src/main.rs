@@ -77,15 +77,9 @@ fn invalid(message: &str) -> ExitCode {
 }
 
 fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
-    let config = config::Config::load()?;
-    if let Some(cmd) = &mut command {
-        cmd.env("XCURSOR_SIZE", config.cursor.size.to_string());
-        if let Some(theme) = &config.cursor.theme {
-            cmd.env("XCURSOR_THEME", theme);
-        }
-    }
+    let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
-    let mut state = Nagi::new(&mut event_loop, Display::new()?, &config.input.keyboard)?;
+    let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
     state.scene.layout.options = config.layout;
     backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
@@ -96,22 +90,12 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     }
     // libseat may activate asynchronously. Only launch after successful
     // initialization and the initial DRM draw, never again on VT resume.
-    let handle = event_loop.handle();
     let mut launch = |state: &Nagi| -> Result<()> {
         if let Some(cmd) = &mut command
             && state.failure.is_none()
             && !matches!(&state.backend, Some(backend::Backend::Drm(d)) if !d.has_scanout())
         {
-            let mut child = StartupChild(spawn(cmd, state)?);
-            let pid = Pid::from_child(&child.0);
-            let fd = pidfd_open(pid, PidfdFlags::empty())?;
-            handle.insert_source(
-                Generic::new(fd, Interest::READ, Mode::Level),
-                move |_, _, _| {
-                    child.0.wait()?;
-                    Ok(PostAction::Remove)
-                },
-            )?;
+            state.launch(cmd, true)?;
             command = None;
         }
         Ok(())
@@ -126,12 +110,41 @@ fn run(mut command: Option<Command>, settings: Option<benchmark::Settings>) -> R
     state.failure.take().map_or(Ok(()), Err)
 }
 
-// The event source owns the child, including during registration and shutdown.
-struct StartupChild(std::process::Child);
+impl Nagi {
+    fn launch(&self, command: &mut Command, startup: bool) -> Result<()> {
+        command.env("XCURSOR_SIZE", self.cursor_config.size.to_string());
+        if let Some(theme) = &self.cursor_config.theme {
+            command.env("XCURSOR_THEME", theme);
+        }
+        let mut child = SessionChild {
+            process: spawn(command, self)?,
+            startup: true,
+        };
+        let fd = pidfd_open(Pid::from_child(&child.process), PidfdFlags::empty())?;
+        // Only the startup command is tied to compositor shutdown. Applications
+        // launched by the user may have unsaved work or outlive the connection.
+        child.startup = startup;
+        self.events.insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            move |_, _, _| {
+                child.process.wait()?;
+                Ok(PostAction::Remove)
+            },
+        )?;
+        Ok(())
+    }
+}
 
-impl Drop for StartupChild {
+struct SessionChild {
+    process: std::process::Child,
+    startup: bool,
+}
+
+impl Drop for SessionChild {
     fn drop(&mut self) {
-        if let Err(error) = stop(&mut self.0) {
+        if self.startup
+            && let Err(error) = stop(&mut self.process)
+        {
             eprintln!("nagi: stopping startup command: {error}");
         }
     }
