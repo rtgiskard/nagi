@@ -1,10 +1,9 @@
 use super::{ButtonGrab, Nagi};
-use crate::{
-    layout::{Drag, Edges},
-    window::WindowId,
-};
+use crate::{layout::Edges, window::WindowId};
 use smithay::{
-    input::pointer::{ButtonEvent, Focus, GrabStartData, PointerHandle},
+    input::pointer::{
+        ButtonEvent, CursorIcon, CursorImageStatus, Focus, GrabStartData, PointerHandle,
+    },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::wl_seat::WlSeat,
@@ -13,15 +12,23 @@ use smithay::{
     wayland::shell::xdg::ToplevelSurface,
 };
 
-pub(super) struct WindowDrag {
-    id: WindowId,
-    drag: Drag,
-    resizing: bool,
+fn drag_icon(edges: Option<Edges>) -> CursorIcon {
+    use CursorIcon::*;
+    let Some(e) = edges else { return Grabbing };
+    match (e.left || e.right, e.top || e.bottom) {
+        (true, true) if e.left == e.top => NwseResize,
+        (true, true) => NeswResize,
+        (true, false) => EwResize,
+        (false, true) => NsResize,
+        (false, false) => unreachable!("empty resize rejected by layout"),
+    }
 }
 
 impl super::PointerState {
     pub(crate) fn resizing(&self) -> bool {
-        self.window_drag.as_ref().is_some_and(|grab| grab.resizing)
+        self.window_drag
+            .as_ref()
+            .is_some_and(|drag| drag.edges.is_some())
     }
 }
 
@@ -156,12 +163,9 @@ impl Nagi {
         // The compositor owns the remaining chord, even if the window vanishes.
         start.focus = None;
         pointer.set_grab(self, ButtonGrab::Window(start), serial, Focus::Clear);
-        self.pointer_state.window_drag = Some(WindowDrag {
-            id,
-            drag,
-            resizing: edges.is_some(),
-        });
-        if edges.is_some() {
+        self.set_pointer_image(CursorImageStatus::Named(drag_icon(drag.edges)));
+        self.pointer_state.window_drag = Some(drag);
+        if drag.edges.is_some() {
             self.scene.windows.set_resizing(id, true);
         }
         if !self.scene.layout.floating_active() && self.scene.scrolling() {
@@ -177,10 +181,10 @@ impl Nagi {
             return;
         };
         let layout = &mut self.scene.layout;
-        if !layout.update_drag(&grab.drag, delta) {
+        if !layout.update_drag(grab, delta) {
             return;
         }
-        if grab.resizing {
+        if grab.edges.is_some() {
             let id = grab.id;
             let column = layout.active_column();
             if layout.floating_active() {
@@ -194,12 +198,18 @@ impl Nagi {
         self.request_redraw();
     }
 
+    fn end_window_drag(&mut self) -> Option<crate::layout::Drag> {
+        let drag = self.pointer_state.window_drag.take()?;
+        self.set_pointer_image(CursorImageStatus::default_named());
+        self.subscriptions.flush_drag();
+        Some(drag)
+    }
+
     pub(crate) fn finish_window_drag(&mut self) {
-        if let Some(grab) = self.pointer_state.window_drag.take() {
-            self.subscriptions.flush_drag();
-            if grab.resizing {
-                self.scene.windows.set_resizing(grab.id, false);
-            }
+        if let Some(drag) = self.end_window_drag()
+            && drag.edges.is_some()
+        {
+            self.scene.windows.set_resizing(drag.id, false);
         }
     }
 
@@ -210,7 +220,7 @@ impl Nagi {
             .as_ref()
             .is_some_and(|grab| grab.id == id)
         {
-            self.pointer_state.window_drag = None;
+            self.end_window_drag();
         }
     }
 }

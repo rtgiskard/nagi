@@ -1,9 +1,6 @@
 use crate::state::Nagi;
 use smithay::{
-    input::{
-        SeatHandler,
-        pointer::{CursorIcon, CursorImageStatus},
-    },
+    input::pointer::{CursorIcon, CursorImageStatus},
     reexports::{
         wayland_protocols::wp::{
             cursor_shape::v1::server::{
@@ -151,7 +148,7 @@ impl Dispatch<Device, Target> for Nagi {
                         .current_focus()
                         .is_some_and(|surface| surface.id().same_client_as(&device.id()))
                 {
-                    state.cursor_image(&state.seat.clone(), CursorImageStatus::Named(icon));
+                    state.set_pointer_image(CursorImageStatus::Named(icon));
                 }
             }
             Target::Tool(tool) => {

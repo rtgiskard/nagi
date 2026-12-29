@@ -12,10 +12,10 @@ pub(crate) struct Edges {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Drag {
-    id: WindowId,
+    pub id: WindowId,
     floating: bool,
     start: Rectangle<f64, Logical>,
-    edges: Option<Edges>,
+    pub edges: Option<Edges>,
 }
 
 impl LayoutState {
@@ -41,18 +41,38 @@ impl LayoutState {
         })
     }
 
-    pub(crate) fn begin_drag(&self, edges: Option<Edges>) -> Option<Drag> {
+    pub(crate) fn begin_drag(&self, mut edges: Option<Edges>) -> Option<Drag> {
+        let id = self.focused_window()?;
         let floating = self.floating_active();
-        match edges {
-            None if !floating => return None,
-            Some(e) if e == Edges::default() || (e.left && e.right) || (e.top && e.bottom) => {
+        if let Some(e) = &mut edges {
+            if (e.left && e.right) || (e.top && e.bottom) {
                 return None;
             }
-            Some(e) if !floating && !e.left && !e.right && self.active_rows() == 1 => return None,
-            _ => {}
+            // Freeze the usable axes once, for both drag motion and its cursor.
+            let (width, height) = if floating {
+                let limits = self.workspace.floating.last()?.tile.limits;
+                let flexible =
+                    |span: f64, min: i32, max: i32| bounded(span, min, max) > f64::from(min.max(1));
+                (
+                    flexible(self.work_area.size.w, limits.min.w, limits.max.w),
+                    flexible(self.work_area.size.h, limits.min.h, limits.max.h),
+                )
+            } else {
+                let col = &self.workspace.columns[self.active_column()];
+                (col.can_drag_width(), col.can_drag_height(self.area))
+            };
+            e.left &= width;
+            e.right &= width;
+            e.top &= height;
+            e.bottom &= height;
+            if *e == Edges::default() {
+                return None;
+            }
+        } else if !floating {
+            return None;
         }
         Some(Drag {
-            id: self.focused_window()?,
+            id,
             floating,
             start: self.focused_rect()?,
             edges,
@@ -261,12 +281,56 @@ mod tests {
         let corner = l.resize_corner((x, 50.).into()).unwrap();
         assert!(corner.right && corner.top);
         let drag = l.begin_drag(Some(corner)).unwrap();
+        assert_eq!(
+            drag.edges,
+            Some(Edges {
+                right: true,
+                ..Edges::default()
+            })
+        );
         assert!(!l.update_drag(&drag, (0.4, 60.).into()));
         assert!(l.update_drag(&drag, (-50., 60.).into()));
         assert_eq!(
             l.geometry(id).unwrap().size,
             (rect.size.w - 50., rect.size.h).into()
         );
+    }
+
+    #[test]
+    fn fixed_axes_do_not_advertise_or_start_ineffective_resizes() {
+        let mut l = layout();
+        let id = WindowId::from_raw(1);
+        let fixed_width = Limits {
+            min: (320, 0).into(),
+            max: (320, 0).into(),
+        };
+        l.update_limits(id, fixed_width);
+        let corner = Some(Edges {
+            left: true,
+            top: true,
+            ..Edges::default()
+        });
+        assert!(l.begin_drag(corner).is_none());
+        l.toggle_floating();
+        let drag = l.begin_drag(corner).unwrap();
+        assert_eq!(
+            drag.edges,
+            Some(Edges {
+                top: true,
+                ..Edges::default()
+            })
+        );
+        assert!(l.update_drag(&drag, (20., 50.).into()));
+        assert_eq!(l.geometry(id).unwrap().size.w, 320.);
+        l.update_limits(
+            id,
+            Limits {
+                min: (320, 200).into(),
+                max: (320, 200).into(),
+            },
+        );
+        assert!(l.begin_drag(corner).is_none());
+        assert!(l.begin_drag(None).is_some());
     }
 
     #[test]

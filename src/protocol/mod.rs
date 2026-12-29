@@ -74,6 +74,20 @@ impl SeatHandler for Nagi {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
+        self.set_pointer_image(image);
+    }
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if let Some(keys) = &mut self.ime_keys {
+            keys.entered();
+        }
+        let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
+        self.primary.focus(&self.display_handle, client.as_ref());
+        set_data_device_focus(&self.display_handle, seat, client);
+    }
+}
+
+impl Nagi {
+    pub(crate) fn set_pointer_image(&mut self, image: smithay::input::pointer::CursorImageStatus) {
         use crate::backend::Backend;
         use smithay::input::pointer::{CursorIcon, CursorImageStatus};
         match &mut self.backend {
@@ -91,14 +105,6 @@ impl SeatHandler for Nagi {
             }
             None => {}
         }
-    }
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        if let Some(keys) = &mut self.ime_keys {
-            keys.entered();
-        }
-        let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
-        self.primary.focus(&self.display_handle, client.as_ref());
-        set_data_device_focus(&self.display_handle, seat, client);
     }
 }
 

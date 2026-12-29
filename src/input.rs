@@ -45,7 +45,7 @@ pub struct PointerState {
     refresh: Refresh,
     tablets_dirty: bool,
     buttons: Vec<HeldButton>,
-    window_drag: Option<interactive::WindowDrag>,
+    window_drag: Option<crate::layout::Drag>,
     // Only consulted inside the synchronous PointerHandle::button callback.
     suppress_release: bool,
 }
