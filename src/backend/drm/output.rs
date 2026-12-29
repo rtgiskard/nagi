@@ -73,6 +73,7 @@ pub(super) struct Scanout {
     cursor_mode: CursorMode,
     defer_cursor: bool,
     pending: Option<OutputPresentationFeedback>,
+    sequence: u64,
     pub dirty: bool,
 }
 
@@ -80,6 +81,14 @@ enum Submission {
     Frame(RenderElementStates, bool),
     RetrySoftwareCursor(DrmError),
     RetryFixedRefresh(DrmError),
+}
+
+// KMS events carry the low word of the CRTC's media stream counter. Missing
+// metadata says nothing about the next event, including across a wrap.
+fn presentation_sequence(previous: &mut u64, sequence: Option<u32>) -> u64 {
+    let Some(sequence) = sequence else { return 0 };
+    *previous += u64::from(sequence.wrapping_sub(*previous as u32));
+    *previous
 }
 
 fn configuration_rejected(error: &DrmError) -> bool {
@@ -287,6 +296,7 @@ impl Scanout {
             cursor_mode,
             defer_cursor,
             pending: None,
+            sequence: 0,
             dirty: true,
         })
     }
@@ -397,7 +407,7 @@ impl Scanout {
             }
             _ => Clock::<Monotonic>::new().now().into(),
         };
-        let sequence = metadata.map_or(0, |m| u64::from(m.sequence));
+        let sequence = presentation_sequence(&mut self.sequence, metadata.map(|m| m.sequence));
         feedback.presented::<_, Monotonic>(time, self.refresh, sequence, flags);
         Ok(())
     }
@@ -454,6 +464,17 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_tracks_vblank_gaps_and_wraps_across_missing_events() {
+        let mut previous = 0;
+        let mut next = |value| presentation_sequence(&mut previous, value);
+        assert_eq!(next(Some(u32::MAX - 2)), 0xffff_fffd);
+        assert_eq!(next(None), 0);
+        assert_eq!(next(Some(0)), 1 << 32);
+        assert_eq!(next(Some(7)), (1 << 32) + 7);
+        assert_eq!(next(Some(7)), (1 << 32) + 7);
+    }
 
     #[test]
     fn a_device_error_cannot_be_hidden_by_the_next_format() {

@@ -61,10 +61,9 @@ impl Nagi {
             feedback.presented::<_, Monotonic>(
                 time,
                 Refresh::fixed(self.scene.period()),
-                self.presentation_sequence,
+                0, // A nested swap provides no hardware refresh sequence.
                 Kind::empty(),
             );
-            self.presentation_sequence = self.presentation_sequence.wrapping_add(1);
         } else {
             feedback.discarded();
         }
