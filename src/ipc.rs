@@ -21,6 +21,7 @@ Actions:
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
+  set-overview                                     on|off|toggle
   set-column-display                              normal|tabbed|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.

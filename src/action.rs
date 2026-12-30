@@ -20,6 +20,7 @@ pub enum Action {
     Spawn(crate::input::Program),
     SetMode(Mode, Option<bool>),
     SetFloating(Option<bool>),
+    SetOverview(Option<bool>),
     SetColumnDisplay(Option<ColumnDisplay>),
     SwitchLayer,
     CycleFloating,
@@ -81,6 +82,7 @@ impl Action {
                 _ => Some(arg.parse().ok()?),
             }),
             "set-floating" => Self::SetFloating(state()?),
+            "set-overview" => Self::SetOverview(state()?),
             "set-fullscreen" => Self::SetMode(Mode::Fullscreen, state()?),
             "set-maximized" => Self::SetMode(Mode::Maximize, state()?),
             "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
@@ -202,6 +204,7 @@ impl Nagi {
                     | Action::FocusWindow(_)
                     | Action::SwitchLayer
                     | Action::CycleFloating
+                    | Action::SetOverview(_)
                     | Action::Workspace {
                         transfer: Transfer::Focus,
                         ..
@@ -236,6 +239,7 @@ impl Nagi {
                         && self.set_mode(id, mode, enable)
                 });
             }
+            Action::SetOverview(enable) => return self.set_overview(enable),
             Action::CloseFocused => {
                 let Some(id) = self.scene.layout.focused_window() else {
                     return false;

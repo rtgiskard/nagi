@@ -95,6 +95,8 @@ without replacing the others:
 ----
 keybinds {
     Super+Return spawn "foot"
+    Super+v set-floating toggle
+    Super+o set-overview toggle
     Super+Left focus-column left repeat=#true cooldown-ms=80
     Mod+g set-column-display toggle
     Mod+h tag toggle "transparent"
@@ -142,6 +144,30 @@ A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
 application can link:10_desktop.adoc#_attention_and_activation[bring its existing window forward].
 Startup commands do not receive this grant. Nagi does not pass activation or
 startup IDs inherited from the parent desktop to session children.
+
+[[overview]]
+== Overview
+
+The link:10_desktop.adoc#overview[overview] opens with Super+V by default;
+Super+Space toggles floating. The <<_keyboard_shortcuts,shortcut example>>
+above moves overview to Super+O and assigns Super+V to floating. Use
+`Super+v unbind` instead to pass that key to applications.
+
+[source,kdl]
+----
+overview {
+    zoom 0.7
+    selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+}
+----
+
+`zoom` is the fraction of normal window size shown in the overview (default
+`0.7`, greater than zero and at most `0.75`). Smaller values show more of
+the desktop. This does not change output scale or application sizes.
+
+`selection` overrides the outline of the selected preview. If omitted, the
+outline uses the window's active focus-ring style even when the desktop ring
+is off. See <<gradients,gradients>> for the outline and drag insertion hint.
 
 == Window rules
 

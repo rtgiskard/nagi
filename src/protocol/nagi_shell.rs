@@ -28,6 +28,7 @@ pub(crate) mod client {
     wayland_scanner::generate_client_code!("protocol/nagi-shell-v1.xml");
 }
 
+pub use nagi_overview_v1::NagiOverviewV1;
 pub use nagi_shell_v1::NagiShellV1;
 #[allow(unused_imports)]
 pub use nagi_toplevel_v1::NagiToplevelV1;
@@ -47,6 +48,7 @@ mod inspect;
 use nagi_control_v1::{self as control, NagiControlV1, Status};
 use nagi_diagnostics_v1::NagiDiagnosticsV1;
 use nagi_inspect_v1::NagiInspectV1;
+use nagi_overview_v1::State as OverviewState;
 use nagi_shell_v1::Capability;
 use nagi_toplevel_v1::State as ToplevelState;
 use nagi_workspace_v1::State as WorkspaceState;
@@ -63,6 +65,7 @@ fn capabilities() -> Capability {
         | Capability::ToplevelClose
         | Capability::Control
         | Capability::Inspection
+        | Capability::Overview
 }
 
 #[derive(Default)]
@@ -110,6 +113,8 @@ struct Subscription {
     control: Option<NagiControlV1>,
     inspection: Option<NagiInspectV1>,
     diagnostics: Option<NagiDiagnosticsV1>,
+    overview: Option<NagiOverviewV1>,
+    overview_state: Option<OverviewState>,
     inspection_serial: u32,
     serial: u32,
     focus: Option<WindowId>,
@@ -392,6 +397,9 @@ impl Subscription {
         if let Some(diagnostics) = self.diagnostics.take() {
             diagnostics.removed();
         }
+        if let Some(overview) = self.overview.take() {
+            overview.removed();
+        }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             item.removed();
         }
@@ -413,6 +421,9 @@ impl Subscription {
         if let Some(diagnostics) = self.diagnostics {
             let _ = handle.destroy_object::<Nagi>(&diagnostics.id());
         }
+        if let Some(overview) = self.overview {
+            let _ = handle.destroy_object::<Nagi>(&overview.id());
+        }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
         }
@@ -431,6 +442,17 @@ impl Nagi {
         let subscriptions = std::mem::take(&mut self.nagi_shell.subscriptions);
         let mut retained = Vec::with_capacity(subscriptions.len());
         for mut sub in subscriptions {
+            let overview_state = if self.scene.overview.open() {
+                OverviewState::Open
+            } else {
+                OverviewState::Closed
+            };
+            if let Some(overview) = &sub.overview
+                && sub.overview_state != Some(overview_state)
+            {
+                overview.state(overview_state);
+                sub.overview_state = Some(overview_state);
+            }
             let published = sub.shell.client().is_some_and(|client| {
                 sub.publish(&self.display_handle, &client, &self.scene, focused, true)
                     .is_ok()
@@ -473,6 +495,8 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             control: None,
             inspection: None,
             diagnostics: None,
+            overview: None,
+            overview_state: None,
             inspection_serial: 0,
             serial: 0,
             focus: None,
@@ -565,8 +589,34 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     sub.finish();
                 }
             }
-            nagi_shell_v1::Request::Overview { .. } => {
-                shell.post_error(0u32, "overview capability not advertised");
+            nagi_shell_v1::Request::Overview { overview } => {
+                let overview = data_init.init(overview, ());
+                let Some(sub) = state
+                    .nagi_shell
+                    .subscriptions
+                    .iter_mut()
+                    .find(|sub| sub.shell == *shell)
+                else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if !capabilities().contains(Capability::Overview) {
+                    shell.post_error(0u32, "overview capability not advertised");
+                } else if sub.overview.is_some() {
+                    shell.post_error(0u32, "overview object already exists");
+                } else {
+                    if !state.nagi_shell.pending {
+                        let initial = if state.scene.overview.open() {
+                            OverviewState::Open
+                        } else {
+                            OverviewState::Closed
+                        };
+                        overview.state(initial);
+                        sub.overview_state = Some(initial);
+                        sub.done();
+                    }
+                    sub.overview = Some(overview);
+                }
             }
         }
     }
@@ -575,6 +625,38 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         if let Some(sub) = state.nagi_shell.remove(shell) {
             diagnostics::cancel(state, sub.diagnostics.as_ref());
         }
+    }
+}
+
+impl Dispatch<NagiOverviewV1, ()> for Nagi {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        overview: &NagiOverviewV1,
+        request: nagi_overview_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let Some(sub) = state
+            .nagi_shell
+            .subscriptions
+            .iter_mut()
+            .find(|sub| sub.overview.as_ref() == Some(overview))
+        else {
+            return;
+        };
+        let enabled = match request {
+            nagi_overview_v1::Request::Open => Some(true),
+            nagi_overview_v1::Request::Close => Some(false),
+            nagi_overview_v1::Request::Toggle => None,
+            nagi_overview_v1::Request::Destroy => {
+                sub.overview = None;
+                sub.overview_state = None;
+                return;
+            }
+        };
+        state.apply_control(Action::SetOverview(enabled));
     }
 }
 
@@ -751,6 +833,16 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                         control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
                         control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
                         control::ColumnDisplay::Toggle => None,
+                    })
+                }),
+            ),
+            Request::SetOverview { serial, state } => (
+                serial,
+                state.into_result().ok().map(|state| {
+                    Action::SetOverview(match state {
+                        control::State::Off => Some(false),
+                        control::State::On => Some(true),
+                        control::State::Toggle => None,
                     })
                 }),
             ),

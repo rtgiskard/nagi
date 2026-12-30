@@ -473,9 +473,15 @@ may be added through typed versioned interfaces.
 
 Status: deferred.
 
-Overview, scratchpads, multiple layout families, complex visual plug-ins,
+Scratchpads, multiple layout families, complex visual plug-ins,
 HDR, tearing, virtual outputs and broad desktop integration are deferred.
 Tabbed columns are part of <<DEC-004>>, not a separate layout family.
+
+The link:10_desktop.adoc#overview[overview] is a view of the same workspace
+stack, not a second layout. It preserves spatial relationships so a window can
+be found off screen or moved directly to a visible insertion point. Selection
+remains in the layout while the compositor owns keyboard focus. Browsing must
+not activate intermediate applications or clear their attention requests.
 
 Nagi exposes compositor integration points for desktop shell clients. Layer
 Shell, session startup, session lock and desktop IPC provide those integration

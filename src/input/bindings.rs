@@ -156,7 +156,7 @@ fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
         (false, false, keysyms::KEY_f) => Action::Resize(Resize::FullWidth(None)),
         (false, true, keysyms::KEY_f) => Action::SetMode(Mode::Fullscreen, None),
         (false, false, keysyms::KEY_m) => Action::SetMode(Mode::Maximize, None),
-        (false, false, keysyms::KEY_v) => Action::SetFloating(None),
+        (false, false, keysyms::KEY_v) => Action::SetOverview(None),
         (false, false, keysyms::KEY_space) => Action::SetFloating(None),
         (false, false, keysyms::KEY_Tab) => Action::SwitchLayer,
         (false, false, keysyms::KEY_g) => Action::SetColumnDisplay(None),

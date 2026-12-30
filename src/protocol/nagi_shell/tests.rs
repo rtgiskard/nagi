@@ -23,6 +23,7 @@ use wayland_server::{Client, Display, Resource};
 use super::client::{
     nagi_control_v1::{self as control, NagiControlV1, Status},
     nagi_inspect_v1::{ColorRole, Event as Inspection, NagiInspectV1},
+    nagi_overview_v1::{self as overview, NagiOverviewV1},
     nagi_shell_v1::{self as shell, NagiShellV1},
     nagi_toplevel_v1::NagiToplevelV1,
     nagi_workspace_v1::{self as workspace, NagiWorkspaceV1},
@@ -42,6 +43,8 @@ enum Event {
     Done(u32),
     Result(u32, Status),
     ControlRemoved,
+    Overview(overview::State),
+    OverviewRemoved,
     Removed,
     Finished,
 }
@@ -124,7 +127,7 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 assert!(flags.contains(shell::Capability::Control));
                 assert!(flags.contains(shell::Capability::Inspection));
                 assert!(!flags.contains(shell::Capability::Diagnostics));
-                assert!(!flags.contains(shell::Capability::Overview));
+                assert!(flags.contains(shell::Capability::Overview));
                 Event::Capabilities
             }
             shell::Event::Workspace { workspace } => {
@@ -162,6 +165,80 @@ impl Dispatch<NagiInspectV1, ()> for Peer {
     }
 }
 
+impl Dispatch<NagiOverviewV1, ()> for Peer {
+    fn event(
+        peer: &mut Self,
+        _: &NagiOverviewV1,
+        event: overview::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        peer.events.push(match event {
+            overview::Event::State {
+                state: WEnum::Value(state),
+            } => Event::Overview(state),
+            overview::Event::Removed => Event::OverviewRemoved,
+            other => panic!("unexpected overview event {other:?}"),
+        });
+    }
+}
+
+#[test]
+fn overview_state_is_batched_and_destroy_does_not_close_it() {
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    let (mut nagi, mut session) = setup();
+    let output = Output::new(
+        "nested".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        None,
+    );
+    nagi.scene.set_output(&output);
+    session.sync(&mut nagi);
+    let shell = session.peer.shell.clone().unwrap();
+    let obj = shell.overview(&session.queue.handle(), ());
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Overview(overview::State::Closed), Event::Done(2)]
+    );
+    obj.open();
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Overview(overview::State::Open), Event::Done(3)]
+    );
+    obj.open();
+    assert!(session.sync(&mut nagi).is_empty());
+    obj.destroy();
+    let _obj = shell.overview(&session.queue.handle(), ());
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Overview(overview::State::Open), Event::Done(4)]
+    );
+    shell.stop();
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::OverviewRemoved,
+            Event::Removed,
+            Event::Done(5),
+            Event::Finished
+        ]
+    );
+}
 impl Dispatch<NagiControlV1, ()> for Peer {
     fn event(
         peer: &mut Self,

@@ -97,6 +97,14 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 None => control::ColumnDisplay::Toggle,
             }),
         },
+        Action::SetOverview(state) => Request::SetOverview {
+            serial,
+            state: WEnum::Value(match state {
+                Some(false) => control::State::Off,
+                Some(true) => control::State::On,
+                None => control::State::Toggle,
+            }),
+        },
         Action::SwitchLayer => Request::SwitchLayer { serial },
         Action::CycleFloating => Request::CycleFloating { serial },
         Action::CenterColumn => Request::CenterColumn { serial },
@@ -152,7 +160,11 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
 }
 
 pub(super) fn send(display: &OsStr, request: Request<'_>) -> Result<bool> {
-    let (mut client, mut queue) = Client::connect(display, Capability::Control, None)?;
+    let mut required = Capability::Control;
+    if matches!(request, Request::SetOverview { .. }) {
+        required |= Capability::Overview;
+    }
+    let (mut client, mut queue) = Client::connect(display, required, None)?;
     let control = client.shell().control(&queue.handle(), ());
     // Never retry an unacknowledged action: it may already have taken effect.
     control.send_request(request)?;

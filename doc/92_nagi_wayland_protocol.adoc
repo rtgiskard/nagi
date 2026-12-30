@@ -7,10 +7,8 @@ the `nagi msg` client. It is a design contract for the unified Wayland IPC.
 
 == Design status and decision
 
-Status: implementation in progress; the shell root, workspace/toplevel stream,
-workspace selection, nullable metadata, typed control and diagnostics
-dispatch, typed inspection snapshots, and the complete CLI client path are
-implemented. The old Unix compatibility transport has been removed.
+Status: implemented for the shell, control, inspection, diagnostics, overview
+and CLI paths.
 
 Nagi exposes one compositor-specific desktop-integration protocol:
 
@@ -291,7 +289,7 @@ object.
 |Window identity, display state, workspace/output membership, activation, and close
 
 |`nagi_overview_v1`
-|Optional overview state and actions; only created when implemented
+|Optional overview state and actions, gated by `CAP_OVERVIEW`
 
 |`nagi_control_v1`
 |Optional typed control extension created from the root when advertised
@@ -658,14 +656,14 @@ connection error; the client observes the resulting state or a bounded timeout.
 This keeps transport failures distinct from policy outcomes and prevents one
 bad CLI request from disconnecting another client.
 
-== Overview plan
+== Overview
 
-Overview is a planned Nagi feature, not current behavior. The protocol reserves
-`CAP_OVERVIEW` and an optional `nagi_overview_v1` object, but Nagi must not set
-the capability or create the object until overview actually exists.
-
-The first overview interface should contain only compositor-owned state and
-actions:
+When `CAP_OVERVIEW` is advertised, request a `nagi_overview_v1` object to
+observe or control the link:10_desktop.adoc#overview[overview]. The state
+tracks input mode, not animation completion. Each shell subscription can have
+one live overview object. The initial state and subsequent changes are committed
+by the shell's `done` event. Destroying the object stops observation without
+closing the overview. Stopping the subscription retires it with `removed`.
 
 [source,text]
 ----
@@ -674,12 +672,12 @@ open()
 close()
 toggle()
 destroy()
+removed()
 ----
 
-It should not expose thumbnail coordinates, animation progress, scene nodes, or
-render textures in version 1. Window presentation inside overview remains Nagi's
-internal layout/rendering concern unless a concrete desktop-shell feature requires a
-stable public contract.
+`nagi msg action set-overview` uses the correlated control result for `applied`.
+The overview state event is not a request acknowledgement. Thumbnail coordinates,
+animation progress and render textures remain private to the compositor.
 
 == `nagi msg` over Wayland
 

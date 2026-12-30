@@ -99,9 +99,9 @@ with an error until dismissed.
 |Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
 |Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
 |Super+M |`set-maximized toggle` |Toggle maximization up to the usable edges.
-|Super+V |`set-floating toggle` |Detach the selected window or return it to a new column.
-|Super+Space |`focus-layer toggle` |Switch between tiled and floating windows.
-|Super+Tab |`focus-floating next` |Focus and raise the next floating window.
+|Super+V |`set-overview toggle` |Open or close the <<overview,overview>>.
+|Super+Space |`set-floating toggle` |Detach the selected window or return it to a new column.
+|Super+Tab |`focus-layer toggle` |Switch between tiled and floating windows.
 |Super+C |`center-column` |Center the current column without resizing it.
 |Super+Page Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
 |Super+Shift+Page Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the focused window and follow it.
@@ -110,6 +110,32 @@ with an error until dismissed.
 |Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
+
+[[overview]]
+=== Overview
+
+Press Super+V to zoom out on the primary output. Each horizontal strip is a
+workspace. The columns on either side of its normal viewport become visible
+without rearranging the windows. Use `nagi msg action set-overview on` or
+`off` to request a specific state. See the
+link:12_configuration.adoc#overview[zoom and shortcut settings].
+
+Use Left and Right to select columns. Up and Down step through a column's
+windows, then cross into the adjacent workspace. Page Up and Page Down go
+straight to another workspace. Scroll vertically to switch workspaces,
+Shift+scroll to switch columns, or drag with the right button to pan a strip.
+On a touchpad, swipe up with four fingers to open and down to close. Use two
+fingers to navigate while zoomed out.
+
+Click a window to enter it, or click the workspace background to restore its
+selection. Drag a window with the left button. The insertion marker shows
+where it will land: between columns, in a column or on another workspace.
+Drop between workspaces to create one there. Placement changes on release.
+
+While browsing, the overview takes keyboard focus, not the selected application.
+Layout shortcuts still act on the selection. Enter, Escape and Super+V return
+to the selected window without undoing changes. Opening the overview alone
+does not end fullscreen or maximization.
 
 === Moving, resizing and floating
 
