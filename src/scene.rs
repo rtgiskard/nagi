@@ -1,4 +1,5 @@
 mod ime;
+pub(crate) use ime::PopupChange;
 mod layers;
 pub(crate) use layers::Change as LayerChange;
 mod overlay;

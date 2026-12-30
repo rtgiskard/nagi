@@ -1,16 +1,25 @@
-use crate::state::Nagi;
+#[cfg(test)]
+mod tests;
+
+use crate::{scene::PopupChange, state::Nagi, window::SubsurfaceCount};
 use smithay::{
     backend::{
         input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
         renderer::utils::with_renderer_surface_state,
     },
+    desktop::utils::surface_primary_scanout_output,
     input::keyboard::KeyboardTarget,
-    reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Client, DisplayHandle,
+        protocol::wl_surface::{Request, WlSurface},
+    },
     utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::{
+        compositor::{Cacheable, SurfaceAttributes, with_states},
         input_method::{
             InputMethodHandler, InputMethodManagerState, InputMethodSeat, PopupSurface,
         },
+        presentation::PresentationFeedbackCachedState,
         text_input::{TextInputActivation, TextInputManagerState},
         virtual_keyboard::{
             VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
@@ -18,6 +27,85 @@ use smithay::{
         },
     },
 };
+
+// SurfaceAttributes keeps the current regions, not whether they were set by
+// this commit. Carry the request edges through the same transaction without
+// copying region rectangles or treating a persistent region as fresh damage.
+#[derive(Default)]
+struct PopupRequests {
+    input: bool,
+    repaint: bool,
+}
+
+impl Cacheable for PopupRequests {
+    fn commit(&mut self, _: &DisplayHandle) -> Self {
+        std::mem::take(self)
+    }
+
+    fn merge_into(self, current: &mut Self, _: &DisplayHandle) {
+        current.input |= self.input;
+        current.repaint |= self.repaint;
+    }
+}
+
+pub(super) fn track_popup_request(client: &Client, surface: &WlSurface, request: &Request) {
+    let input = match request {
+        Request::SetInputRegion { .. } => true,
+        Request::SetOpaqueRegion { .. }
+        | Request::SetBufferScale { .. }
+        | Request::SetBufferTransform { .. } => false,
+        _ => return,
+    };
+    if !super::client::is_input_method(client) {
+        return;
+    }
+    with_states(surface, |states| {
+        let mut requests = states.cached_state.get::<PopupRequests>();
+        requests.pending().input |= input;
+        requests.pending().repaint |= !input;
+    });
+}
+
+pub(super) enum PopupCommit {
+    Tree,
+    Root {
+        input: bool,
+        repaint: bool,
+        callbacks: bool,
+    },
+}
+
+impl PopupCommit {
+    // Smithay consumes buffer assignments and damage in on_commit_buffer_handler.
+    pub(super) fn take(surface: &WlSurface) -> Self {
+        with_states(surface, |states| {
+            let changes = std::mem::take(states.cached_state.get::<PopupRequests>().current());
+            if states
+                .data_map
+                .get::<SubsurfaceCount>()
+                .is_some_and(|count| count.0.get() != 0)
+            {
+                return Self::Tree;
+            }
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            let attrs = attrs.current();
+            Self::Root {
+                input: changes.input,
+                repaint: changes.repaint
+                    || attrs.buffer.is_some()
+                    || attrs.buffer_delta.is_some()
+                    || !attrs.damage.is_empty()
+                    || !states
+                        .cached_state
+                        .get::<PresentationFeedbackCachedState>()
+                        .current()
+                        .callbacks
+                        .is_empty(),
+                callbacks: !attrs.frame_callbacks.is_empty(),
+            }
+        })
+    }
+}
 
 impl Nagi {
     pub(crate) fn register_input_method(display: &DisplayHandle) {
@@ -34,9 +122,40 @@ impl Nagi {
         self.request_redraw();
     }
 
-    pub(super) fn input_popup_commit(&mut self, root: &WlSurface) {
-        if self.scene.commit_input_popup(root) {
-            self.input_popup_changed();
+    pub(super) fn input_popup_commit(&mut self, root: &WlSurface, commit: PopupCommit) {
+        let change = self.scene.commit_input_popup(root);
+        if matches!(change, PopupChange::Hidden) {
+            return;
+        }
+        // A child commit or removal can change hits and pixels independently
+        // of the root's view, as can a synchronized child on a parent commit.
+        let PopupCommit::Root {
+            input,
+            repaint,
+            callbacks,
+        } = commit
+        else {
+            return self.input_popup_changed();
+        };
+        if matches!(change, PopupChange::Geometry) {
+            return self.input_popup_changed();
+        }
+        if input {
+            self.invalidate_pointer();
+        }
+        if repaint || matches!(change, PopupChange::Sampling) {
+            self.request_redraw();
+        } else if callbacks {
+            if self.scanout_settled()
+                && let Some(output) = with_states(root, |s| surface_primary_scanout_output(root, s))
+                && self.scene.output() == Some(&output)
+            {
+                if let Err(error) = self.schedule_callbacks(&output) {
+                    self.fail(error);
+                }
+            } else {
+                self.request_redraw();
+            }
         }
     }
 

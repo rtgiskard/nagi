@@ -1,6 +1,6 @@
 use super::{Hit, Scene, SurfaceMapping, surfaces};
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state,
+    backend::renderer::utils::{SurfaceView, with_renderer_surface_state},
     desktop::utils::with_surfaces_surface_tree,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size},
@@ -14,7 +14,7 @@ type Pixel = Point<i32, Physical>;
 pub(super) struct InputPopup {
     role: PopupSurface,
     caret: Rectangle<i32, Logical>,
-    size: Option<Size<i32, Logical>>,
+    view: Option<SurfaceView>,
     synced: Option<Pixel>,
     synced_epoch: Option<u64>,
 }
@@ -38,8 +38,15 @@ fn position(
         .into()
 }
 
-fn size(surface: &WlSurface) -> Option<Size<i32, Logical>> {
-    with_renderer_surface_state(surface, |s| s.surface_size()).flatten()
+fn view(surface: &WlSurface) -> Option<SurfaceView> {
+    with_renderer_surface_state(surface, |s| s.view()).flatten()
+}
+
+pub(crate) enum PopupChange {
+    Hidden,
+    Geometry,
+    Sampling,
+    Unchanged,
 }
 
 impl Scene {
@@ -48,15 +55,15 @@ impl Scene {
         if !role.alive() || role.get_parent().is_none() {
             return removed;
         }
-        let size = size(role.wl_surface());
+        let view = view(role.wl_surface());
         self.input_popup = Some(InputPopup {
             caret: role.text_input_rectangle(),
             role,
-            size,
+            view,
             synced: None,
             synced_epoch: None,
         });
-        removed || size.is_some()
+        removed || view.is_some()
     }
 
     pub(crate) fn input_popup_role(&self) -> Option<&PopupSurface> {
@@ -72,7 +79,7 @@ impl Scene {
         {
             with_surfaces_surface_tree(old.role.wl_surface(), |s, _| output.leave(s));
         }
-        old.size.is_some()
+        old.view.is_some()
     }
 
     pub(crate) fn reposition_input_popup(&mut self, role: &PopupSurface) -> bool {
@@ -82,25 +89,29 @@ impl Scene {
         // Preedit can grow horizontally without moving either anchor.
         let rect = role.text_input_rectangle();
         let old = std::mem::replace(&mut popup.caret, rect);
-        popup.size.is_some() && (old.loc != rect.loc || old.size.h != rect.size.h)
+        popup.view.is_some() && (old.loc != rect.loc || old.size.h != rect.size.h)
     }
 
-    pub(crate) fn commit_input_popup(&mut self, root: &WlSurface) -> bool {
+    pub(crate) fn commit_input_popup(&mut self, root: &WlSurface) -> PopupChange {
         let Some(popup) = self
             .input_popup
             .as_mut()
             .filter(|p| p.role.wl_surface() == root)
         else {
-            return false;
+            return PopupChange::Hidden;
         };
-        let was_mapped = popup.size.is_some();
-        popup.size = size(root);
-        was_mapped || popup.size.is_some()
+        let old = std::mem::replace(&mut popup.view, view(root));
+        match (old, popup.view) {
+            (None, None) => PopupChange::Hidden,
+            (Some(a), Some(b)) if a == b => PopupChange::Unchanged,
+            (Some(a), Some(b)) if a.dst == b.dst => PopupChange::Sampling,
+            _ => PopupChange::Geometry,
+        }
     }
 
     pub(crate) fn input_popup_tree(&self) -> Option<(&WlSurface, Pixel)> {
         let popup = self.input_popup.as_ref()?;
-        let size = popup.size?;
+        let size = popup.view?.dst;
         if popup.synced_epoch == Some(self.geometry_epoch) {
             return Some((popup.role.wl_surface(), popup.synced?));
         }

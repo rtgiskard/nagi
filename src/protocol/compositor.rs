@@ -7,7 +7,7 @@ use smithay::{
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         backend::ClientId,
-        protocol::{wl_buffer, wl_data_device, wl_seat, wl_surface::WlSurface},
+        protocol::{wl_buffer, wl_data_device, wl_seat, wl_surface, wl_surface::WlSurface},
     },
     wayland::{
         Dispatch2, GlobalDispatch2,
@@ -51,7 +51,7 @@ impl<I: Resource, U: GlobalDispatch2<I, Self>> GlobalDispatch<I, U> for Nagi {
     }
 }
 
-impl<I: Resource<Request: 'static>, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
+impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<I, U> for Nagi {
     fn request(
         state: &mut Self,
         client: &Client,
@@ -75,6 +75,11 @@ impl<I: Resource<Request: 'static>, U: Dispatch2<I, Self> + Any> Dispatch<I, U> 
                 source.cancelled();
             }
             return;
+        }
+        if let Some(request) = (&request as &dyn Any).downcast_ref::<wl_surface::Request>()
+            && let Some(surface) = (resource as &dyn Any).downcast_ref::<WlSurface>()
+        {
+            super::ime::track_popup_request(client, surface, request);
         }
         let bind_touch = matches!(
             (&request as &dyn Any).downcast_ref::<wl_seat::Request>(),
@@ -157,8 +162,14 @@ impl CompositorHandler for Nagi {
                 WindowCommit::Unmapped => None,
             }
         } else {
+            let role = get_role(surface);
+            let popup = if role == Some(INPUT_POPUP_SURFACE_ROLE) {
+                super::ime::PopupCommit::take(surface)
+            } else {
+                super::ime::PopupCommit::Tree
+            };
             on_commit_buffer_handler::<Self>(surface);
-            let delta = match get_role(surface) {
+            let delta = match role {
                 Some(XDG_POPUP_ROLE) => {
                     self.handle_popup_commit(surface);
                     None
@@ -198,7 +209,7 @@ impl CompositorHandler for Nagi {
             redraw = if let Some(id) = self.scene.windows.id_for_surface(&root) {
                 self.update_window_tree(id)
             } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
-                self.input_popup_commit(&root);
+                self.input_popup_commit(&root, popup);
                 false
             } else if get_role(&root) == Some(LAYER_SURFACE_ROLE) {
                 if root.as_ref() == surface {
@@ -315,7 +326,7 @@ impl Nagi {
                 self.request_redraw();
             }
         } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
-            self.input_popup_commit(&root);
+            self.input_popup_commit(&root, super::ime::PopupCommit::Tree);
         } else if self.layer_tree_changed(&root) || self.scene.overlay_changed(&root, None) {
             self.request_redraw();
         }

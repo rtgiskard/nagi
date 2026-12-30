@@ -67,6 +67,15 @@ impl Nagi {
     ) -> crate::Result<Self> {
         let display_handle = display.handle();
         let socket_name = Self::init_wayland_listener(display, event_loop)?;
+        Self::with_display(event_loop, display_handle, socket_name, config)
+    }
+
+    pub(crate) fn with_display(
+        event_loop: &EventLoop<'static, Self>,
+        display_handle: DisplayHandle,
+        socket_name: OsString,
+        config: &mut crate::config::Config,
+    ) -> crate::Result<Self> {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let keyboard = &config.input.keyboard;

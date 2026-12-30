@@ -29,6 +29,9 @@ kdl = { version = "6.7.1", default-features = false, features = ["span"] }
 miette = { version = "7.6.0", default-features = false }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "unicode"] }
 
+[dev-dependencies]
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay.git"
 rev = "0bb29c0e6719d72b8f77dfdd95d79cf0b6e78497"

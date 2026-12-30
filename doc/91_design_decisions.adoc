@@ -91,7 +91,7 @@ Layout should refer to stable window identities rather than carrying Smithay
 objects through every calculation. Pure layout and state tests should remain
 possible without a Wayland server, GPU, or physical output.
 
-<<DEC-017>> proposes how these responsibilities fit together when the view
+<<DEC-017>> describes how these responsibilities fit together when the view
 moves independently of the windows and input arrives between frames.
 
 ==== What to keep upstream
@@ -109,9 +109,10 @@ and failure paths.
 [[DEC-017]]
 === DEC-017: Project the workspace once for rendering and input
 
-Status: proposed. The single-output implementation shares projection and
-callback pacing. Focus changes animate the view; mapping and output resizing
-take effect immediately.
+Status: retained. Rendering and input share placement and stacking. The scene
+can change between draws; only a render result establishes which surfaces
+are eligible for frame callbacks. Independent workspace views and animations
+on simultaneous outputs remain a design target.
 
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the
@@ -167,7 +168,7 @@ and effects that extend beyond the window. A closing snapshot or shadow can
 be drawn without intercepting input; a transparent surface can still accept
 input.
 
-The single-output scene keeps IDs, aligned origins and bounds only for the
+For each output the scene keeps IDs, aligned origins and bounds for the
 last frame's candidates, plus departing IDs for one scanout update. Stable
 content updates can reuse this list. Layout, view or geometry changes require
 a fresh projection at the next draw. Input arriving sooner queries the new
@@ -183,7 +184,10 @@ the root surface offset, popup geometry and subsurface positions when
 converting a global pointer position to surface-local coordinates. Apply the
 same pixel alignment to cursor hotspots.
 
-A hit identifies the owning window, the actual surface and its mapping.
+A hit identifies the actual surface, its mapping and, where applicable, a
+keyboard focus target. An input method candidate list follows the editor's
+caret through the same projection. It sits above panels for both drawing
+and hit testing, but selecting a candidate leaves the keyboard with the editor.
 Map the rounded pixel rectangle back to the surface's logical extent for
 both input regions and event delivery. Extend that mapping beyond the edges
 for grabs so dragging outside the surface preserves out-of-bounds coordinates.
@@ -227,10 +231,13 @@ actually needs a submission.
   output removal, cancel pending ticks and retire in-flight feedback. Resume
   with fresh output state and a full repaint, not the old buffer history.
 
-A callback-only commit can reuse settled visibility when neither the surface
-nor its presentation has changed. A parent commit can apply synchronized
-child state even without a new buffer, so surface trees still take the normal
-path. Both paths process configure acknowledgements.
+A toplevel or input method popup can reuse settled visibility for a frame
+callback when neither the image nor its placement has changed. A popup's
+input region can change without changing its pixels: recheck a stationary
+pointer without requesting a repaint. Conversely, repainting the same area
+does not move the pointer target. A parent commit can apply synchronized
+child state even without a new buffer, so trees still take the full path.
+Toplevel configure acknowledgements apply on both paths.
 
 ==== Replacing the window space
 

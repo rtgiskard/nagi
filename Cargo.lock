@@ -894,6 +894,7 @@ dependencies = [
  "smithay",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
 ]
 
 [[package]]

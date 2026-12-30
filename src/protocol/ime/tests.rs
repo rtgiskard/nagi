@@ -1,0 +1,465 @@
+//! Drive both ends of the Wayland connection without a desktop or a GPU.
+use crate::{config::Config, protocol::ClientState, state::Nagi};
+use smithay::{
+    backend::{
+        input::InputTime,
+        renderer::element::{
+            Id, RenderElementPresentationState, RenderElementState, RenderElementStates,
+        },
+    },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{
+        calloop::EventLoop,
+        rustix::fs::{MemfdFlags, ftruncate, memfd_create},
+        wayland_server::Display,
+    },
+};
+use std::{
+    collections::HashMap,
+    os::{fd::AsFd, unix::net::UnixStream},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_region, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    },
+};
+use wayland_protocols::{
+    wp::text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+    },
+    xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base::XdgWmBase},
+};
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+        zwp_input_method_v2::ZwpInputMethodV2, zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+    },
+    zwp_virtual_keyboard_v1::client::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+        zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+    },
+};
+
+#[derive(Default)]
+struct Events {
+    globals: HashMap<String, u32>,
+    frames: usize,
+    keys: Vec<u32>,
+}
+
+macro_rules! ignore {
+    ($($ty:ty),* $(,)?) => {$(delegate_noop!(Events: ignore $ty);)*};
+}
+ignore!(
+    wl_compositor::WlCompositor,
+    wl_seat::WlSeat,
+    wl_surface::WlSurface,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_buffer::WlBuffer,
+    wl_region::WlRegion,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
+    XdgWmBase,
+    xdg_toplevel::XdgToplevel,
+    ZwpTextInputManagerV3,
+    ZwpTextInputV3,
+    ZwpInputMethodManagerV2,
+    ZwpInputMethodV2,
+    ZwpInputPopupSurfaceV2,
+    ZwpInputMethodKeyboardGrabV2,
+    ZwpVirtualKeyboardManagerV1,
+    ZwpVirtualKeyboardV1,
+);
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
+            s.globals.insert(interface, name);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for Events {
+    fn event(
+        _: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, bool> for Events {
+    fn event(
+        s: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        frame: &bool,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if *frame {
+            s.frames += 1;
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key { key, .. } = event {
+            s.keys.push(key);
+        }
+    }
+}
+
+struct Peer {
+    queue: EventQueue<Events>,
+    connection: Connection,
+    registry: wl_registry::WlRegistry,
+    events: Events,
+}
+
+impl Peer {
+    fn new(socket: UnixStream, server: &mut Server) -> Self {
+        let connection = Connection::from_socket(socket).unwrap();
+        let queue = connection.new_event_queue();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let mut peer = Self {
+            queue,
+            connection,
+            registry,
+            events: Events::default(),
+        };
+        peer.sync(server);
+        peer
+    }
+
+    fn sync(&mut self, server: &mut Server) {
+        self.connection.display().sync(&self.queue.handle(), false);
+        self.connection.flush().unwrap();
+        server.display.dispatch_clients(&mut server.nagi).unwrap();
+        server.display.flush_clients().unwrap();
+        self.queue.prepare_read().unwrap().read().unwrap();
+        self.queue.dispatch_pending(&mut self.events).unwrap();
+    }
+
+    fn bind<P: Proxy + 'static>(&self) -> P
+    where
+        Events: Dispatch<P, ()>,
+    {
+        self.registry.bind(
+            self.events.globals[P::interface().name],
+            1,
+            &self.queue.handle(),
+            (),
+        )
+    }
+
+    fn buffer(&self) -> wl_buffer::WlBuffer {
+        let q = self.queue.handle();
+        let file = memfd_create("ime", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&file, 128 * 64 * 4).unwrap();
+        let pool = self
+            .bind::<wl_shm::WlShm>()
+            .create_pool(file.as_fd(), 128 * 64 * 4, &q, ());
+        let buffer = pool.create_buffer(0, 128, 64, 512, wl_shm::Format::Argb8888, &q, ());
+        pool.destroy();
+        buffer
+    }
+
+    fn editor(&mut self, server: &mut Server) {
+        let q = self.queue.handle();
+        let root = self
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = self.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        xdg.get_toplevel(&q, ());
+        root.commit();
+        self.sync(server);
+        root.attach(Some(&self.buffer()), 0, 0);
+        root.commit();
+        self.sync(server);
+    }
+}
+
+struct Server {
+    nagi: Nagi,
+    display: Display<Nagi>,
+    events: EventLoop<'static, Nagi>,
+    output: Output,
+}
+
+impl Server {
+    fn new() -> (Self, Peer, Peer) {
+        let display = Display::new().unwrap();
+        let events = EventLoop::try_new().unwrap();
+        let mut config = Config::default();
+        config.startup.input_method = Some(vec!["fcitx5".into()]);
+        let mut nagi =
+            Nagi::with_display(&events, display.handle(), Default::default(), &mut config).unwrap();
+        let output = Output::new(
+            "nested".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1000, 750).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(1.25)),
+            None,
+        );
+        nagi.scene.set_output(&output);
+        let (server, socket) = UnixStream::pair().unwrap();
+        display
+            .handle()
+            .insert_client(server, Arc::new(ClientState::default()))
+            .unwrap();
+        let private = nagi.input_method_socket().unwrap();
+        let mut server = Self {
+            nagi,
+            display,
+            events,
+            output,
+        };
+        let app = Peer::new(socket, &mut server);
+        let ime = Peer::new(private, &mut server);
+        (server, app, ime)
+    }
+
+    // Only the renderer result is supplied here. The compositor still owns
+    // assigning the primary output, pacing and delivering the wire callback.
+    fn draw_popup(&mut self) {
+        self.nagi.scene.sync_outputs();
+        let (root, _) = self.nagi.scene.input_popup_tree().unwrap();
+        let mut states = RenderElementStates::default();
+        states.states.insert(
+            Id::from_wayland_resource(root),
+            RenderElementState {
+                visible_area: 160 * 80,
+                presentation_state: RenderElementPresentationState::Rendering { reason: None },
+                needs_capture: false,
+            },
+        );
+        self.nagi
+            .finish_frame(Instant::now(), &self.output, &states, None);
+        assert!(self.nagi.scanout_settled());
+    }
+}
+
+#[test]
+fn only_private_keyboard_can_return_keys_and_does_not_change_physical_modifiers() {
+    let (mut server, mut app, mut ime) = Server::new();
+    for name in [
+        ZwpInputMethodManagerV2::interface().name,
+        ZwpVirtualKeyboardManagerV1::interface().name,
+    ] {
+        assert!(!app.events.globals.contains_key(name));
+        assert!(ime.events.globals.contains_key(name));
+    }
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let q = ime.queue.handle();
+    let seat = ime.bind::<wl_seat::WlSeat>();
+    let method = ime
+        .bind::<ZwpInputMethodManagerV2>()
+        .get_input_method(&seat, &q, ());
+    let keyboard = ime
+        .bind::<ZwpVirtualKeyboardManagerV1>()
+        .create_virtual_keyboard(&seat, &q, ());
+    let fd = memfd_create("seat-keymap", MemfdFlags::CLOEXEC).unwrap();
+    keyboard.keymap(0, fd.as_fd(), 0);
+    keyboard.key(1, 30, 1);
+    keyboard.key(2, 30, 0);
+    method.grab_keyboard(&q, ());
+    keyboard.key(3, 42, 1);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42]);
+    assert!(
+        !server
+            .nagi
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .modifier_state()
+            .shift
+    );
+    keyboard.key(4, 42, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42, 42]);
+}
+
+#[test]
+fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
+    let (mut server, mut app, mut ime) = Server::new();
+    let q = ime.queue.handle();
+    let method = ime
+        .bind::<ZwpInputMethodManagerV2>()
+        .get_input_method(&ime.bind(), &q, ());
+    let compositor = ime.bind::<wl_compositor::WlCompositor>();
+    let popup = compositor.create_surface(&q, ());
+    let role = method.get_input_popup_surface(&popup, &q, ());
+    let buffer = ime.buffer();
+    popup.attach(Some(&buffer), 0, 0);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+
+    let text =
+        app.bind::<ZwpTextInputManagerV3>()
+            .get_text_input(&app.bind(), &app.queue.handle(), ());
+    app.editor(&mut server);
+    let enable = |app: &mut Peer, server: &mut Server| {
+        text.enable();
+        text.set_cursor_rectangle(12, 8, 0, 16);
+        text.commit();
+        app.sync(server);
+    };
+    enable(&mut app, &mut server);
+    server.draw_popup();
+    let first = server
+        .nagi
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .current_focus()
+        .unwrap();
+    let (surface, origin) = server.nagi.scene.input_popup_tree().unwrap();
+    let surface = surface.clone();
+    let point = (origin + smithay::utils::Point::from((3, 3)))
+        .to_f64()
+        .to_logical(1.25);
+    server.nagi.pointer_absolute(InputTime::now(), point);
+    let pointer = server.nagi.seat.get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), Some(surface.clone()));
+    assert!(server.nagi.scene.hit(point).unwrap().target.is_none());
+
+    // Input-only changes must retarget a stationary pointer, not recompose.
+    let empty = compositor.create_region(&q, ());
+    popup.set_input_region(Some(&empty));
+    popup.commit();
+    ime.sync(&mut server);
+    server.nagi.refresh_pointer();
+    assert_ne!(pointer.current_focus(), Some(surface.clone()));
+    assert!(server.nagi.scanout_settled());
+    let epoch = server.nagi.scene.geometry_epoch();
+    popup.frame(&q, true);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scanout_settled());
+    assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
+    assert_eq!(ime.events.frames, 0);
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    ime.sync(&mut server);
+    assert_eq!(ime.events.frames, 1);
+    popup.set_input_region(None);
+    popup.commit();
+    ime.sync(&mut server);
+    server.nagi.refresh_pointer();
+    assert_eq!(pointer.current_focus(), Some(surface));
+    assert!(server.nagi.scanout_settled());
+
+    popup.attach(Some(&buffer), 0, 0);
+    popup.damage(0, 0, 128, 64);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(!server.nagi.scanout_settled());
+    assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
+    server.draw_popup();
+
+    let child = compositor.create_surface(&q, ());
+    let sub = ime
+        .bind::<wl_subcompositor::WlSubcompositor>()
+        .get_subsurface(&child, &popup, &q, ());
+    child.attach(Some(&ime.buffer()), 0, 0);
+    child.commit();
+    popup.frame(&q, true);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(!server.nagi.scanout_settled());
+    assert_ne!(server.nagi.scene.geometry_epoch(), epoch);
+    sub.destroy();
+    popup.attach(None, 0, 0);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+    popup.attach(Some(&buffer), 0, 0);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_some());
+
+    text.disable();
+    text.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_role().is_none());
+    enable(&mut app, &mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_some());
+    app.editor(&mut server);
+    assert!(server.nagi.scene.input_popup_role().is_none());
+    enable(&mut app, &mut server);
+    let parent = server
+        .nagi
+        .scene
+        .input_popup_role()
+        .unwrap()
+        .get_parent()
+        .unwrap();
+    assert_ne!(parent.surface, first);
+    assert_eq!(
+        Some(parent.surface.clone()),
+        server.nagi.seat.get_keyboard().unwrap().current_focus()
+    );
+    role.destroy();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+    let replacement = compositor.create_surface(&q, ());
+    method.get_input_popup_surface(&replacement, &q, ());
+    replacement.attach(Some(&buffer), 0, 0);
+    replacement.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_some());
+    drop(ime);
+    server.display.dispatch_clients(&mut server.nagi).unwrap();
+    assert!(server.nagi.scene.input_popup_role().is_none());
+}
