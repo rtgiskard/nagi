@@ -206,8 +206,8 @@ mod tests {
         );
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc, (330.5, 270.25).into());
-        let (_, mut projected) = l.floating_placements(-125.).next().unwrap();
-        assert_eq!(l.projected_anchor(id, -125.), Some(projected.loc));
+        let (_, mut projected) = l.stack().floating_placements(-125.).next().unwrap();
+        assert_eq!(l.stack().projected_anchor(id, -125.), Some(projected.loc));
         projected.loc.x += 125.;
         assert_eq!(projected, target);
 

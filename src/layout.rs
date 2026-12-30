@@ -240,13 +240,114 @@ impl Workspace {
 
 /// State owned by one output: its geometry and the complete workspace stack.
 #[derive(Clone, Debug, Default)]
-struct WorkspaceStack {
+pub(crate) struct WorkspaceStack {
     viewport: Size<f64, Logical>,
     work_area: Rectangle<f64, Logical>,
     area: Area,
     workspace: Workspace,
     above: Vec<Workspace>,
     below: Vec<Workspace>,
+}
+
+impl WorkspaceStack {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.workspace.columns.is_empty()
+            && self.workspace.floating.is_empty()
+            && self.above.is_empty()
+            && self.below.is_empty()
+    }
+
+    pub(crate) fn view_x(&self) -> f64 {
+        self.workspace
+            .columns
+            .get(self.workspace.focused_column)
+            .map_or(0., |col| col.x - self.workspace.screen_x)
+    }
+
+    pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
+        self.work_area
+    }
+
+    pub(crate) fn focused_window(&self) -> Option<WindowId> {
+        self.workspace.selection()
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.workspace
+            .columns
+            .iter()
+            .flat_map(|c| c.tiles.iter().map(|t| t.id))
+    }
+
+    pub(crate) fn floating_placements(
+        &self,
+        view: f64,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        self.workspace.floating.iter().rev().map(move |item| {
+            let mut rect = item.rect;
+            rect.loc.x += view;
+            (item.tile.id, rect)
+        })
+    }
+
+    pub(crate) fn placements_in_columns(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        let columns = &self.workspace.columns;
+        let active = self.workspace.focused_column;
+        let first = first.min(columns.len());
+        let last = last.min(columns.len()).max(first);
+        let positions = move |index: usize, row: usize| {
+            (
+                columns[index].tiles[row].id,
+                columns[index].rect(row, self.area),
+            )
+        };
+        let front = (first..last)
+            .contains(&active)
+            .then(|| positions(active, columns[active].focused));
+        front
+            .into_iter()
+            .chain((first..last).rev().flat_map(move |i| {
+                columns[i]
+                    .visible_rows()
+                    .rev()
+                    .filter(move |&row| i != active || row != columns[i].focused)
+                    .map(move |row| positions(i, row))
+            }))
+    }
+
+    pub(crate) fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
+        let cols = &self.workspace.columns;
+        let first = cols.partition_point(|c| c.x < min_x);
+        (
+            first,
+            first + cols[first..].partition_point(|c| c.x <= max_x),
+        )
+    }
+
+    pub(crate) fn projected_anchor(
+        &self,
+        id: WindowId,
+        view: f64,
+    ) -> Option<smithay::utils::Point<f64, Logical>> {
+        match self.workspace.find(id)? {
+            Slot::Tiled(index, row) => {
+                let column = &self.workspace.columns[index];
+                column
+                    .visible_rows()
+                    .contains(&row)
+                    .then(|| column.rect(row, self.area).loc)
+            }
+            Slot::Floating(i) => {
+                let mut loc = self.workspace.floating[i].rect.loc;
+                loc.x += view;
+                Some(loc)
+            }
+        }
+    }
 }
 
 /// Pure window placement state. It deliberately knows window identities, not
@@ -262,8 +363,28 @@ pub struct LayoutState {
 }
 
 impl LayoutState {
+    pub(crate) fn ensure_output(&mut self, id: OutputId) {
+        if self.stacks.contains_key(&id) {
+            return;
+        }
+        let stack = if self.stacks.is_empty() && self.detached_stack.is_none() {
+            std::mem::take(&mut self.default_stack)
+        } else {
+            WorkspaceStack::default()
+        };
+        self.stacks.insert(id, stack);
+    }
+
     pub(crate) fn bind_output(&mut self, id: OutputId) {
         if self.stacks.contains_key(&id) {
+            // A removed primary leaves its stack detached until the next
+            // primary is selected. Reuse it only when the surviving output
+            // has no workspace of its own; never duplicate both stacks.
+            if self.stacks.get(&id).is_some_and(WorkspaceStack::is_empty)
+                && let Some(detached) = self.detached_stack.take()
+            {
+                self.stacks.insert(id.clone(), detached);
+            }
             self.active_output = Some(id);
             return;
         }
@@ -287,14 +408,25 @@ impl LayoutState {
         self.detached_stack = self.stacks.remove(&id);
     }
 
-    fn stack(&self) -> &WorkspaceStack {
+    pub(crate) fn remove_output(&mut self, id: &OutputId) {
+        if self.active_output.as_ref() == Some(id) {
+            self.detach_active_output();
+        } else {
+            self.stacks.remove(id);
+        }
+    }
+
+    pub(crate) fn stack_for_output(&self, id: &OutputId) -> Option<&WorkspaceStack> {
+        self.stacks.get(id)
+    }
+
+    pub(crate) fn stack(&self) -> &WorkspaceStack {
         self.active_output
             .as_ref()
             .and_then(|id| self.stacks.get(id))
             .or(self.detached_stack.as_ref())
             .unwrap_or(&self.default_stack)
     }
-
     fn stack_mut(&mut self) -> &mut WorkspaceStack {
         if let Some(id) = self.active_output.clone() {
             return self.stacks.get_mut(&id).expect("bound output stack");
@@ -627,35 +759,6 @@ impl LayoutState {
             )
     }
 
-    pub fn placements_in_columns(
-        &self,
-        first: usize,
-        last: usize,
-    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let columns = &self.workspace().columns;
-        let active = self.workspace().focused_column;
-        let first = first.min(columns.len());
-        let last = last.min(columns.len()).max(first);
-        let positions = move |index: usize, row: usize| {
-            (
-                columns[index].tiles[row].id,
-                columns[index].rect(row, self.area()),
-            )
-        };
-        let front = (first..last)
-            .contains(&active)
-            .then(|| positions(active, columns[active].focused));
-        front
-            .into_iter()
-            .chain((first..last).rev().flat_map(move |i| {
-                columns[i]
-                    .visible_rows()
-                    .rev()
-                    .filter(move |&row| i != active || row != columns[i].focused)
-                    .map(move |row| positions(i, row))
-            }))
-    }
-
     pub fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
         let cols = &self.workspace().columns;
         let first = cols.partition_point(|c| c.x < min_x);
@@ -669,27 +772,6 @@ impl LayoutState {
         match self.workspace().find(id)? {
             Slot::Tiled(index, row) => Some(self.workspace().columns[index].rect(row, self.area())),
             Slot::Floating(i) => Some(self.workspace().floating[i].rect),
-        }
-    }
-
-    pub(crate) fn projected_anchor(
-        &self,
-        id: WindowId,
-        view: f64,
-    ) -> Option<smithay::utils::Point<f64, Logical>> {
-        match self.workspace().find(id)? {
-            Slot::Tiled(index, row) => {
-                let column = &self.workspace().columns[index];
-                column
-                    .visible_rows()
-                    .contains(&row)
-                    .then(|| column.rect(row, self.area()).loc)
-            }
-            Slot::Floating(i) => {
-                let mut loc = self.workspace().floating[i].rect.loc;
-                loc.x += view;
-                Some(loc)
-            }
         }
     }
 }
@@ -787,9 +869,9 @@ mod tests {
             Some((508, 689).into())
         );
 
-        let (id, mut rect) = l.placements_in_columns(0, 3).next().unwrap();
+        let (id, mut rect) = l.stack().placements_in_columns(0, 3).next().unwrap();
         assert_eq!(l.target_size(id), Some((508, 689).into()));
-        assert_eq!(l.projected_anchor(id, l.view_x()), Some(rect.loc));
+        assert_eq!(l.stack().projected_anchor(id, l.view_x()), Some(rect.loc));
         rect.loc.x -= l.view_x();
         assert_eq!(rect.loc, (366.375, 64.5).into());
         assert_eq!(rect.size, (508.25, 688.75).into());
@@ -817,7 +899,7 @@ mod tests {
         assert_eq!(tile.loc, (584., 408.).into());
         assert_eq!(tile.size, (568., 368.).into());
         assert_eq!(
-            layout.placements_in_columns(1, 2).next(),
+            layout.stack().placements_in_columns(1, 2).next(),
             Some((lower, tile))
         );
     }
@@ -833,6 +915,7 @@ mod tests {
                 layout.horizontal_column_range(layout.view_x(), layout.view_x() + 120.);
             assert!(
                 layout
+                    .stack()
                     .placements_in_columns(first, last)
                     .any(|(id, _)| Some(id) == layout.focused_window())
             );
@@ -873,11 +956,12 @@ mod tests {
             .is_none()
         );
         assert_eq!(l.geometry(id(3)).unwrap().size.h, 752.);
-        assert_eq!(l.projected_anchor(id(2), l.view_x()), None);
+        assert_eq!(l.stack().projected_anchor(id(2), l.view_x()), None);
         assert!(l.focus_window(id(2)));
         assert!(l.focus_window(id(1)));
         assert!(
-            l.placements_in_columns(0, 2)
+            l.stack()
+                .placements_in_columns(0, 2)
                 .map(|(id, _)| id)
                 .eq([id(1), id(2)])
         );
@@ -901,7 +985,12 @@ mod tests {
         l.focus_window(id(2));
         l.remove_window(id(2));
         assert_eq!(l.focused_window(), Some(id(3)));
-        assert!(l.placements_in_columns(0, 1).map(|(id, _)| id).eq([id(3)]));
+        assert!(
+            l.stack()
+                .placements_in_columns(0, 1)
+                .map(|(id, _)| id)
+                .eq([id(3)])
+        );
         assert_eq!(
             l.workspaces()
                 .next()
@@ -937,7 +1026,10 @@ mod tests {
         let center = original.loc.x - layout.view_x();
         let left = layout.focus_direction(FocusDirection::Left, false).unwrap();
         assert_eq!(layout.geometry(last), Some(original));
-        assert_eq!(layout.placements_in_columns(0, 3).next().unwrap().0, left);
+        assert_eq!(
+            layout.stack().placements_in_columns(0, 3).next().unwrap().0,
+            left
+        );
         assert_eq!(
             layout.geometry(left).unwrap().loc.x - layout.view_x(),
             center
@@ -1044,5 +1136,24 @@ mod tests {
         layout.detach_active_output();
         layout.bind_output(OutputId(std::sync::Arc::from("HDMI-1")));
         assert_eq!(layout.focused_window(), Some(id(2)));
+    }
+
+    #[test]
+    fn removing_output_drops_only_its_stack() {
+        let id = WindowId::from_raw;
+        let output_a = OutputId(std::sync::Arc::from("DP-1"));
+        let output_b = OutputId(std::sync::Arc::from("DP-2"));
+        let mut layout = LayoutState::default();
+        layout.bind_output(output_a.clone());
+        layout.insert_window(id(1), Default::default());
+        layout.ensure_output(output_b.clone());
+        layout.bind_output(output_b.clone());
+        assert!(layout.focused_window().is_none());
+        layout.remove_output(&output_b);
+        layout.bind_output(output_a.clone());
+        assert_eq!(layout.focused_window(), Some(id(1)));
+        layout.ensure_output(output_b.clone());
+        layout.bind_output(output_b);
+        assert!(layout.focused_window().is_none());
     }
 }

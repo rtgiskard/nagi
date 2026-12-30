@@ -34,9 +34,11 @@ display variables set. You need a valid `XDG_RUNTIME_DIR`, libseat access
 through logind or seatd, and a usable output on the primary KMS card.
 Run `nagi --command foot` as the logged-in user, not as root.
 
-Outputs refresh independently but share the same workspace view. The primary
-output determines layout and input coordinates and hosts panels and input
-method popups. Switching the primary output keeps the current workspace stack.
+Outputs refresh independently and keep separate workspace stacks and views.
+A newly attached secondary output starts empty; it does not mirror or migrate
+windows from another output. The primary output still owns pointer/keyboard
+coordinates, panels, input-method popups and desktop IPC. Switching the primary
+output keeps each output's saved stack.
 
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
 to exit Nagi. Closing the client does not end the session.

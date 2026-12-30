@@ -1,6 +1,6 @@
 use super::{
-    Column, Floating, FocusDirection, LayoutState, Limits, Logical, Rectangle, Resize, Size, Tile,
-    Width, WindowId, Workspace,
+    Column, Floating, FocusDirection, LayoutState, Limits, Logical, Resize, Size, Tile, Width,
+    WindowId, Workspace,
 };
 
 impl Workspace {
@@ -101,19 +101,6 @@ impl LayoutState {
             .unwrap()
             .resize(change, work_area, &options)
     }
-
-    // Projection subtracts the *sampled* view from every anchor. Use that
-    // same sample here so the floating layer never inherits a scroll offset.
-    pub(crate) fn floating_placements(
-        &self,
-        view: f64,
-    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        self.workspace().floating.iter().rev().map(move |item| {
-            let mut rect = item.rect;
-            rect.loc.x += view;
-            (item.tile.id, rect)
-        })
-    }
 }
 
 #[cfg(test)]
@@ -191,7 +178,7 @@ mod tests {
         assert!(l.cycle_floating());
         assert_eq!(l.focused_window(), Some(id(2)));
         assert!(l.focus_window(id(3)));
-        let mut items = l.floating_placements(-121.);
+        let mut items = l.stack().floating_placements(-121.);
         let (top, rect) = items.next().unwrap();
         assert_eq!(top, id(3));
         assert_eq!(rect.loc.x + 121., 400.);

@@ -8,7 +8,7 @@ pub(crate) use surfaces::{SurfaceMapping, trees};
 
 use crate::{
     config::layout::AnimationCurve,
-    layout::LayoutState,
+    layout::{LayoutState, WorkspaceStack},
     output::OutputId,
     window::{WindowGeometry, WindowId, WindowRegistry},
 };
@@ -183,7 +183,7 @@ struct Visible {
 impl Visible {
     fn placements(
         self,
-        layout: &LayoutState,
+        layout: &WorkspaceStack,
         view: f64,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
         let floats = self
@@ -273,6 +273,22 @@ struct Reach {
     right: f64,
 }
 
+trait ColumnRange {
+    fn column_range(&self, min: f64, max: f64) -> (usize, usize);
+}
+
+impl ColumnRange for WorkspaceStack {
+    fn column_range(&self, min: f64, max: f64) -> (usize, usize) {
+        self.horizontal_column_range(min, max)
+    }
+}
+
+impl ColumnRange for LayoutState {
+    fn column_range(&self, min: f64, max: f64) -> (usize, usize) {
+        self.horizontal_column_range(min, max)
+    }
+}
+
 impl Reach {
     fn extent(geometry: WindowGeometry) -> Self {
         let x = f64::from(geometry.bounds.loc.x) - f64::from(geometry.visual.loc.x);
@@ -304,10 +320,10 @@ impl Reach {
         Some(self)
     }
 
-    fn columns(self, layout: &LayoutState, scale: f64, min: f64, max: f64) -> (usize, usize) {
+    fn columns<L: ColumnRange>(self, layout: &L, scale: f64, min: f64, max: f64) -> (usize, usize) {
         // Root alignment, popup alignment and final surface edge rounding.
         let slack = 1.5 / scale;
-        layout.horizontal_column_range(min - self.right - slack, max + self.left + slack)
+        layout.column_range(min - self.right - slack, max + self.left + slack)
     }
 }
 
@@ -364,7 +380,28 @@ impl crate::window::WindowGeometry {
 
 impl Scene {
     pub fn view_x(&self) -> f64 {
-        self.layout.view_x() + self.scroll.as_ref().map_or(0.0, |scroll| scroll.offset)
+        self.view_x_for(self.outputs.active.as_ref())
+    }
+
+    fn view_x_for(&self, output: Option<&OutputId>) -> f64 {
+        let Some(id) = output else {
+            return self.layout.view_x();
+        };
+        let view = self
+            .layout
+            .stack_for_output(id)
+            .map_or(0., WorkspaceStack::view_x);
+        if self.outputs.active.as_ref() == Some(id) {
+            view + self.scroll.as_ref().map_or(0.0, |scroll| scroll.offset)
+        } else {
+            view
+        }
+    }
+
+    fn stack_for_output(&self, output: &Output) -> &WorkspaceStack {
+        self.layout
+            .stack_for_output(&OutputRegistry::id(output))
+            .expect("bound output stack")
     }
 
     pub fn scroll_from(&mut self, view: f64) {
@@ -467,22 +504,23 @@ impl Scene {
     }
 
     fn enters_view(&self, id: WindowId, geometry: WindowGeometry, state: &OutputState) -> bool {
-        let view = self.view_x();
+        let view = self.view_x_for(Some(&state.id));
         let width = f64::from(state.bounds.size.w) / state.scale;
         if let Some(cover) = self.covering() {
             return id == cover;
         }
         // Search only columns this window could reach, not the whole layout.
-        let (first, last) =
-            Reach::extent(geometry).columns(&self.layout, state.scale, view, view + width);
-        self.layout
-            .placements_in_columns(first, last)
-            .any(|(key, rect)| {
-                key == id
-                    && geometry
-                        .candidate(id, rect.loc, view, state.scale, state.bounds)
-                        .is_some()
-            })
+        let stack = self
+            .layout
+            .stack_for_output(&state.id)
+            .expect("bound output stack");
+        let (first, last) = Reach::extent(geometry).columns(stack, state.scale, view, view + width);
+        stack.placements_in_columns(first, last).any(|(key, rect)| {
+            key == id
+                && geometry
+                    .candidate(id, rect.loc, view, state.scale, state.bounds)
+                    .is_some()
+        })
     }
 
     pub fn period(&self) -> Duration {
@@ -514,6 +552,7 @@ impl Scene {
             }
         }
         self.outputs.attach(output, primary);
+        self.layout.ensure_output(id.clone());
         self.frames.entry(id.clone()).or_default().dirty = true;
         // A primary-only workspace policy must not strand mapped windows in
         // the previous active stack when the primary output changes.
@@ -578,6 +617,12 @@ impl Scene {
         self.active_frame()
             .into_iter()
             .flat_map(|frame| frame.candidates.iter().map(|item| item.id))
+    }
+
+    fn covering_for(&self, stack: &WorkspaceStack) -> Option<WindowId> {
+        stack
+            .focused_window()
+            .filter(|&id| self.windows.covers_output(id))
     }
 
     pub(crate) fn covering(&self) -> Option<WindowId> {
@@ -659,38 +704,44 @@ impl Scene {
             self.reach.set(Some(reach));
             reach
         });
+        let stack = self
+            .layout
+            .stack_for_output(self.outputs.active.as_ref().expect("active output"))
+            .expect("bound output stack");
         Visible {
-            columns: reach.columns(&self.layout, self.scale(), min, max),
+            columns: reach.columns(stack, self.scale(), min, max),
             cover: None,
         }
     }
 
     fn visible_for(&self, min: f64, max: f64, state: &OutputState) -> Visible {
-        if let Some(id) = self.covering() {
+        let stack = self.stack_for_output(&state.output);
+        if let Some(id) = self.covering_for(stack) {
             return Visible {
                 columns: (0, 0),
-                cover: Some((id, self.cover_rect_for(id, state))),
+                cover: Some((id, self.cover_rect_for(id, state, stack))),
             };
         }
-        let reach = self.reach.get().unwrap_or_else(|| {
-            let mut reach = Reach::default();
-            for id in self.layout.ids() {
-                reach.include(self.windows.projected_window(id).geometry);
-            }
-            self.reach.set(Some(reach));
-            reach
-        });
+        let mut reach = Reach::default();
+        for id in stack.ids() {
+            reach.include(self.windows.projected_window(id).geometry);
+        }
         Visible {
-            columns: reach.columns(&self.layout, state.scale, min, max),
+            columns: reach.columns(stack, state.scale, min, max),
             cover: None,
         }
     }
 
-    fn cover_rect_for(&self, id: WindowId, state: &OutputState) -> Rectangle<f64, Logical> {
+    fn cover_rect_for(
+        &self,
+        id: WindowId,
+        state: &OutputState,
+        stack: &WorkspaceStack,
+    ) -> Rectangle<f64, Logical> {
         let area = if self.windows.fullscreen(id) {
             Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
         } else {
-            self.layout.work_area()
+            stack.work_area()
         };
         let size = area.size;
         let visual = self
@@ -702,7 +753,7 @@ impl Scene {
             .to_f64();
         Rectangle::new(
             (
-                self.view_x() + area.loc.x + ((size.w - visual.w) * 0.5).max(0.),
+                self.view_x_for(Some(&state.id)) + area.loc.x + ((size.w - visual.w) * 0.5).max(0.),
                 area.loc.y + ((size.h - visual.h) * 0.5).max(0.),
             )
                 .into(),
@@ -741,7 +792,11 @@ impl Scene {
                 let anchor = match self.covering() {
                     Some(cover) if cover == id => Some(self.cover_rect(id).loc),
                     Some(_) => None,
-                    None => self.layout.projected_anchor(id, self.view_x()),
+                    None => self
+                        .layout
+                        .stack_for_output(self.outputs.active.as_ref().expect("active output"))
+                        .expect("bound output stack")
+                        .projected_anchor(id, self.view_x()),
                 };
                 let Some(anchor) = anchor else {
                     // Keep a live press paired while its workspace is hidden.
@@ -795,10 +850,11 @@ impl Scene {
                     self.windows.clear_candidate(item.id);
                 }
             }
-            let view = self.view_x();
+            let view = self.view_x_for(Some(&id));
+            let stack = self.stack_for_output(output);
             let placements = self
                 .visible_for(view, view + f64::from(bounds.size.w) / scale, state)
-                .placements(&self.layout, view)
+                .placements(stack, view)
                 .collect::<Vec<_>>();
             let mut candidates = Vec::new();
             for (window_id, rect) in placements {
@@ -838,7 +894,7 @@ impl Scene {
                     window,
                     policy,
                     decoration_commit,
-                    focused: self.layout.focused_window() == Some(item.id),
+                    focused: self.stack_for_output(output).focused_window() == Some(item.id),
                     urgent,
                     origin: item.origin,
                     bounds: item.bounds,
@@ -875,7 +931,12 @@ impl Scene {
         let view = self.view_x();
         let point = view + position.x;
         self.visible(point, point)
-            .placements(&self.layout, view)
+            .placements(
+                self.layout
+                    .stack_for_output(self.outputs.active.as_ref().expect("active output"))
+                    .expect("bound output stack"),
+                view,
+            )
             .find_map(|(id, rect)| {
                 let entry = self.windows.projected_window(id);
                 entry
@@ -922,16 +983,17 @@ impl Scene {
         if !all && !local_changes && !frame_needs_sync {
             return;
         }
-        let view = self.view_x();
-        let visible = self.visible_for(view, view + f64::from(bounds.size.w) / scale, state);
         let (epoch, previous, force_sync) = {
             let frame = self.frames.entry(id.clone()).or_default();
             let force_sync = all || local_changes || frame.synced.is_empty();
             frame.epoch = !frame.epoch;
             (frame.epoch, std::mem::take(&mut frame.synced), force_sync)
         };
+        let view = self.view_x_for(Some(&id));
+        let stack = self.stack_for_output(output);
+        let visible = self.visible_for(view, view + f64::from(bounds.size.w) / scale, state);
         let mut synced = Vec::new();
-        for (window_id, rect) in visible.placements(&self.layout, view) {
+        for (window_id, rect) in visible.placements(stack, view) {
             let entry = self.windows.projected_window(window_id);
             synced.push(window_id);
             if !entry.sync_overlap(&id, epoch, force_sync) {
@@ -978,10 +1040,8 @@ impl Scene {
 
     pub fn remove_output(&mut self, output: &Output) {
         let active = self.outputs.is_active(output);
-        if active {
-            self.layout.detach_active_output();
-        }
         let id = OutputRegistry::id(output);
+        self.layout.remove_output(&id);
         if let Some(frame) = self.frames.remove(&id) {
             for item in &frame.candidates {
                 let still_visible = self.frames.values().any(|other| {
@@ -1107,6 +1167,37 @@ mod tests {
     }
 
     #[test]
+    fn secondary_attachment_is_empty_and_removal_does_not_reset_primary() {
+        let mut scene = Scene::default();
+        let first = output("DP-1");
+        let second = output("DP-2");
+        let window = WindowId::from_raw(1);
+        scene.set_output(&first);
+        scene.layout.insert_window(window, Default::default());
+        scene.attach_output(&second, false);
+        assert_eq!(scene.layout.focused_window(), Some(window));
+        assert!(
+            scene
+                .layout
+                .stack_for_output(&OutputRegistry::id(&second))
+                .unwrap()
+                .focused_window()
+                .is_none()
+        );
+        scene.remove_output(&second);
+        assert_eq!(scene.layout.focused_window(), Some(window));
+        scene.attach_output(&second, false);
+        assert!(
+            scene
+                .layout
+                .stack_for_output(&OutputRegistry::id(&second))
+                .unwrap()
+                .focused_window()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn output_geometry_and_timing_follow_attachment() {
         let mut scene = Scene::default();
         assert!(scene.output().is_none());
@@ -1219,7 +1310,7 @@ mod tests {
         for (id, x) in [(3, 400.), (9, 800.)] {
             for (min, max) in [(view, view + 1200.), (view + x, view + x)] {
                 let (first, last) = reach.columns(&layout, 1.25, min, max);
-                let mut items = layout.placements_in_columns(first, last);
+                let mut items = layout.stack().placements_in_columns(first, last);
                 assert_eq!(items.next().unwrap().0, WindowId::from_raw(6));
                 assert!(items.any(|(key, _)| key == WindowId::from_raw(id)));
                 assert!(first > 0 && last < 12);

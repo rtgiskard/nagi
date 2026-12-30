@@ -343,7 +343,7 @@ mod tests {
         assert!(l.switch_workspace(Down, Focus));
         assert_eq!(l.focused_window(), Some(id(6)));
         assert!(l.focus_hidden_window(id(3)));
-        assert_eq!(l.floating_placements(0.).next().unwrap().0, id(3));
+        assert_eq!(l.stack().floating_placements(0.).next().unwrap().0, id(3));
         assert!(l.switch_layer());
         assert_eq!(l.focused_window(), Some(id(1)));
     }
