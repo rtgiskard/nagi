@@ -110,6 +110,8 @@ keybinds {
 Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
 combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
 is intercepted even while typing. `unbind` passes the combination through.
+Direct sessions reserve Ctrl+Alt+F1 through F12 and Ctrl+Alt+Backspace for
+session control. Other Ctrl+Alt combinations can be bound normally.
 
 `WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
 trackpad gestures. A bound direction consumes the scroll even at a layout
@@ -190,9 +192,12 @@ link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
 === Appearance
 
 `opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each
-surface, including popups. `corner-radius` defaults to 0. Use `clip-to-geometry`
-to clip content to the window bounds. These settings do not change input
-regions: even a fully transparent window can receive clicks.
+surface, including popups. Opacity does not affect input. `clip-to-geometry`
+clips the main surface and its subsurfaces to the declared window geometry.
+A positive `corner-radius` (default 0) also clips to that geometry, rounding
+its corners. Clipped areas do not receive pointer hits. Rules can explicitly
+turn clipping off with `clip-to-geometry #false`. Popups remain independent
+of this mask and do not enlarge the window decorations.
 
 Borders, focus rings and shadows are off by default. Use `on` or `off` inside
 each block. Colors are quoted `"#RRGGBB"` or `"#RRGGBBAA"` strings. Lengths
@@ -202,7 +207,7 @@ are in logical pixels and do not change layout or input geometry.
 |===
 |Block |Settings
 |`border` |`width` and `color` control the inner border.
-|`focus-ring` |`width`, `active-color` and `urgent-color` style the ring. It replaces the border only on the focused window. `inactive-color` is accepted and reported over IPC but is not drawn.
+|`focus-ring` |`width`, `active-color` and `urgent-color` style the ring. It replaces the border on focused or urgent windows. Other windows use the border if enabled. `inactive-color` is accepted and reported over IPC but is not drawn.
 |`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
 |===
 

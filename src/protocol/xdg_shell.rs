@@ -58,10 +58,11 @@ impl XdgShellHandler for Nagi {
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
         if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
-            let changed = self
-                .scene
-                .windows
-                .refresh_policy(id, self.scene.layout.is_floating(id));
+            let changed = self.scene.windows.rules.depends_on_title()
+                && self
+                    .scene
+                    .windows
+                    .refresh_policy(id, self.scene.layout.is_floating(id));
             if changed {
                 self.invalidate_scene();
                 self.request_redraw();
@@ -72,10 +73,11 @@ impl XdgShellHandler for Nagi {
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
-            let changed = self
-                .scene
-                .windows
-                .refresh_policy(id, self.scene.layout.is_floating(id));
+            let changed = self.scene.windows.rules.depends_on_app_id()
+                && self
+                    .scene
+                    .windows
+                    .refresh_policy(id, self.scene.layout.is_floating(id));
             if changed {
                 self.invalidate_scene();
                 self.request_redraw();

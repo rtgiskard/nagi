@@ -11,7 +11,7 @@ use smithay::{
     backend::renderer::{
         Color32F,
         element::{
-            Element, Kind, render_elements,
+            Kind, render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::GlesRenderer,
@@ -24,18 +24,26 @@ fn premultiplied(color: crate::config::windows::WindowColor, opacity: f32) -> Co
     Color32F::new(r * alpha, g * alpha, b * alpha, alpha)
 }
 
-fn focus_ring_color(
+fn stroke(
     policy: &crate::config::windows::WindowPolicy,
     focused: bool,
     urgent: bool,
-) -> crate::config::windows::WindowColor {
-    if urgent {
-        policy.focus_ring_urgent_color
-    } else if focused {
-        policy.focus_ring_active_color
+) -> Option<(f32, crate::config::windows::WindowColor)> {
+    let (width, color) = if policy.focus_ring.enabled && (focused || urgent) {
+        (
+            policy.focus_ring.width,
+            if urgent {
+                policy.focus_ring.urgent_color
+            } else {
+                policy.focus_ring.active_color
+            },
+        )
+    } else if policy.border.enabled {
+        (policy.border.width, policy.border.color)
     } else {
-        policy.focus_ring_inactive_color
-    }
+        return None;
+    };
+    (width > 0.).then_some((width, color))
 }
 
 pub(crate) use surface::init_crop_shader;
@@ -124,67 +132,55 @@ pub(crate) fn append_scene(
         let opacity = item.policy.opacity;
         let radius = item.policy.corner_radius * scale as f32;
         let clip = item.bounds;
-        let mut decoration_added = false;
+        let stroke = stroke(&item.policy, item.focused, item.urgent);
         crate::scene::trees(item.window, item.origin, scale, |root, origin| {
-            if radius <= 0.0
-                && !item.policy.clip_to_geometry
-                && !item.policy.border
-                && !(item.policy.focus_ring && item.focused)
-                && !item.policy.shadow
-            {
+            if root != item.window.toplevel()?.wl_surface() {
                 append_tree(renderer, elements, root, origin, scale, opacity);
                 return None::<()>;
             }
-            let surfaces = render_elements_from_surface_tree::<
-                _,
-                WaylandSurfaceRenderElement<GlesRenderer>,
-            >(renderer, root, origin, scale, opacity, Kind::Unspecified);
-            if !decoration_added && let Some(first) = surfaces.first() {
-                if item.policy.shadow {
-                    let offset = smithay::utils::Point::from((
-                        (f64::from(item.policy.shadow_offset[0]) * scale).round() as i32,
-                        (f64::from(item.policy.shadow_offset[1]) * scale).round() as i32,
-                    ));
-                    elements.push(FrameElement::Shadow(shadow::Shadow::new(
-                        first.id().clone(),
-                        item.decoration_commit,
-                        clip,
-                        radius,
-                        shadow::ShadowStyle {
-                            softness: item.policy.shadow_softness * scale as f32,
-                            spread: item.policy.shadow_spread * scale as f32,
-                            offset,
-                            color: premultiplied(item.policy.shadow_color, opacity),
-                        },
-                    )));
-                }
-                if item.policy.border && !(item.policy.focus_ring && item.focused) {
-                    elements.push(FrameElement::Border(round::Border::new(
-                        first.id().clone(),
-                        item.decoration_commit,
-                        clip,
-                        radius,
-                        item.policy.border_width * scale as f32,
-                        premultiplied(item.policy.border_color, opacity),
-                    )));
-                }
-                if item.policy.focus_ring {
-                    let color = focus_ring_color(&item.policy, item.focused, item.urgent);
-                    elements.push(FrameElement::Border(round::Border::new(
-                        first.id().clone(),
-                        item.decoration_commit,
-                        clip,
-                        radius,
-                        item.policy.focus_ring_width * scale as f32,
-                        premultiplied(color, opacity),
-                    )));
-                }
-                decoration_added = true;
+            let id = || smithay::backend::renderer::element::Id::from(root);
+            if let Some((width, color)) = stroke {
+                elements.push(FrameElement::Border(round::Border::new(
+                    id(),
+                    item.decoration_commit,
+                    clip,
+                    radius,
+                    width * scale as f32,
+                    premultiplied(color, opacity),
+                )));
             }
-            elements.extend(surfaces.into_iter().map(|surface| {
-                FrameElement::Rounded(round::RoundedSurface::new(surface, clip, radius, scale))
-            }));
-            None::<()>
+            if radius > 0. || item.policy.clip_to_geometry {
+                let surfaces = render_elements_from_surface_tree::<
+                    _,
+                    WaylandSurfaceRenderElement<GlesRenderer>,
+                >(
+                    renderer, root, origin, scale, opacity, Kind::Unspecified
+                );
+                elements.extend(surfaces.into_iter().map(|surface| {
+                    FrameElement::Rounded(round::RoundedSurface::new(surface, clip, radius, scale))
+                }));
+            } else {
+                append_tree(renderer, elements, root, origin, scale, opacity);
+            }
+            if item.policy.shadow.enabled {
+                let offset = smithay::utils::Point::from((
+                    (f64::from(item.policy.shadow.offset[0]) * scale).round() as i32,
+                    (f64::from(item.policy.shadow.offset[1]) * scale).round() as i32,
+                ));
+                elements.push(FrameElement::Shadow(shadow::Shadow::new(
+                    id(),
+                    item.decoration_commit,
+                    clip,
+                    radius,
+                    shadow::ShadowStyle {
+                        softness: item.policy.shadow.softness * scale as f32,
+                        spread: item.policy.shadow.spread * scale as f32,
+                        offset,
+                        color: premultiplied(item.policy.shadow.color, opacity),
+                    },
+                )));
+            }
+            None
         });
     }
     if scene.is_primary_output(output) {
@@ -199,28 +195,37 @@ pub(crate) fn append_scene(
 
 #[cfg(test)]
 mod tests {
-    use super::focus_ring_color;
-    use crate::config::windows::{WindowColor, WindowPolicy};
+    use super::stroke;
+    use crate::config::windows::{FocusRing, Shadow, WindowPolicy};
 
     #[test]
-    fn focus_ring_uses_active_inactive_and_urgent_colors() {
-        let policy = WindowPolicy {
-            focus_ring_active_color: WindowColor([0.1, 0.2, 0.3, 1.0]),
-            focus_ring_inactive_color: WindowColor([0.4, 0.5, 0.6, 1.0]),
-            focus_ring_urgent_color: WindowColor([0.7, 0.8, 0.9, 1.0]),
-            ..WindowPolicy::default()
-        };
-        assert_eq!(
-            focus_ring_color(&policy, true, false),
-            policy.focus_ring_active_color
-        );
-        assert_eq!(
-            focus_ring_color(&policy, false, false),
-            policy.focus_ring_inactive_color
-        );
-        assert_eq!(
-            focus_ring_color(&policy, false, true),
-            policy.focus_ring_urgent_color
-        );
+    fn focus_and_urgency_replace_the_border_independently_of_other_effects() {
+        for shadow in [false, true] {
+            let mut p = WindowPolicy {
+                focus_ring: FocusRing {
+                    enabled: true,
+                    ..Default::default()
+                },
+                shadow: Shadow {
+                    enabled: shadow,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert_eq!(stroke(&p, false, false), None);
+            p.border.enabled = true;
+            assert_eq!(
+                stroke(&p, false, false),
+                Some((p.border.width, p.border.color))
+            );
+            assert_eq!(
+                stroke(&p, true, false),
+                Some((p.focus_ring.width, p.focus_ring.active_color))
+            );
+            assert_eq!(
+                stroke(&p, false, true),
+                Some((p.focus_ring.width, p.focus_ring.urgent_color))
+            );
+        }
     }
 }

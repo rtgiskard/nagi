@@ -170,7 +170,7 @@ impl Nagi {
             return;
         }
         if factor != 1.0
-            || (self.keybinds.has_wheel && device.has_capability(DeviceCapability::Pointer))
+            || (self.keybinds.has_wheel() && device.has_capability(DeviceCapability::Pointer))
         {
             self.direct()
                 .devices

@@ -201,41 +201,51 @@ struct Projection {
     id: WindowId,
     origin: Point<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
-    corner_radius: f64,
+    visual: Rectangle<i32, Physical>,
 }
 
 impl Projection {
-    fn hit(&self, window: &Window, position: Point<f64, Logical>, scale: f64) -> Option<Hit> {
+    fn accepts_root(&self, point: Point<f64, Physical>, radius: f64, clip: bool) -> bool {
+        if !clip && radius == 0.0 {
+            return true;
+        }
+        let rect = self.visual.to_f64();
+        if !rect.contains(point) {
+            return false;
+        }
+        let half = rect.size.to_point().downscale(2.0);
+        let radius = radius.min(half.x.min(half.y));
+        let delta = point - rect.loc - half;
+        let x = (delta.x.abs() - half.x + radius).max(0.0);
+        let y = (delta.y.abs() - half.y + radius).max(0.0);
+        x * x + y * y <= radius * radius
+    }
+
+    fn hit(
+        &self,
+        windows: &WindowRegistry,
+        position: Point<f64, Logical>,
+        scale: f64,
+    ) -> Option<Hit> {
         let point = position.to_physical(scale);
         if !self.bounds.to_f64().contains(point) {
             return None;
         }
-        if self.corner_radius > 0.0 {
-            let rect = self.bounds.to_f64();
-            let radius = self.corner_radius.min(rect.size.w.min(rect.size.h) * 0.5);
-            let near_left = point.x < rect.loc.x + radius;
-            let near_right = point.x >= rect.loc.x + rect.size.w - radius;
-            let near_top = point.y < rect.loc.y + radius;
-            let near_bottom = point.y >= rect.loc.y + rect.size.h - radius;
-            if (near_left || near_right) && (near_top || near_bottom) {
-                let cx = if near_left {
-                    rect.loc.x + radius
-                } else {
-                    rect.loc.x + rect.size.w - radius
-                };
-                let cy = if near_top {
-                    rect.loc.y + radius
-                } else {
-                    rect.loc.y + rect.size.h - radius
-                };
-                if (point.x - cx).powi(2) + (point.y - cy).powi(2) > radius.powi(2) {
-                    return None;
-                }
+        let (window, policy, _, _) = windows.render_window(self.id);
+        trees(window, self.origin, scale, |root, origin| {
+            if root == window.toplevel()?.wl_surface()
+                && !self.accepts_root(
+                    point,
+                    f64::from(policy.corner_radius * scale as f32),
+                    policy.clip_to_geometry,
+                )
+            {
+                return None;
             }
-        }
-        surfaces::find(window, self.origin, scale, |surface, states, area, dst| {
-            Hit::at(surface, states, area, dst, position, scale, || {
-                Some(Target::Window(self.id))
+            surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
+                Hit::at(surface, states, area, dst, position, scale, || {
+                    Some(Target::Window(self.id))
+                })
             })
         })
     }
@@ -360,7 +370,12 @@ impl crate::window::WindowGeometry {
             id,
             origin,
             bounds,
-            corner_radius: 0.0,
+            visual: {
+                let start = self.visual.loc.to_physical_precise_round(scale);
+                let end = (self.visual.loc + self.visual.size.to_point())
+                    .to_physical_precise_round(scale);
+                Rectangle::new(origin + start, (end - start).to_size())
+            },
         })
     }
 
@@ -853,12 +868,10 @@ impl Scene {
             let mut candidates = Vec::new();
             for (window_id, rect) in placements {
                 let entry = self.windows.projected_window(window_id);
-                if let Some(mut item) = entry
+                if let Some(item) = entry
                     .geometry
                     .candidate(window_id, rect.loc, view, scale, bounds)
                 {
-                    item.corner_radius =
-                        f64::from(self.windows.render_window(window_id).1.corner_radius) * scale;
                     entry.mark_candidate();
                     candidates.push(item);
                 }
@@ -891,7 +904,7 @@ impl Scene {
                     focused: self.stack_for_output(output).focused_window() == Some(item.id),
                     urgent,
                     origin: item.origin,
-                    bounds: item.bounds,
+                    bounds: item.visual,
                 }
             })
     }
@@ -918,7 +931,7 @@ impl Scene {
                 .active_frame()
                 .into_iter()
                 .flat_map(|frame| frame.candidates.iter())
-                .find_map(|item| item.hit(self.windows.get(item.id), position, scale));
+                .find_map(|item| item.hit(&self.windows, position, scale));
         }
         // Input can precede the next render. Query the new positions lazily
         // without changing the previous frame's callback eligibility.
@@ -936,7 +949,7 @@ impl Scene {
                 entry
                     .geometry
                     .project(id, rect.loc, view, scale, (position.x, position.x))?
-                    .hit(entry.window, position, scale)
+                    .hit(&self.windows, position, scale)
             })
     }
 
@@ -1236,6 +1249,36 @@ mod tests {
         assert!(scene.reach.get().is_none());
         scene.invalidate_layout();
         assert!(!scene.affects_frame(id));
+    }
+
+    #[test]
+    fn popup_extents_and_fractional_padding_do_not_expand_the_root_mask() {
+        let geometry = WindowGeometry {
+            visual: Rectangle::new((4, 4).into(), (80, 40).into()),
+            bounds: Rectangle::new((-10, -10).into(), (150, 100).into()),
+        };
+        let id = WindowId::from_raw(1);
+        let anchor = (20., 20.).into();
+        let cached = geometry
+            .candidate(
+                id,
+                anchor,
+                0.,
+                1.25,
+                Rectangle::from_size((200, 200).into()),
+            )
+            .unwrap();
+        let fresh = geometry.project(id, anchor, 0., 1.25, (20., 20.)).unwrap();
+        for item in [cached, fresh] {
+            assert_eq!(
+                item.visual,
+                Rectangle::new((25, 25).into(), (100, 50).into())
+            );
+            assert!(!item.accepts_root((26., 26.).into(), 10., false));
+            assert!(item.accepts_root((35., 26.).into(), 10., false));
+            assert!(!item.accepts_root((24., 30.).into(), 0., true));
+            assert!(item.accepts_root((24., 30.).into(), 0., false));
+        }
     }
 
     #[test]

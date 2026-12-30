@@ -44,23 +44,72 @@ impl std::str::FromStr for WindowColor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Border {
+    pub enabled: bool,
+    pub width: f32,
+    pub color: WindowColor,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            width: 2.0,
+            color: WindowColor([0.8, 0.8, 0.85, 1.0]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FocusRing {
+    pub enabled: bool,
+    pub width: f32,
+    pub active_color: WindowColor,
+    pub inactive_color: WindowColor,
+    pub urgent_color: WindowColor,
+}
+
+impl Default for FocusRing {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            width: 2.0,
+            active_color: WindowColor([0.45, 0.7, 1.0, 1.0]),
+            inactive_color: WindowColor([0.32, 0.34, 0.4, 1.0]),
+            urgent_color: WindowColor([1.0, 0.36, 0.32, 1.0]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shadow {
+    pub enabled: bool,
+    pub softness: f32,
+    pub spread: f32,
+    pub offset: [f32; 2],
+    pub color: WindowColor,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            softness: 24.0,
+            spread: 0.0,
+            offset: [0.0, 6.0],
+            color: WindowColor([0.0, 0.0, 0.0, 128.0 / 255.0]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowPolicy {
     pub opacity: f32,
     pub corner_radius: f32,
     pub clip_to_geometry: bool,
-    pub border: bool,
-    pub border_width: f32,
-    pub border_color: WindowColor,
-    pub focus_ring: bool,
-    pub focus_ring_width: f32,
-    pub focus_ring_active_color: WindowColor,
-    pub focus_ring_inactive_color: WindowColor,
-    pub focus_ring_urgent_color: WindowColor,
-    pub shadow: bool,
-    pub shadow_softness: f32,
-    pub shadow_spread: f32,
-    pub shadow_offset: [f32; 2],
-    pub shadow_color: WindowColor,
+    pub border: Border,
+    pub focus_ring: FocusRing,
+    pub shadow: Shadow,
 }
 
 impl Default for WindowPolicy {
@@ -69,19 +118,9 @@ impl Default for WindowPolicy {
             opacity: 1.0,
             corner_radius: 0.0,
             clip_to_geometry: false,
-            border: false,
-            border_width: 2.0,
-            border_color: WindowColor([0.8, 0.8, 0.85, 1.0]),
-            focus_ring: false,
-            focus_ring_width: 2.0,
-            focus_ring_active_color: WindowColor([0.45, 0.7, 1.0, 1.0]),
-            focus_ring_inactive_color: WindowColor([0.32, 0.34, 0.4, 1.0]),
-            focus_ring_urgent_color: WindowColor([1.0, 0.36, 0.32, 1.0]),
-            shadow: false,
-            shadow_softness: 24.0,
-            shadow_spread: 0.0,
-            shadow_offset: [0.0, 6.0],
-            shadow_color: WindowColor([0.0, 0.0, 0.0, 128.0 / 255.0]),
+            border: Border::default(),
+            focus_ring: FocusRing::default(),
+            shadow: Shadow::default(),
         }
     }
 }
@@ -95,29 +134,24 @@ impl Windows {
         let mut prefer_no_csd = None;
         self.rules
             .reserve(nodes.iter().filter(|n| n.name().value() == "rule").count());
-        for node in nodes {
-            let result = Setting::new(node).and_then(|item| {
-                match item.name() {
-                    "rule" => self.rules.push(Rule::decode(decoder, item)?),
-                    "prefer-no-csd" => {
-                        if let Some(first) = prefer_no_csd {
-                            return Err(duplicate(
-                                first,
-                                item.span(),
-                                "duplicate setting `prefer-no-csd`".into(),
-                            ));
-                        }
-                        prefer_no_csd = Some(item.span());
-                        self.prefer_no_csd = item.flag()?;
+        decoder.visit_repeated(nodes, |decoder, item| {
+            match item.name() {
+                "rule" => self.rules.push(Rule::decode(decoder, item)?),
+                "prefer-no-csd" => {
+                    if let Some(first) = prefer_no_csd {
+                        return Err(duplicate(
+                            first,
+                            item.span(),
+                            "duplicate setting `prefer-no-csd`".into(),
+                        ));
                     }
-                    _ => return Err(item.unknown()),
+                    prefer_no_csd = Some(item.span());
+                    self.prefer_no_csd = item.flag()?;
                 }
-                Ok(())
-            });
-            if let Err(err) = result {
-                decoder.report(err);
+                _ => return Err(item.unknown()),
             }
-        }
+            Ok(())
+        });
         Ok(())
     }
 
@@ -129,28 +163,87 @@ impl Windows {
             }
             policy.opacity = rule.opacity.unwrap_or(policy.opacity);
             policy.corner_radius = rule.corner_radius.unwrap_or(policy.corner_radius);
-            policy.clip_to_geometry |= rule.clip_to_geometry;
-            policy.border = rule.border.unwrap_or(policy.border);
-            policy.border_width = rule.border_width.unwrap_or(policy.border_width);
-            policy.border_color = rule.border_color.unwrap_or(policy.border_color);
-            policy.focus_ring = rule.focus_ring.unwrap_or(policy.focus_ring);
-            policy.focus_ring_width = rule.focus_ring_width.unwrap_or(policy.focus_ring_width);
-            policy.focus_ring_active_color = rule
-                .focus_ring_active_color
-                .unwrap_or(policy.focus_ring_active_color);
-            policy.focus_ring_inactive_color = rule
-                .focus_ring_inactive_color
-                .unwrap_or(policy.focus_ring_inactive_color);
-            policy.focus_ring_urgent_color = rule
-                .focus_ring_urgent_color
-                .unwrap_or(policy.focus_ring_urgent_color);
-            policy.shadow = rule.shadow.unwrap_or(policy.shadow);
-            policy.shadow_softness = rule.shadow_softness.unwrap_or(policy.shadow_softness);
-            policy.shadow_spread = rule.shadow_spread.unwrap_or(policy.shadow_spread);
-            policy.shadow_offset = rule.shadow_offset.unwrap_or(policy.shadow_offset);
-            policy.shadow_color = rule.shadow_color.unwrap_or(policy.shadow_color);
+            policy.clip_to_geometry = rule.clip_to_geometry.unwrap_or(policy.clip_to_geometry);
+            if let Some(rule) = &rule.border {
+                rule.apply(&mut policy.border);
+            }
+            if let Some(rule) = &rule.focus_ring {
+                rule.apply(&mut policy.focus_ring);
+            }
+            if let Some(rule) = &rule.shadow {
+                rule.apply(&mut policy.shadow);
+            }
         }
         policy
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub(crate) fn depends_on_title(&self) -> bool {
+        self.rules.iter().any(Rule::depends_on_title)
+    }
+
+    pub(crate) fn depends_on_app_id(&self) -> bool {
+        self.rules.iter().any(Rule::depends_on_app_id)
+    }
+
+    pub(crate) fn depends_on_tags(&self) -> bool {
+        self.rules.iter().any(Rule::depends_on_tags)
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct BorderRule {
+    enabled: Option<bool>,
+    width: Option<f32>,
+    color: Option<WindowColor>,
+}
+
+impl BorderRule {
+    fn apply(&self, border: &mut Border) {
+        border.enabled = self.enabled.unwrap_or(border.enabled);
+        border.width = self.width.unwrap_or(border.width);
+        border.color = self.color.unwrap_or(border.color);
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct FocusRingRule {
+    enabled: Option<bool>,
+    width: Option<f32>,
+    active_color: Option<WindowColor>,
+    inactive_color: Option<WindowColor>,
+    urgent_color: Option<WindowColor>,
+}
+
+impl FocusRingRule {
+    fn apply(&self, ring: &mut FocusRing) {
+        ring.enabled = self.enabled.unwrap_or(ring.enabled);
+        ring.width = self.width.unwrap_or(ring.width);
+        ring.active_color = self.active_color.unwrap_or(ring.active_color);
+        ring.inactive_color = self.inactive_color.unwrap_or(ring.inactive_color);
+        ring.urgent_color = self.urgent_color.unwrap_or(ring.urgent_color);
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ShadowRule {
+    enabled: Option<bool>,
+    softness: Option<f32>,
+    spread: Option<f32>,
+    offset: Option<[f32; 2]>,
+    color: Option<WindowColor>,
+}
+
+impl ShadowRule {
+    fn apply(&self, shadow: &mut Shadow) {
+        shadow.enabled = self.enabled.unwrap_or(shadow.enabled);
+        shadow.softness = self.softness.unwrap_or(shadow.softness);
+        shadow.spread = self.spread.unwrap_or(shadow.spread);
+        shadow.offset = self.offset.unwrap_or(shadow.offset);
+        shadow.color = self.color.unwrap_or(shadow.color);
     }
 }
 
@@ -160,23 +253,34 @@ struct Rule {
     excludes: Vec<Selector>,
     opacity: Option<f32>,
     corner_radius: Option<f32>,
-    clip_to_geometry: bool,
-    border: Option<bool>,
-    border_width: Option<f32>,
-    border_color: Option<WindowColor>,
-    focus_ring: Option<bool>,
-    focus_ring_width: Option<f32>,
-    focus_ring_active_color: Option<WindowColor>,
-    focus_ring_inactive_color: Option<WindowColor>,
-    focus_ring_urgent_color: Option<WindowColor>,
-    shadow: Option<bool>,
-    shadow_softness: Option<f32>,
-    shadow_spread: Option<f32>,
-    shadow_offset: Option<[f32; 2]>,
-    shadow_color: Option<WindowColor>,
+    clip_to_geometry: Option<bool>,
+    border: Option<BorderRule>,
+    focus_ring: Option<FocusRingRule>,
+    shadow: Option<ShadowRule>,
 }
 
 impl Rule {
+    fn depends_on_title(&self) -> bool {
+        self.matches
+            .iter()
+            .chain(&self.excludes)
+            .any(|s| s.title.is_some())
+    }
+
+    fn depends_on_app_id(&self) -> bool {
+        self.matches
+            .iter()
+            .chain(&self.excludes)
+            .any(|s| s.app_id.is_some())
+    }
+
+    fn depends_on_tags(&self) -> bool {
+        self.matches
+            .iter()
+            .chain(&self.excludes)
+            .any(|s| s.tag.is_some())
+    }
+
     fn applies(&self, window: &WindowMatch<'_>) -> bool {
         let matches = |selector: &Selector| selector.matches(window);
         (self.matches.is_empty() || self.matches.iter().any(matches))
@@ -187,33 +291,30 @@ impl Rule {
         let mut rule = Self::default();
         let mut has_property = false;
         let nodes = setting.group()?;
-        for (i, node) in nodes.iter().enumerate() {
-            let result = Setting::new(node).and_then(|item| {
-                match item.name() {
-                    "match" => return add_selector(item, &mut rule.matches),
-                    "exclude" => return add_selector(item, &mut rule.excludes),
-                    _ => has_property = true,
-                }
-                if let Some(first) = nodes[..i].iter().find(|n| n.name().value() == item.name()) {
-                    return Err(duplicate(
-                        first.name().span(),
-                        item.span(),
-                        format!("duplicate setting `{}`", item.name()),
-                    ));
-                }
-                match item.name() {
-                    "opacity" => rule.opacity = Some(item.number(0.0..=1.0)? as f32),
-                    "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
-                    "clip-to-geometry" => rule.clip_to_geometry = item.flag()?,
-                    "border" | "focus-ring" | "shadow" => rule.decoration(decoder, item)?,
-                    _ => return Err(item.unknown()),
-                }
-                Ok(())
-            });
-            if let Err(err) = result {
-                decoder.report(err);
+        let mut properties = Vec::new();
+        decoder.visit_repeated(nodes, |decoder, item| {
+            match item.name() {
+                "match" => return add_selector(item, &mut rule.matches),
+                "exclude" => return add_selector(item, &mut rule.excludes),
+                _ => has_property = true,
             }
-        }
+            if let Some((_, first)) = properties.iter().find(|(name, _)| *name == item.name()) {
+                return Err(duplicate(
+                    *first,
+                    item.span(),
+                    format!("duplicate setting `{}`", item.name()),
+                ));
+            }
+            properties.push((item.name(), item.span()));
+            match item.name() {
+                "opacity" => rule.opacity = Some(item.number(0.0..=1.0)? as f32),
+                "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
+                "clip-to-geometry" => rule.clip_to_geometry = Some(item.switch()?),
+                "border" | "focus-ring" | "shadow" => rule.decoration(decoder, item)?,
+                _ => return Err(item.unknown()),
+            }
+            Ok(())
+        });
         if !has_property {
             return Err(setting.invalid("`rule` requires a window property"));
         }
@@ -225,12 +326,18 @@ impl Rule {
         if nodes.is_empty() {
             return Err(setting.invalid("expected a decoration setting"));
         }
-        let enabled = match setting.name() {
-            "border" => &mut self.border,
-            "focus-ring" => &mut self.focus_ring,
-            "shadow" => &mut self.shadow,
+        match setting.name() {
+            "border" => {
+                self.border.get_or_insert_with(BorderRule::default);
+            }
+            "focus-ring" => {
+                self.focus_ring.get_or_insert_with(FocusRingRule::default);
+            }
+            "shadow" => {
+                self.shadow.get_or_insert_with(ShadowRule::default);
+            }
             _ => return Err(setting.unknown()),
-        };
+        }
         let mut toggle = None;
         decoder.visit(nodes, |_, item| {
             let length = || item.number(0.0..=1000.0).map(|value| value as f32);
@@ -244,24 +351,34 @@ impl Rule {
                         ));
                     }
                     item.flag()?;
-                    *enabled = Some(item.name() == "on");
+                    let value = Some(item.name() == "on");
+                    match setting.name() {
+                        "border" => self.border.as_mut().unwrap().enabled = value,
+                        "focus-ring" => self.focus_ring.as_mut().unwrap().enabled = value,
+                        "shadow" => self.shadow.as_mut().unwrap().enabled = value,
+                        _ => unreachable!(),
+                    }
                 }
-                ("border", "width") => self.border_width = Some(length()?),
-                ("border", "color") => self.border_color = Some(item.parse()?),
-                ("focus-ring", "width") => self.focus_ring_width = Some(length()?),
+                ("border", "width") => self.border.as_mut().unwrap().width = Some(length()?),
+                ("border", "color") => self.border.as_mut().unwrap().color = Some(item.parse()?),
+                ("focus-ring", "width") => {
+                    self.focus_ring.as_mut().unwrap().width = Some(length()?)
+                }
                 ("focus-ring", "active-color") => {
-                    self.focus_ring_active_color = Some(item.parse()?)
+                    self.focus_ring.as_mut().unwrap().active_color = Some(item.parse()?)
                 }
                 ("focus-ring", "inactive-color") => {
-                    self.focus_ring_inactive_color = Some(item.parse()?)
+                    self.focus_ring.as_mut().unwrap().inactive_color = Some(item.parse()?)
                 }
                 ("focus-ring", "urgent-color") => {
-                    self.focus_ring_urgent_color = Some(item.parse()?)
+                    self.focus_ring.as_mut().unwrap().urgent_color = Some(item.parse()?)
                 }
-                ("shadow", "softness") => self.shadow_softness = Some(length()?),
-                ("shadow", "spread") => self.shadow_spread = Some(length()?),
-                ("shadow", "offset") => self.shadow_offset = Some(shadow_offset(item)?),
-                ("shadow", "color") => self.shadow_color = Some(item.parse()?),
+                ("shadow", "softness") => self.shadow.as_mut().unwrap().softness = Some(length()?),
+                ("shadow", "spread") => self.shadow.as_mut().unwrap().spread = Some(length()?),
+                ("shadow", "offset") => {
+                    self.shadow.as_mut().unwrap().offset = Some(shadow_offset(item)?)
+                }
+                ("shadow", "color") => self.shadow.as_mut().unwrap().color = Some(item.parse()?),
                 _ => return Err(item.unknown()),
             }
             Ok(())
@@ -406,8 +523,32 @@ impl Pattern {
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowColor, WindowMatch, WindowPolicy};
+    use super::{Border, FocusRing, Shadow, WindowColor, WindowMatch, WindowPolicy};
     use crate::config::Config;
+
+    #[test]
+    fn metadata_dependency_flags_follow_selector_fields() {
+        let empty = Config::parse("windows { prefer-no-csd; }".into())
+            .unwrap()
+            .windows;
+        assert!(!empty.depends_on_title());
+        assert!(!empty.depends_on_app_id());
+        assert!(!empty.depends_on_tags());
+
+        let windows = Config::parse(
+            r#"windows {
+                rule { match title=terminal; opacity 0; }
+                rule { exclude app-id=launcher; opacity 0.5; }
+                rule { match tag=overlay; opacity 0.25; }
+            }"#
+            .into(),
+        )
+        .unwrap()
+        .windows;
+        assert!(windows.depends_on_title());
+        assert!(windows.depends_on_app_id());
+        assert!(windows.depends_on_tags());
+    }
 
     #[test]
     fn last_matching_rule_wins_unless_excluded() {
@@ -528,6 +669,7 @@ mod tests {
             r#"windows {
                 prefer-no-csd
                 rule { opacity 0.5; corner-radius 4.5; clip-to-geometry; }
+                rule { match tag=unclip; clip-to-geometry #false; }
                 rule { match floating=#true; corner-radius 8; border { on; } }
                 rule { match tag=clear; corner-radius 0; border { off; } }
                 rule { match tag=soft; opacity 0.12; }
@@ -544,6 +686,14 @@ mod tests {
             ..WindowPolicy::default()
         };
         assert_eq!(windows.policy(tiled), base);
+        assert!(
+            !windows
+                .policy(WindowMatch {
+                    tags: &["unclip".parse().unwrap()],
+                    ..tiled
+                })
+                .clip_to_geometry
+        );
         let floating = WindowMatch {
             floating: true,
             ..tiled
@@ -552,7 +702,10 @@ mod tests {
             windows.policy(floating),
             WindowPolicy {
                 corner_radius: 8.0,
-                border: true,
+                border: Border {
+                    enabled: true,
+                    ..base.border
+                },
                 ..base
             }
         );
@@ -577,14 +730,14 @@ mod tests {
                 .unwrap()
                 .windows;
         let tiled = windows.policy(WindowMatch::default());
-        assert!(!tiled.border && !tiled.focus_ring);
+        assert!(!tiled.border.enabled && !tiled.focus_ring.enabled);
         let floating = windows.policy(WindowMatch {
             floating: true,
             ..Default::default()
         });
-        assert!(floating.border && !floating.focus_ring);
-        assert_eq!(floating.border_width, 2.0);
-        assert_eq!(floating.border_color.0, [0.8, 0.8, 0.85, 1.0]);
+        assert!(floating.border.enabled && !floating.focus_ring.enabled);
+        assert_eq!(floating.border.width, 2.0);
+        assert_eq!(floating.border.color.0, [0.8, 0.8, 0.85, 1.0]);
     }
 
     #[test]
@@ -617,14 +770,18 @@ mod tests {
         assert_eq!(
             tiled,
             WindowPolicy {
-                border: true,
-                border_width: 3.0,
-                border_color: WindowColor([0.0, 1.0, 0.0, alpha]),
-                focus_ring: true,
-                focus_ring_width: 4.5,
-                focus_ring_active_color: WindowColor([17.0 / 255.0, 34.0 / 255.0, 0.2, 1.0]),
-                focus_ring_inactive_color: WindowColor([170.0 / 255.0, 187.0 / 255.0, 0.8, 1.0]),
-                focus_ring_urgent_color: WindowColor([1.0, 0.0, 0.0, 1.0]),
+                border: Border {
+                    enabled: true,
+                    width: 3.0,
+                    color: WindowColor([0.0, 1.0, 0.0, alpha])
+                },
+                focus_ring: FocusRing {
+                    enabled: true,
+                    width: 4.5,
+                    active_color: WindowColor([17.0 / 255.0, 34.0 / 255.0, 0.2, 1.0]),
+                    inactive_color: WindowColor([170.0 / 255.0, 187.0 / 255.0, 0.8, 1.0]),
+                    urgent_color: WindowColor([1.0, 0.0, 0.0, 1.0]),
+                },
                 ..WindowPolicy::default()
             }
         );
@@ -636,9 +793,15 @@ mod tests {
         assert_eq!(
             disabled,
             WindowPolicy {
-                border_width: 1.5,
-                focus_ring: false,
-                focus_ring_active_color: WindowColor([0.0, 0.0, 1.0, 1.0]),
+                border: Border {
+                    width: 1.5,
+                    ..tiled.border
+                },
+                focus_ring: FocusRing {
+                    enabled: false,
+                    active_color: WindowColor([0.0, 0.0, 1.0, 1.0]),
+                    ..tiled.focus_ring
+                },
                 ..tiled
             }
         );
@@ -648,7 +811,10 @@ mod tests {
                 ..floating
             }),
             WindowPolicy {
-                focus_ring: true,
+                focus_ring: FocusRing {
+                    enabled: true,
+                    ..disabled.focus_ring
+                },
                 ..disabled
             }
         );
@@ -675,12 +841,12 @@ mod tests {
         .unwrap()
         .windows;
         let tiled = windows.policy(WindowMatch::default());
-        assert!(!WindowPolicy::default().shadow);
-        assert!(tiled.shadow);
-        assert_eq!(tiled.shadow_softness, 24.0);
-        assert_eq!(tiled.shadow_spread, 0.0);
-        assert_eq!(tiled.shadow_offset, [0.0, 6.0]);
-        assert_eq!(tiled.shadow_color.0, [0.0, 0.0, 0.0, 128.0 / 255.0]);
+        assert!(!WindowPolicy::default().shadow.enabled);
+        assert!(tiled.shadow.enabled);
+        assert_eq!(tiled.shadow.softness, 24.0);
+        assert_eq!(tiled.shadow.spread, 0.0);
+        assert_eq!(tiled.shadow.offset, [0.0, 6.0]);
+        assert_eq!(tiled.shadow.color.0, [0.0, 0.0, 0.0, 128.0 / 255.0]);
         let floating = WindowMatch {
             floating: true,
             ..Default::default()
@@ -689,11 +855,13 @@ mod tests {
         assert_eq!(
             disabled,
             WindowPolicy {
-                shadow: false,
-                shadow_softness: 7.0,
-                shadow_spread: 1.5,
-                shadow_offset: [-2.5, 3.0],
-                shadow_color: WindowColor([1.0, 0.0, 0.0, 64.0 / 255.0]),
+                shadow: Shadow {
+                    enabled: false,
+                    softness: 7.0,
+                    spread: 1.5,
+                    offset: [-2.5, 3.0],
+                    color: WindowColor([1.0, 0.0, 0.0, 64.0 / 255.0])
+                },
                 ..tiled
             }
         );
@@ -703,10 +871,19 @@ mod tests {
                 ..floating
             }),
             WindowPolicy {
-                shadow: true,
-                shadow_softness: 0.0,
-                border_width: 0.0,
-                focus_ring_width: 0.0,
+                shadow: Shadow {
+                    enabled: true,
+                    softness: 0.0,
+                    ..disabled.shadow
+                },
+                border: Border {
+                    width: 0.0,
+                    ..disabled.border
+                },
+                focus_ring: FocusRing {
+                    width: 0.0,
+                    ..disabled.focus_ring
+                },
                 ..disabled
             }
         );
@@ -794,7 +971,6 @@ mod tests {
             "rule { corner-radius #nan; }",
             "rule { corner-radius #inf; }",
             "rule { clip-to-geometry; clip-to-geometry; }",
-            "rule { clip-to-geometry #false; }",
             "rule { border; }",
             "rule { border on; }",
             "rule { border { on; on; } }",

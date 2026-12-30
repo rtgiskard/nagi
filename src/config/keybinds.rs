@@ -1,54 +1,24 @@
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 use smithay::input::keyboard::{ModifiersState, xkb};
 
 use super::decode::{Decoder, Group, Setting, error, string};
-use crate::action::Action;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    Symbol(u32),
-    WheelUp,
-    WheelDown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Chord {
-    key: Key,
-    logo: bool,
-    alt: bool,
-    ctrl: bool,
-    shift: bool,
-}
+use crate::{
+    action::Action,
+    input::{Chord, Key, Keybinds},
+};
 
 impl Chord {
-    fn new(mods: &ModifiersState, key: Key) -> Self {
-        Self {
-            key,
-            logo: mods.logo,
-            alt: mods.alt,
-            ctrl: mods.ctrl,
-            shift: mods.shift,
-        }
-    }
-
-    pub fn wheel(mods: &ModifiersState, down: bool) -> Self {
-        Self::new(mods, if down { Key::WheelDown } else { Key::WheelUp })
-    }
-
     fn parse(name: &str) -> Result<Self, &'static str> {
         let mut parts = name.split('+');
         let symbol = parts.next_back().unwrap();
-        let (mut logo, mut alt, mut ctrl, mut shift) = (false, false, false, false);
+        let mut mods = ModifiersState::default();
         for modifier in parts {
             let flag = match modifier {
-                "Super" | "Mod" => &mut logo,
-                "Alt" => &mut alt,
-                "Ctrl" => &mut ctrl,
-                "Shift" => &mut shift,
+                "Super" | "Mod" => &mut mods.logo,
+                "Alt" => &mut mods.alt,
+                "Ctrl" => &mut mods.ctrl,
+                "Shift" => &mut mods.shift,
                 _ => return Err("expected Mod, Super, Alt, Ctrl or Shift before the key name"),
             };
             if std::mem::replace(flag, true) {
@@ -69,91 +39,7 @@ impl Chord {
                 Key::Symbol(raw)
             }
         };
-        Ok(Self {
-            key,
-            logo,
-            alt,
-            ctrl,
-            shift,
-        })
-    }
-}
-
-// Commands can only originate in the local configuration, not IPC messages.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Program(usize);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Binding {
-    pub action: Action,
-    pub repeat: bool,
-    cooldown: Option<usize>,
-}
-
-impl Binding {
-    pub fn once(action: Action) -> Self {
-        Self {
-            action,
-            repeat: false,
-            cooldown: None,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct Cooldown {
-    interval: Duration,
-    ready: Option<Instant>,
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Keybinds {
-    overrides: BTreeMap<Chord, Option<Binding>>,
-    programs: Vec<Vec<String>>,
-    cooldowns: Vec<Cooldown>,
-    pub has_wheel: bool,
-}
-
-impl Keybinds {
-    pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<Option<Binding>> {
-        self.overrides
-            .get(&Chord::new(mods, Key::Symbol(key)))
-            .cloned()
-    }
-
-    pub fn wheel(&self, mods: &ModifiersState, down: bool) -> Option<(Chord, Binding)> {
-        if mods.iso_level3_shift || mods.iso_level5_shift {
-            return None;
-        }
-        let chord = Chord::wheel(mods, down);
-        self.overrides
-            .get(&chord)?
-            .clone()
-            .map(|binding| (chord, binding))
-    }
-
-    pub fn admit(&mut self, binding: &Binding, now: impl FnOnce() -> Instant) -> bool {
-        let Some(index) = binding.cooldown else {
-            return true;
-        };
-        let cooldown = &mut self.cooldowns[index];
-        let now = now();
-        if cooldown.ready.is_some_and(|deadline| deadline > now) {
-            return false;
-        }
-        cooldown.ready = Some(now + cooldown.interval);
-        true
-    }
-
-    pub fn repeat_at(&self, binding: &Binding, deadline: Instant) -> Instant {
-        binding
-            .cooldown
-            .and_then(|i| self.cooldowns[i].ready)
-            .map_or(deadline, |ready| ready.max(deadline))
-    }
-
-    pub(crate) fn command(&self, program: Program) -> std::process::Command {
-        crate::session::configured_command(&self.programs[program.0])
+        Ok(Self::new(&mods, key))
     }
 }
 
@@ -177,7 +63,7 @@ impl Group for Keybinds {
     fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         let chord =
             Chord::parse(setting.name()).map_err(|message| error(setting.span(), message))?;
-        if self.overrides.contains_key(&chord) {
+        if self.contains(chord) {
             return Err(error(setting.span(), "duplicate shortcut"));
         }
         let mut wrap = None;
@@ -192,7 +78,7 @@ impl Group for Keybinds {
             };
             match key {
                 "wrap" => wrap = Some(boolean()?),
-                "repeat" if matches!(chord.key, Key::Symbol(_)) => repeat = Some(boolean()?),
+                "repeat" if !chord.is_wheel() => repeat = Some(boolean()?),
                 "repeat" => return Err(error(span, "only keyboard shortcuts can repeat")),
                 "cooldown-ms" => cooldown = Some(setting.checked_integer(entry, u16::MAX)?),
                 _ => return Err(error(span, "unknown shortcut option")),
@@ -202,9 +88,7 @@ impl Group for Keybinds {
         let action = match (name, args) {
             ("spawn", args) if wrap.is_none() => {
                 let args = setting.command(args.iter().map(string))?;
-                let index = Program(self.programs.len());
-                self.programs.push(args);
-                Some(Action::Spawn(index))
+                Some(Action::Spawn(self.add_program(args)))
             }
             ("unbind", []) if wrap.is_none() && cooldown.is_none() && repeat.is_none() => None,
             (_, [_, _, extra, ..]) => {
@@ -221,23 +105,12 @@ impl Group for Keybinds {
                 })?)
             }
         };
-        let binding = action.map(|action| {
-            let cooldown = cooldown.filter(|&ms| ms != 0).map(|ms| {
-                let index = self.cooldowns.len();
-                self.cooldowns.push(Cooldown {
-                    interval: Duration::from_millis(ms.into()),
-                    ready: None,
-                });
-                index
-            });
-            Binding {
-                action,
-                cooldown,
-                repeat: repeat.unwrap_or(false),
-            }
-        });
-        self.has_wheel |= binding.is_some() && !matches!(chord.key, Key::Symbol(_));
-        self.overrides.insert(chord, binding);
+        self.insert(
+            chord,
+            action,
+            repeat.unwrap_or(false),
+            Duration::from_millis(cooldown.unwrap_or(0).into()),
+        );
         Ok(())
     }
 }
@@ -245,8 +118,10 @@ impl Group for Keybinds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Binding;
     use crate::{config::Config, layout::Resize};
     use smithay::input::keyboard::keysyms::*;
+    use std::time::Instant;
 
     #[test]
     fn resolves_raw_symbols_and_preserves_literal_command_arguments() {

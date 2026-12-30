@@ -47,13 +47,13 @@ fn application_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Comman
 pub(crate) fn run(
     events: &mut EventLoop<'static, Nagi>,
     state: &mut Nagi,
-    mut config: config::Config,
+    config: config::RuntimeConfig,
     command: Option<Command>,
 ) -> Result<()> {
-    let startup = std::mem::take(&mut config.startup);
+    let startup = config.startup;
     #[cfg(feature = "xwayland")]
     let xwayland = xwayland::available(state, config.xwayland);
-    backend::init(events, state, false, config)?;
+    backend::init(events, state, false, config.backend)?;
     if !state.direct_session() {
         ipc::listen(state)?;
     }

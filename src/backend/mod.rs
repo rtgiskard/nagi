@@ -89,7 +89,7 @@ pub fn init(
     event_loop: &mut EventLoop<'static, Nagi>,
     state: &mut Nagi,
     benchmark: bool,
-    config: crate::config::Config,
+    config: crate::config::BackendConfig,
 ) -> Result<()> {
     let display = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
         .iter()

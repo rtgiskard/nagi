@@ -38,7 +38,7 @@ use smithay::{
 };
 
 use super::Backend;
-use crate::{Result, config::Config, output::OutputId, state::Nagi};
+use crate::{Result, config::BackendConfig, output::OutputId, state::Nagi};
 use cursor::Cursor;
 use monitor::Monitor;
 use output::Scanout;
@@ -165,7 +165,7 @@ pub struct Direct {
     events: LoopHandle<'static, Nagi>,
     cursor: Cursor,
     devices: devices::Devices,
-    config: Config,
+    config: BackendConfig,
     // Drop scanout and restore KMS before returning the lease to libseat.
     active: Option<Active>,
     card: Card,
@@ -188,7 +188,7 @@ impl Drop for Direct {
 pub(super) fn init(
     events: &mut EventLoop<'static, Nagi>,
     state: &mut Nagi,
-    config: Config,
+    config: BackendConfig,
 ) -> Result<()> {
     let (session, notifier) = LibSeatSession::new()?;
     let handle = events.handle();

@@ -110,6 +110,18 @@ impl Decoder {
             }
         }
     }
+
+    pub fn visit_repeated<'a>(
+        &mut self,
+        nodes: &'a [KdlNode],
+        mut apply: impl FnMut(&mut Self, Setting<'a>) -> Result<()>,
+    ) {
+        for node in nodes {
+            if let Err(err) = Setting::new(node).and_then(|setting| apply(self, setting)) {
+                self.report(err);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

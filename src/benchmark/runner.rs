@@ -48,7 +48,7 @@ impl Measurement {
 
 pub(super) fn measure(workload: Workload, timing: Timing, result: &mut Value) -> Result<()> {
     let (mut events, mut state, config) = crate::init()?;
-    crate::backend::init(&mut events, &mut state, true, config)?;
+    crate::backend::init(&mut events, &mut state, true, config.backend)?;
     if let Some(error) = state.failure.take() {
         return Err(error);
     }

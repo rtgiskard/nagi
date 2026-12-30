@@ -103,14 +103,15 @@ fn run(command: Option<Command>) -> Result<()> {
     session::run(&mut events, &mut state, config, command)
 }
 
-fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::Config)> {
+fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {
     let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
     state.scene.layout.options = std::mem::take(&mut config.layout);
     state.scene.layout.empty_above_first = config.workspaces.empty_above_first;
     state.scene.windows.rules = std::mem::take(&mut config.windows);
-    Ok((event_loop, state, config))
+    let runtime = config.take_runtime();
+    Ok((event_loop, state, runtime))
 }
 
 fn finish_dispatch(state: &mut Nagi) {

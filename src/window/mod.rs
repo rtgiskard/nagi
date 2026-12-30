@@ -195,7 +195,7 @@ impl WindowRegistry {
             return false;
         }
         state.urgent_since = Some(std::time::Instant::now());
-        if state.policy.focus_ring {
+        if state.policy.focus_ring.enabled {
             state.decoration_commit.increment();
         }
         true
@@ -224,12 +224,12 @@ impl WindowRegistry {
                 && matches!(state.mapping, Mapping::Mapped)
             {
                 let active = Some(id) == focused;
-                let urgent_cleared = active && state.urgent_since.take().is_some();
                 if active {
+                    state.urgent_since = None;
                     self.focus_order += 1;
                     state.last_focus = std::num::NonZeroU64::new(self.focus_order);
                 }
-                if state.policy.focus_ring && (active || urgent_cleared) {
+                if state.policy.focus_ring.enabled {
                     state.decoration_commit.increment();
                 }
                 state.window.set_activated(active);
@@ -239,6 +239,9 @@ impl WindowRegistry {
     }
 
     pub(crate) fn refresh_policy(&mut self, id: WindowId, floating: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
         let rules = &self.rules;
         let state = self.windows.get_mut(&id).expect("registered window");
         let policy = with_states(state.toplevel().wl_surface(), |states| {

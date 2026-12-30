@@ -1,17 +1,13 @@
 use smithay::input::keyboard::{ModifiersState, keysyms};
 
+use super::{Binding, Keybinds};
 use crate::{
     action::{Action, WindowTarget},
-    config::keybinds::Binding,
     layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     window::Mode,
 };
 
-pub(super) fn resolve(
-    keys: &crate::config::keybinds::Keybinds,
-    mods: &ModifiersState,
-    raw: u32,
-) -> Option<Binding> {
+pub(super) fn resolve(keys: &Keybinds, mods: &ModifiersState, raw: u32) -> Option<Binding> {
     // Ignore Caps Lock and Num Lock, but never steal alternate-level input.
     if mods.iso_level3_shift || mods.iso_level5_shift {
         return None;

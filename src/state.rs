@@ -62,7 +62,7 @@ pub struct Nagi {
     pub(crate) key_repeat: Option<crate::input::KeyRepeat>,
     pub(crate) ime_keys: Option<crate::input::ImeKeys>,
     pub(crate) environment: std::collections::BTreeMap<String, String>,
-    pub keybinds: crate::config::keybinds::Keybinds,
+    pub keybinds: crate::input::Keybinds,
     pub cursor_config: crate::config::CursorConfig,
 }
 

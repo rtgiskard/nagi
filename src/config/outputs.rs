@@ -22,21 +22,19 @@ impl Outputs {
         let nodes = setting.group()?;
         let mut names = Vec::with_capacity(nodes.len());
         self.0.reserve(nodes.len());
-        for node in nodes {
-            match Self::parse_output(decoder, node, &mut names) {
-                Ok(rule) => self.0.push(rule),
-                Err(err) => decoder.report(err),
-            }
-        }
+        decoder.visit_repeated(nodes, |decoder, setting| {
+            self.0
+                .push(Self::parse_output(decoder, setting, &mut names)?);
+            Ok(())
+        });
         Ok(())
     }
 
     fn parse_output<'a>(
         decoder: &mut Decoder,
-        node: &'a KdlNode,
+        setting: Setting<'a>,
         names: &mut Vec<(&'a str, SourceSpan)>,
     ) -> Result<Rule> {
-        let setting = Setting::new(node)?;
         if setting.name() != "output" {
             return Err(setting.unknown());
         }

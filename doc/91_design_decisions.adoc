@@ -373,6 +373,30 @@ Implementation terms such as shader names, framebuffer formats, texture pool
 sizes, and render-pass order do not belong in the user configuration. The
 configuration expresses intent; the renderer chooses a valid implementation.
 
+At startup, the parsed `Config` is split at the session boundary. `Nagi`
+retains environment, keybinds and cursor settings, the scene takes layout and
+window rules, and the backend receives only input-device, output and direct
+presentation settings. Session startup and Xwayland policy remain session
+inputs. No backend retains a partially consumed desktop `Config`.
+
+Window appearance policy groups border, focus-ring and shadow state by the
+decoration that owns it. A rule keeps optional overrides for each group, so
+adding or changing one decoration does not require treating unrelated style
+fields as one flat property set. This grouping does not change KDL syntax or
+IPC field names.
+
+The decoder separates traversal from duplicate policy. Ordinary groups use
+strict duplicate checking; repeated `spawn`, `rule`, `match`, `exclude` and
+`output` nodes use the same error-collecting traversal without falsely
+rejecting valid repetition. Each owning group still validates its own unique
+fields and semantic duplicates.
+
+The compiled shortcut table belongs to the input domain because it owns
+lookup, cooldown admission, repeat scheduling and configured program
+commands. The configuration module only parses KDL into that table. Window
+rule switches use explicit booleans, so a later `clip-to-geometry #false` can
+undo an earlier matching rule.
+
 [[DEC-010]]
 === DEC-010: Keep animation configuration expressive but shallow
 

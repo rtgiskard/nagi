@@ -1,7 +1,7 @@
 mod decode;
 mod drm;
 pub(crate) mod input;
-pub(crate) mod keybinds;
+mod keybinds;
 pub(crate) mod layout;
 pub(crate) mod outputs;
 pub(crate) mod windows;
@@ -22,13 +22,41 @@ pub(crate) struct Config {
     pub xwayland: Xwayland,
     pub environment: BTreeMap<String, String>,
     pub input: input::Input,
-    pub keybinds: keybinds::Keybinds,
+    pub keybinds: crate::input::Keybinds,
     pub workspaces: Workspaces,
     pub windows: windows::Windows,
     pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BackendConfig {
+    pub input: input::Input,
+    pub outputs: outputs::Outputs,
+    pub drm: drm::DrmConfig,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeConfig {
+    pub startup: Startup,
+    pub xwayland: Xwayland,
+    pub backend: BackendConfig,
+}
+
+impl Config {
+    pub(crate) fn take_runtime(&mut self) -> RuntimeConfig {
+        RuntimeConfig {
+            startup: std::mem::take(&mut self.startup),
+            xwayland: std::mem::take(&mut self.xwayland),
+            backend: BackendConfig {
+                input: std::mem::take(&mut self.input),
+                outputs: std::mem::take(&mut self.outputs),
+                drm: std::mem::take(&mut self.drm),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -83,29 +111,24 @@ impl Startup {
     fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         let nodes = setting.group()?;
         let mut input_method = None;
-        for node in nodes {
-            let result = Setting::new(node).and_then(|item| {
-                match item.name() {
-                    "spawn" => self.programs.push(item.command(item.words()?)?),
-                    "input-method" => {
-                        if let Some(first) = input_method {
-                            return Err(decode::duplicate(
-                                first,
-                                item.span(),
-                                "duplicate setting `input-method`".into(),
-                            ));
-                        }
-                        input_method = Some(item.span());
-                        self.input_method = Some(item.command(item.words()?)?);
+        decoder.visit_repeated(nodes, |_, item| {
+            match item.name() {
+                "spawn" => self.programs.push(item.command(item.words()?)?),
+                "input-method" => {
+                    if let Some(first) = input_method {
+                        return Err(decode::duplicate(
+                            first,
+                            item.span(),
+                            "duplicate setting `input-method`".into(),
+                        ));
                     }
-                    _ => return Err(item.unknown()),
+                    input_method = Some(item.span());
+                    self.input_method = Some(item.command(item.words()?)?);
                 }
-                Ok(())
-            });
-            if let Err(err) = result {
-                decoder.report(err);
+                _ => return Err(item.unknown()),
             }
-        }
+            Ok(())
+        });
         Ok(())
     }
 }

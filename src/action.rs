@@ -17,7 +17,7 @@ pub(crate) enum WindowTarget {
 pub enum Action {
     Tag(TagAction),
     CloseFocused,
-    Spawn(crate::config::keybinds::Program),
+    Spawn(crate::input::Program),
     SetMode(Mode, Option<bool>),
     SetFloating(Option<bool>),
     SetColumnDisplay(Option<ColumnDisplay>),

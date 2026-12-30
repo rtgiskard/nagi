@@ -1,9 +1,11 @@
 mod bindings;
 mod focus;
 mod interactive;
+mod keybinds;
 mod press;
 
 pub(crate) use focus::ImeKeys;
+pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
 pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
@@ -30,7 +32,6 @@ use smithay::{
 
 use crate::{
     backend::Backend,
-    config::keybinds::{Binding, Chord},
     scene::{Hit, Target},
     state::Nagi,
 };
@@ -633,13 +634,11 @@ impl Nagi {
                     return FilterResult::Forward;
                 };
                 let raw = sym.raw();
-                if direct && mods.ctrl && mods.alt {
-                    match raw {
-                        keysyms::KEY_F1..=keysyms::KEY_F12 => {
-                            state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32)
-                        }
-                        keysyms::KEY_BackSpace => state.loop_signal.stop(),
-                        _ => return FilterResult::Forward,
+                if direct && mods.ctrl && mods.alt && reserved_key(raw) {
+                    if raw == keysyms::KEY_BackSpace {
+                        state.loop_signal.stop();
+                    } else {
+                        state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
                     }
                     state.consumed_keys.push(code);
                     return FilterResult::Intercept(None);
@@ -741,6 +740,13 @@ pub(crate) fn axis_frame<I: InputBackend>(
     }
 }
 
+fn reserved_key(raw: u32) -> bool {
+    matches!(
+        raw,
+        keysyms::KEY_BackSpace | keysyms::KEY_F1..=keysyms::KEY_F12
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,6 +773,17 @@ mod tests {
         assert!(!pointer.holds_sequence(20.into()));
         assert_eq!(pointer.take_button(1).unwrap().serial, 10.into());
         assert!(pointer.take_button(1).is_none());
+    }
+
+    #[test]
+    fn direct_session_only_reserves_vts_and_exit_with_ctrl_alt() {
+        use smithay::input::keyboard::keysyms::*;
+        for key in [KEY_F1, KEY_F12, KEY_BackSpace] {
+            assert!(super::reserved_key(key));
+        }
+        for key in [KEY_Return, KEY_F13, KEY_t] {
+            assert!(!super::reserved_key(key));
+        }
     }
 
     #[test]
