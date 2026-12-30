@@ -2,6 +2,7 @@ mod bindings;
 mod focus;
 mod interactive;
 mod keybinds;
+mod overview;
 mod press;
 
 pub(crate) use focus::ImeKeys;
@@ -9,9 +10,9 @@ pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
 pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
+        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, ModifiersState, keysyms},
@@ -83,6 +84,7 @@ struct HeldButton {
 
 #[derive(Default)]
 pub struct PointerState {
+    overview: overview::Controls,
     hit: Option<Hit>,
     refresh: Refresh,
     tablets_dirty: bool,
@@ -231,6 +233,9 @@ impl Nagi {
         } else {
             current
         };
+        if self.scene.overview.open() {
+            self.overview_motion(location);
+        }
         self.dispatch_pointer(&pointer, location, Some(time), relative);
         if location != current
             && let Some(Backend::Drm(direct)) = &mut self.backend
@@ -364,6 +369,10 @@ impl Nagi {
         }
         if let Some(frame) = scroll.frame {
             self.refresh_pointer();
+            if self.scene.overview.open() && self.pointer_state.hit.is_none() {
+                self.overview_axis(frame);
+                return;
+            }
             let pointer = self.seat.get_pointer().expect("pointer device");
             pointer.axis(self, frame);
             pointer.frame(self);
@@ -407,6 +416,13 @@ impl Nagi {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
                 };
+                if self.scene.overview.open()
+                    && self.pointer_state.buttons.is_empty()
+                    && (self.pointer_state.hit.is_none() || self.pointer_state.overview.pressed())
+                {
+                    self.overview_button(&event, pointer.current_location());
+                    return;
+                }
                 if event.state == ButtonState::Pressed {
                     let recipient = pointer.current_focus();
                     if self.dismiss_outside_popup(recipient.as_ref(), event.serial, event.time) {
@@ -471,6 +487,18 @@ impl Nagi {
                 let binding = self.wheel_binding::<I>(&event);
                 let scroll = axis_frame::<I>(&event, &mut self.pointer_state.scroll, binding);
                 self.send_axis(scroll);
+            }
+            InputEvent::GestureSwipeBegin { event, .. } => {
+                let pointer_free = self.seat.get_pointer().is_some_and(|p| !p.is_grabbed());
+                if event.fingers() == 4 && pointer_free && !self.pointer_state.overview.pressed() {
+                    self.overview_swipe_begin();
+                }
+            }
+            InputEvent::GestureSwipeUpdate { event, .. } => {
+                self.overview_swipe_update(-event.delta_y());
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                self.overview_swipe_end(event.cancelled());
             }
             _ => {}
         }
@@ -553,6 +581,8 @@ impl Nagi {
 
     pub(crate) fn suspend_input(&mut self) {
         self.cancel_key_repeat();
+        self.overview_swipe_end(true);
+        self.cancel_overview_input();
         self.input_trigger = None;
         self.pointer_state.scroll = ScrollScale::default();
         self.cancel_pointer_drag();
@@ -602,6 +632,7 @@ impl Nagi {
         let pressed = event.state() == KeyState::Pressed;
         let direct = self.direct_session();
         let mut filtered_press = false;
+        let mut overview_key = None;
         let action = keyboard.input(
             self,
             code,
@@ -649,11 +680,27 @@ impl Nagi {
                 if let Some(binding) = bindings::resolve(&state.keybinds, mods, raw) {
                     state.consumed_keys.push(code);
                     FilterResult::Intercept(Some((binding, *mods)))
+                } else if state.scene.overview.open() && state.keyboard_root.is_none() {
+                    if !(mods.logo
+                        || mods.shift
+                        || mods.alt
+                        || mods.ctrl
+                        || mods.iso_level3_shift
+                        || mods.iso_level5_shift)
+                    {
+                        overview_key = Some(raw);
+                    }
+                    state.consumed_keys.push(code);
+                    FilterResult::Intercept(None)
                 } else {
                     FilterResult::Forward
                 }
             },
         );
+        if let Some(raw) = overview_key {
+            self.overview_key(raw);
+            return;
+        }
         // A popup keyboard grab can change focus while forwarding this key.
         // Absorbed repeats never ran our filter; don't mint a serial for them.
         if filtered_press && action.is_none() {

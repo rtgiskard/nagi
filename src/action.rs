@@ -353,6 +353,10 @@ impl Nagi {
                     return false;
                 }
                 self.desktop_changed();
+                if self.scene.overview.visible() {
+                    self.invalidate_placement();
+                    self.request_redraw();
+                }
                 return true;
             }
             Action::Workspace { target, transfer } => {

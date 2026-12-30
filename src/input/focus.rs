@@ -60,6 +60,7 @@ impl Nagi {
                     .layer_input(&root)
                     .is_some_and(|mode| mode != KeyboardInteractivity::None)
                 {
+                    self.dismiss_overview();
                     self.selected_layer = Some(root.clone());
                     self.set_keyboard_root(Some(Target::Layer(root)), serial);
                 }
@@ -98,7 +99,12 @@ impl Nagi {
             self.selected_layer = None;
         }
         let layer = self.scene.exclusive_layer().cloned();
+        if layer.is_none() && self.scene.overview.open() {
+            self.set_keyboard_root(None, serial);
+            return;
+        }
         if layer.is_some() {
+            self.dismiss_overview();
             self.cancel_key_repeat();
         }
         let target = layer
