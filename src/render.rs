@@ -67,7 +67,9 @@ pub(crate) fn append_scene(
     renderer: &mut GlesRenderer,
     elements: &mut Vec<FrameElement>,
 ) {
-    let scale = output.current_scale().fractional_scale();
+    let scale = scene
+        .scale_for(output)
+        .unwrap_or_else(|| output.current_scale().fractional_scale());
     if let Some(icon) = scene.drag_icon() {
         append_tree(
             renderer,
@@ -87,7 +89,7 @@ pub(crate) fn append_scene(
             None::<()>
         });
     }
-    for item in scene.render_candidates() {
+    for item in scene.render_candidates_for(output) {
         let opacity = item.policy.opacity;
         let radius = item.policy.corner_radius * scale as f32;
         let clip = item.bounds;

@@ -568,7 +568,14 @@ impl OutputSlot {
         let scanout = self.scanout.as_mut().expect("active scanout");
         let defer = scanout.defer_cursor;
         if !defer {
-            cursor.prepare(renderer, position, scene.scale(), &mut self.elements)?;
+            cursor.prepare(
+                renderer,
+                position,
+                scene
+                    .scale_for(output)
+                    .unwrap_or_else(|| output.current_scale().fractional_scale()),
+                &mut self.elements,
+            )?;
         }
         let cursor_count = self.elements.len();
         render::append_scene(output, scene, renderer, &mut self.elements);

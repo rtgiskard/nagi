@@ -17,7 +17,10 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle},
 };
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Target {
@@ -104,7 +107,7 @@ impl OutputRegistry {
         self.active.as_ref() == Some(&Self::id(output))
     }
 
-    fn attach(&mut self, output: &Output) {
+    fn attach(&mut self, output: &Output, primary: bool) {
         let id = Self::id(output);
         if let Some(state) = self.states.iter_mut().find(|state| state.id == id) {
             *state = OutputState::configured(output, id.clone());
@@ -112,7 +115,9 @@ impl OutputRegistry {
             self.states
                 .push(OutputState::configured(output, id.clone()));
         }
-        self.active = Some(id);
+        if primary || self.active.is_none() {
+            self.active = Some(id);
+        }
     }
 
     fn remove(&mut self, output: &Output) -> Option<OutputState> {
@@ -127,6 +132,18 @@ impl OutputRegistry {
     }
 }
 
+// Composition and surface membership are independent per output. Keeping
+// these sets keyed by output prevents a secondary draw from replacing the
+// primary output's candidates while its flip is still pending.
+#[derive(Default)]
+struct OutputFrameState {
+    candidates: Vec<Projection>,
+    departed: Vec<WindowId>,
+    synced: Vec<WindowId>,
+    epoch: bool,
+    dirty: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Scene {
     pub layout: LayoutState,
@@ -134,6 +151,7 @@ pub(crate) struct Scene {
     pub(crate) layers: layers::Layers,
     input_popup: Option<ime::InputPopup>,
     outputs: OutputRegistry,
+    frames: HashMap<OutputId, OutputFrameState>,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
     overlap_dirty: bool,
@@ -146,7 +164,6 @@ pub(crate) struct Scene {
     departed: Vec<WindowId>,
     // Output membership can change between draws while a flip is pending.
     synced: Vec<WindowId>,
-    output_epoch: bool,
     reach: std::cell::Cell<Option<Reach>>,
     scroll: Option<Scroll>,
 }
@@ -398,6 +415,9 @@ impl Scene {
 
     pub fn invalidate_layout(&mut self) {
         self.invalidate_surface_input();
+        for frame in self.frames.values_mut() {
+            frame.dirty = true;
+        }
         self.overlap_dirty = true;
         self.projection_dirty = true;
     }
@@ -411,6 +431,9 @@ impl Scene {
     ) {
         // An implicit grab can still target an offscreen surface.
         self.invalidate_surface_input();
+        for frame in self.frames.values_mut() {
+            frame.dirty = true;
+        }
         if old == new {
             // Internal movement can change individual surface overlaps.
             self.local_changes |= self.projection_dirty || was_candidate;
@@ -460,21 +483,41 @@ impl Scene {
     }
 
     pub fn set_output(&mut self, output: &Output) {
-        for overlay in self.overlays_mut() {
-            overlay.dirty = true;
-        }
-        self.scroll = None;
-        self.outputs.attach(output);
-        if let Some(id) = self.outputs.active.clone() {
-            self.layout.bind_output(id);
-        }
-        self.layers.output_changed();
-        self.arrange_layers();
+        self.attach_output(output, true);
     }
 
     pub fn scale(&self) -> f64 {
         self.active_state()
             .map_or(self.outputs.detached.0, |s| s.scale)
+    }
+
+    pub(crate) fn attach_output(&mut self, output: &Output, primary: bool) {
+        for overlay in self.overlays_mut() {
+            overlay.dirty = true;
+        }
+        self.outputs.attach(output, primary);
+        self.frames
+            .entry(OutputRegistry::id(output))
+            .or_default()
+            .dirty = true;
+        // Layer reservations and layout geometry remain primary-output only;
+        // per-output layer state is a separate migration from composition.
+        if primary {
+            self.scroll = None;
+            if let Some(id) = self.outputs.active.clone() {
+                self.layout.bind_output(id);
+            }
+            self.layers.output_changed();
+            self.arrange_layers();
+        }
+    }
+
+    pub(crate) fn scale_for(&self, output: &Output) -> Option<f64> {
+        self.outputs
+            .states
+            .iter()
+            .find(|state| state.output == *output)
+            .map(|state| state.scale)
     }
 
     pub(super) fn active_state(&self) -> Option<&OutputState> {
@@ -569,6 +612,51 @@ impl Scene {
         }
     }
 
+    fn visible_for(&self, min: f64, max: f64, state: &OutputState) -> Visible {
+        if let Some(id) = self.covering() {
+            return Visible {
+                columns: (0, 0),
+                cover: Some((id, self.cover_rect_for(id, state))),
+            };
+        }
+        let reach = self.reach.get().unwrap_or_else(|| {
+            let mut reach = Reach::default();
+            for id in self.layout.ids() {
+                reach.include(self.windows.projected_window(id).geometry);
+            }
+            self.reach.set(Some(reach));
+            reach
+        });
+        Visible {
+            columns: reach.columns(&self.layout, state.scale, min, max),
+            cover: None,
+        }
+    }
+
+    fn cover_rect_for(&self, id: WindowId, state: &OutputState) -> Rectangle<f64, Logical> {
+        let area = if self.windows.fullscreen(id) {
+            Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
+        } else {
+            self.layout.work_area()
+        };
+        let size = area.size;
+        let visual = self
+            .windows
+            .projected_window(id)
+            .geometry
+            .visual
+            .size
+            .to_f64();
+        Rectangle::new(
+            (
+                self.view_x() + area.loc.x + ((size.w - visual.w) * 0.5).max(0.),
+                area.loc.y + ((size.h - visual.h) * 0.5).max(0.),
+            )
+                .into(),
+            size,
+        )
+    }
+
     // An implicit grab keeps its original recipient even after it scrolls
     // out of view. Only fall back to layout when no current projection exists.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
@@ -622,46 +710,67 @@ impl Scene {
         self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
     }
 
-    pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
-        self.departed.clear();
-        if std::mem::take(&mut self.projection_dirty) {
-            for item in self.candidates.drain(..) {
+    pub(crate) fn render_candidates_for(
+        &mut self,
+        output: &Output,
+    ) -> impl Iterator<Item = Placement<'_>> {
+        let id = OutputRegistry::id(output);
+        let state = self
+            .outputs
+            .states
+            .iter()
+            .find(|state| state.id == id)
+            .expect("registered output");
+        let (scale, bounds) = (state.scale, state.bounds);
+        let rebuild = self.frames.get(&id).is_none_or(|frame| frame.dirty);
+        if rebuild {
+            let old = std::mem::take(&mut self.frames.entry(id.clone()).or_default().candidates);
+            let mut departed = old.iter().map(|item| item.id).collect::<Vec<_>>();
+            for item in old {
                 self.windows.clear_candidate(item.id);
-                self.departed.push(item.id);
             }
             let view = self.view_x();
-            let (scale, bounds) = {
-                let state = self.active_state().expect("configured output");
-                (state.scale, state.bounds)
-            };
-            let width = f64::from(bounds.size.w) / scale;
-            for (id, rect) in self
-                .visible(view, view + width)
+            let placements = self
+                .visible_for(view, view + f64::from(bounds.size.w) / scale, state)
                 .placements(&self.layout, view)
-            {
-                let entry = self.windows.projected_window(id);
-                let candidate = entry.geometry.candidate(id, rect.loc, view, scale, bounds);
-                if let Some(mut item) = candidate {
+                .collect::<Vec<_>>();
+            let mut candidates = Vec::new();
+            for (window_id, rect) in placements {
+                let entry = self.windows.projected_window(window_id);
+                if let Some(mut item) = entry
+                    .geometry
+                    .candidate(window_id, rect.loc, view, scale, bounds)
+                {
                     item.corner_radius =
-                        f64::from(self.windows.render_window(id).1.corner_radius) * scale;
+                        f64::from(self.windows.render_window(window_id).1.corner_radius) * scale;
                     entry.mark_candidate();
-                    self.candidates.push(item);
+                    candidates.push(item);
                 }
             }
-            self.departed.retain(|&id| !self.windows.is_candidate(id));
+            departed.retain(|window_id| !self.windows.is_candidate(*window_id));
+            let frame = self.frames.get_mut(&id).expect("frame state");
+            frame.departed = departed;
+            frame.candidates = candidates;
+            frame.dirty = false;
         }
-        self.candidates.iter().map(|item| {
-            let (window, policy, decoration_commit, urgent) = self.windows.render_window(item.id);
-            Placement {
-                window,
-                policy,
-                decoration_commit,
-                focused: self.layout.focused_window() == Some(item.id),
-                urgent,
-                origin: item.origin,
-                bounds: item.bounds,
-            }
-        })
+        self.frames
+            .get(&id)
+            .expect("frame state")
+            .candidates
+            .iter()
+            .map(|item| {
+                let (window, policy, decoration_commit, urgent) =
+                    self.windows.render_window(item.id);
+                Placement {
+                    window,
+                    policy,
+                    decoration_commit,
+                    focused: self.layout.focused_window() == Some(item.id),
+                    urgent,
+                    origin: item.origin,
+                    bounds: item.bounds,
+                }
+            })
     }
 
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
@@ -706,28 +815,50 @@ impl Scene {
         self.sync_input_popup();
         let all = std::mem::take(&mut self.overlap_dirty);
         let local_changes = std::mem::take(&mut self.local_changes);
-        let Some(state) = self.outputs.active() else {
+        let outputs = self
+            .outputs
+            .states
+            .iter()
+            .map(|state| state.output.clone())
+            .collect::<Vec<_>>();
+        for output in outputs {
+            self.sync_output_for(&output, all, local_changes);
+        }
+    }
+
+    fn sync_output_for(&mut self, output: &Output, all: bool, local_changes: bool) {
+        let id = OutputRegistry::id(output);
+        let Some(state) = self.outputs.states.iter().find(|state| state.id == id) else {
             return;
         };
-        let (output, bounds, scale) = (&state.output, state.bounds, state.scale);
-        let fullscreen = self.fullscreen();
-        self.layers.sync(output, bounds, scale, fullscreen);
-        for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
-            overlay.sync(output, bounds, scale);
+        let (bounds, scale) = (state.bounds, state.scale);
+        // Layer reservations and overlay placement remain owned by the
+        // primary output; window surface membership is synchronized per output.
+        if self.outputs.is_active(output) {
+            self.layers.sync(output, bounds, scale, self.fullscreen());
+            for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
+                overlay.sync(output, bounds, scale);
+            }
         }
-        if !all && !local_changes {
+        let frame_needs_sync = self
+            .frames
+            .get(&id)
+            .is_none_or(|frame| frame.dirty || frame.synced.is_empty());
+        if !all && !local_changes && !frame_needs_sync {
             return;
         }
         let view = self.view_x();
-        let visible = self.visible(view, view + f64::from(bounds.size.w) / scale);
-        let previous = self.synced.len();
-        // Only compare against the immediately preceding set. One bit is
-        // enough to distinguish survivors without a pass to clear marks.
-        self.output_epoch = !self.output_epoch;
-        for (id, rect) in visible.placements(&self.layout, view) {
-            let entry = self.windows.projected_window(id);
-            self.synced.push(id);
-            if !entry.sync_overlap(self.output_epoch, all) {
+        let visible = self.visible_for(view, view + f64::from(bounds.size.w) / scale, state);
+        let (epoch, previous) = {
+            let frame = self.frames.entry(id.clone()).or_default();
+            frame.epoch = !frame.epoch;
+            (frame.epoch, std::mem::take(&mut frame.synced))
+        };
+        let mut synced = Vec::new();
+        for (window_id, rect) in visible.placements(&self.layout, view) {
+            let entry = self.windows.projected_window(window_id);
+            synced.push(window_id);
+            if !entry.sync_overlap(epoch, all) {
                 continue;
             }
             let root = entry.geometry.root(rect.loc, view);
@@ -739,11 +870,12 @@ impl Scene {
                 output,
             );
         }
-        for id in self.synced.drain(..previous) {
-            if let Some(window) = self.windows.departed_candidate(id, self.output_epoch) {
+        for window_id in previous {
+            if let Some(window) = self.windows.departed_candidate(window_id, epoch) {
                 window.with_surfaces(|surface, _| output.leave(surface));
             }
         }
+        self.frames.get_mut(&id).expect("frame state").synced = synced;
         if all {
             output.cleanup();
         }
@@ -765,8 +897,17 @@ impl Scene {
         if active {
             self.layout.detach_active_output();
         }
+        let id = OutputRegistry::id(output);
+        if let Some(frame) = self.frames.remove(&id) {
+            for window_id in frame.synced {
+                self.windows
+                    .get(window_id)
+                    .with_surfaces(|surface, _| output.leave(surface));
+            }
+        }
         self.outputs.remove(output);
         if !active {
+            output.cleanup();
             return;
         }
         self.leave_input_popup(output);
