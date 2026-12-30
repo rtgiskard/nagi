@@ -236,6 +236,63 @@ struct Workspace {
 }
 
 impl Workspace {
+    fn view_x(&self) -> f64 {
+        self.columns
+            .get(self.focused_column)
+            .map_or(0., |col| col.x - self.screen_x)
+    }
+
+    fn reflow(&mut self, area: Area, work_area: Rectangle<f64, Logical>, centered: bool) {
+        for item in &mut self.floating {
+            item.reflow(work_area);
+        }
+        for col in &mut self.columns {
+            col.arrange(area);
+        }
+        self.position_from(0, area.gap);
+        self.fit(area, work_area, centered);
+    }
+
+    fn position_from(&mut self, first: usize, gap: f64) {
+        let mut x = if first == 0 {
+            0.
+        } else {
+            let prev = &self.columns[first - 1];
+            prev.x + prev.resolved + gap
+        };
+        for col in &mut self.columns[first..] {
+            col.x = x;
+            x += col.resolved + gap;
+        }
+    }
+
+    fn placements_in_columns(
+        &self,
+        area: Area,
+        first: usize,
+        last: usize,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        let columns = &self.columns;
+        let active = self.focused_column;
+        let first = first.min(columns.len());
+        let last = last.min(columns.len()).max(first);
+        let positions = move |index: usize, row: usize| {
+            (columns[index].tiles[row].id, columns[index].rect(row, area))
+        };
+        let front = (first..last)
+            .contains(&active)
+            .then(|| positions(active, columns[active].focused));
+        front
+            .into_iter()
+            .chain((first..last).rev().flat_map(move |i| {
+                columns[i]
+                    .visible_rows()
+                    .rev()
+                    .filter(move |&row| i != active || row != columns[i].focused)
+                    .map(move |row| positions(i, row))
+            }))
+    }
+
     fn selection(&self) -> Option<WindowId> {
         if self.floating_active {
             self.floating.last().map(|item| item.tile.id)
@@ -271,10 +328,7 @@ impl WorkspaceStack {
     }
 
     pub(crate) fn view_x(&self) -> f64 {
-        self.workspace
-            .columns
-            .get(self.workspace.focused_column)
-            .map_or(0., |col| col.x - self.workspace.screen_x)
+        self.workspace.view_x()
     }
 
     pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
@@ -308,28 +362,7 @@ impl WorkspaceStack {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let columns = &self.workspace.columns;
-        let active = self.workspace.focused_column;
-        let first = first.min(columns.len());
-        let last = last.min(columns.len()).max(first);
-        let positions = move |index: usize, row: usize| {
-            (
-                columns[index].tiles[row].id,
-                columns[index].rect(row, self.area),
-            )
-        };
-        let front = (first..last)
-            .contains(&active)
-            .then(|| positions(active, columns[active].focused));
-        front
-            .into_iter()
-            .chain((first..last).rev().flat_map(move |i| {
-                columns[i]
-                    .visible_rows()
-                    .rev()
-                    .filter(move |&row| i != active || row != columns[i].focused)
-                    .map(move |row| positions(i, row))
-            }))
+        self.workspace.placements_in_columns(self.area, first, last)
     }
 
     pub(crate) fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
@@ -506,32 +539,16 @@ impl LayoutState {
     }
 
     fn reflow_workspace(&mut self) {
-        let work_area = self.work_area();
-        let area = self.area();
+        let centered = self.centered(self.workspace());
         let stack = self.stack_mut();
-        for item in &mut stack.workspace.floating {
-            item.reflow(work_area);
-        }
-        for col in &mut stack.workspace.columns {
-            col.arrange(area);
-        }
-        self.position_from(0);
-        self.fit_active();
+        stack
+            .workspace
+            .reflow(stack.area, stack.work_area, centered);
     }
 
     fn position_from(&mut self, first: usize) {
         let gap = self.area().gap;
-        let columns = &mut self.workspace_mut().columns;
-        let mut x = if first == 0 {
-            0.
-        } else {
-            let prev = &columns[first - 1];
-            prev.x + prev.resolved + gap
-        };
-        for col in &mut columns[first..] {
-            col.x = x;
-            x += col.resolved + gap;
-        }
+        self.workspace_mut().position_from(first, gap);
     }
 
     pub fn insert_window(&mut self, id: WindowId, limits: Limits) {

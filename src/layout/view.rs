@@ -1,50 +1,59 @@
 use crate::config::layout::CenterFocusedColumn;
 
-use super::{LayoutState, Resize};
+use super::{Area, LayoutState, Logical, Rectangle, Resize, Workspace};
+
+impl Workspace {
+    fn center(&mut self, area: Area, bounds: Rectangle<f64, Logical>) -> bool {
+        let Some(col) = self.columns.get(self.focused_column) else {
+            return false;
+        };
+        let x = (area.left + (area.width - col.resolved) / 2.).clamp(
+            bounds.loc.x,
+            bounds.loc.x + (bounds.size.w - col.resolved).max(0.),
+        );
+        if self.screen_x == x {
+            return false;
+        }
+        self.screen_x = x;
+        true
+    }
+
+    pub(super) fn fit(&mut self, area: Area, bounds: Rectangle<f64, Logical>, centered: bool) {
+        let Some(col) = self.columns.get(self.focused_column) else {
+            self.screen_x = 0.;
+            return;
+        };
+        if centered || col.resolved >= area.width {
+            self.center(area, bounds);
+        } else {
+            self.screen_x = self
+                .screen_x
+                .clamp(area.left, area.left + (area.width - col.resolved));
+        }
+    }
+}
 
 impl LayoutState {
-    fn centered(&self) -> bool {
+    pub(super) fn centered(&self, ws: &Workspace) -> bool {
         self.options.center_focused_column == CenterFocusedColumn::Always
-            || (self.options.always_center_single_column && self.workspace().columns.len() == 1)
+            || (self.options.always_center_single_column && ws.columns.len() == 1)
     }
 
     // Keep the target relative to the active column. Inserting or removing
     // preceding columns then changes neither the anchor nor a live scroll offset.
     pub fn view_x(&self) -> f64 {
-        self.workspace()
-            .columns
-            .get(self.active_column())
-            .map_or(0., |col| col.x - self.workspace().screen_x)
+        self.workspace().view_x()
     }
 
     pub(crate) fn center_column(&mut self) -> bool {
-        let Some(col) = self.workspace().columns.get(self.active_column()) else {
-            return false;
-        };
-        let x = (self.area().left + (self.area().width - col.resolved) / 2.).clamp(
-            self.work_area().loc.x,
-            self.work_area().loc.x + (self.work_area().size.w - col.resolved).max(0.),
-        );
-        if self.workspace().screen_x == x {
-            return false;
-        }
-        self.workspace_mut().screen_x = x;
-        true
+        let stack = self.stack_mut();
+        stack.workspace.center(stack.area, stack.work_area)
     }
 
     pub(super) fn fit_active(&mut self) {
-        let Some(col) = self.workspace().columns.get(self.active_column()) else {
-            self.workspace_mut().screen_x = 0.;
-            return;
-        };
-        if self.centered() || col.resolved >= self.area().width {
-            self.center_column();
-        } else {
-            let left = self.area().left;
-            let screen_x = self.workspace().screen_x;
-            self.workspace_mut().screen_x =
-                screen_x.clamp(left, left + (self.area().width - col.resolved));
-        }
+        let centered = self.centered(self.workspace());
+        let stack = self.stack_mut();
+        stack.workspace.fit(stack.area, stack.work_area, centered);
     }
 
     pub(super) fn select_column(&mut self, index: usize) {
@@ -81,7 +90,7 @@ impl LayoutState {
         if active.full_width || active.resolved >= self.area().width {
             return false;
         }
-        if self.centered() {
+        if self.centered(self.workspace()) {
             return self.resize_focused(Resize::FullWidth(Some(true)));
         }
 
