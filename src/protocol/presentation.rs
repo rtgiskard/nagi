@@ -24,28 +24,36 @@ impl Nagi {
         for window in self.scene.feedback_windows(output, false) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
-        for panel in self.scene.panels(true).chain(self.scene.panels(false)) {
-            panel.roots(|root| {
+        if self.scene.is_primary_output(output) {
+            for panel in self.scene.panels(true).chain(self.scene.panels(false)) {
+                panel.roots(|root| {
+                    send_frames_surface_tree(
+                        root,
+                        output,
+                        elapsed,
+                        None,
+                        surface_primary_scanout_output,
+                    )
+                });
+            }
+            if let Some((root, _)) = self.scene.input_popup_tree() {
                 send_frames_surface_tree(
                     root,
                     output,
                     elapsed,
                     None,
                     surface_primary_scanout_output,
-                )
-            });
-        }
-        if let Some((root, _)) = self.scene.input_popup_tree() {
-            send_frames_surface_tree(root, output, elapsed, None, surface_primary_scanout_output);
-        }
-        for surface in self.scene.overlay_surfaces() {
-            send_frames_surface_tree(
-                surface,
-                output,
-                elapsed,
-                None,
-                surface_primary_scanout_output,
-            );
+                );
+            }
+            for surface in self.scene.overlay_surfaces() {
+                send_frames_surface_tree(
+                    surface,
+                    output,
+                    elapsed,
+                    None,
+                    surface_primary_scanout_output,
+                );
+            }
         }
     }
 
@@ -126,16 +134,18 @@ pub(crate) fn collect_feedback(
     let flags = |surface: &_, _: &_| {
         surface_presentation_feedback_flags_from_states(surface, None, render_states)
     };
-    if let Some(icon) = scene.drag_icon() {
-        take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
-    }
-    if let Some((root, _)) = scene.input_popup_tree() {
-        take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags);
-    }
-    for panel in scene.layers.mapped() {
-        panel.roots(|root| {
-            take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags)
-        });
+    if scene.is_primary_output(output) {
+        if let Some(icon) = scene.drag_icon() {
+            take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
+        }
+        if let Some((root, _)) = scene.input_popup_tree() {
+            take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags);
+        }
+        for panel in scene.layers.mapped() {
+            panel.roots(|root| {
+                take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags)
+            });
+        }
     }
     for window in scene.feedback_windows(output, true) {
         window.take_presentation_feedback(&mut feedback, primary, flags);

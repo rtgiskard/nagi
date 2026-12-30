@@ -146,7 +146,7 @@ impl CompositorHandler for Nagi {
         let mut redraw = true;
         let window_id = if let Some(id) = self.scene.windows.id_for_surface(surface) {
             match self.commit_window(id, surface) {
-                WindowCommit::Callbacks(output) if self.scene.output() == Some(&output) => {
+                WindowCommit::Callbacks(output) => {
                     if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
                         metrics.record_commit(Some(id), surface, at);
                     }
@@ -155,7 +155,7 @@ impl CompositorHandler for Nagi {
                     }
                     return;
                 }
-                WindowCommit::Mapped | WindowCommit::Callbacks(_) => {
+                WindowCommit::Mapped => {
                     redraw = self.scene.affects_frame(id);
                     Some(id)
                 }
