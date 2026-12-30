@@ -450,6 +450,22 @@ without a separate subcommand tree for each desktop object. Keep the
 link:28_development.adoc#_nested_performance_benchmark[nested benchmark]
 opt-in so the ordinary compositor has no benchmark state or sampling branches.
 
+[[DEC-018]]
+=== DEC-018: Use one Wayland protocol for desktop IPC
+
+Status: proposed.
+
+The proposed desktop integration protocol is
+link:92_nagi_wayland_protocol.adoc[Nagi's Wayland protocol design]. It uses one
+`nagi_shell_v1` root global over the normal Wayland display socket. It does not
+add a second Nagi Unix socket, a text request format, or a serialization runtime.
+
+The core protocol carries workspace, toplevel, membership, focus, capabilities,
+and coherent incremental state. `nagi msg` may keep its text and `--json`
+terminal output, but that output is not the wire format. Queries, event streams,
+and actions all belong to this unified Wayland protocol; later action families
+may be added through typed versioned interfaces.
+
 == Scope and reconsideration
 
 [[DEC-012]]
@@ -461,10 +477,13 @@ Overview, scratchpads, multiple layout families, complex visual plug-ins,
 HDR, tearing, virtual outputs and broad desktop integration are deferred.
 Tabbed columns are part of <<DEC-004>>, not a separate layout family.
 
-Nagi targets Noctalia as its desktop shell. Layer Shell, session startup,
-session lock and desktop IPC provide integration points, not a guarantee of
-compatibility with the entire shell. Likewise,
-link:10_desktop.adoc#screencopy[screen capture] lets a Wayland client copy the
+Nagi exposes compositor integration points for desktop shell clients. Layer
+Shell, session startup, session lock and desktop IPC provide those integration
+points, not a guarantee of compatibility with any particular shell. The
+proposed binary Wayland IPC is described in
+link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]; it is not
+implemented yet. Likewise, link:10_desktop.adoc#screencopy[screen capture]
+lets a Wayland client copy the
 output; it does not provide a permission portal or a complete screen-sharing
 service.
 

@@ -220,7 +220,10 @@ Run `nagi msg` commands as the session user. From a terminal inside Nagi,
 `WAYLAND_DISPLAY` selects `$XDG_RUNTIME_DIR/nagi-$WAYLAND_DISPLAY.sock`.
 From the host desktop or SSH, set `NAGI_SOCKET` to the absolute path printed
 after `nagi: IPC` at startup. It takes precedence over `WAYLAND_DISPLAY` for
-IPC only; it does not redirect Wayland clients.
+IPC only; it does not redirect Wayland clients. This describes the current
+stream IPC. The proposed Wayland replacement is documented in
+link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design] and is not
+implemented yet.
 
 [source,sh]
 ----
