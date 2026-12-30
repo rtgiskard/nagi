@@ -334,7 +334,11 @@ impl Nagi {
         if old.map(|g| g.visual.size) != geometry.map(|g| g.visual.size) {
             // A tiled resize can also reconfigure its siblings. Offscreen
             // commits need not trigger a redraw, so never wait for one there.
-            self.desktop_changed();
+            if self.resizing() && self.scene.affects_frame(id) {
+                self.nagi_shell.drag_changed();
+            } else {
+                self.desktop_changed();
+            }
         }
     }
 

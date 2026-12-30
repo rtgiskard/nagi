@@ -126,10 +126,9 @@ impl Nagi {
         started: Instant,
         frame: FrameOutcome,
     ) -> crate::Result<()> {
-        // A redraw without damage is still a sample of the latest layout.
-        // Inspection-backed event streams use the shell done barrier as their
-        // redraw sample trigger, including geometry-only changes.
-        self.nagi_shell.changed();
+        // Sample geometry that changed during an interactive drag at the
+        // redraw boundary; unrelated redraws are not desktop changes.
+        self.nagi_shell.flush_drag();
         let now = Instant::now();
         let period = self.scene.period_for(output);
         let grant = {

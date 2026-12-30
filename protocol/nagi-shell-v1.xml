@@ -96,13 +96,9 @@
     <event name="selected">
       <arg name="toplevel" type="object" interface="nagi_toplevel_v1" allow-null="true"/>
     </event>
-    <event name="output_enter">
-      <arg name="output" type="object" interface="wl_output"/>
+    <event name="removed">
+      <description summary="the object is no longer part of the desktop; destroy it after receiving this event"/>
     </event>
-    <event name="output_leave">
-      <arg name="output" type="object" interface="wl_output"/>
-    </event>
-    <event name="removed" type="destructor"/>
     <request name="activate"/>
     <request name="destroy" type="destructor"/>
   </interface>
@@ -135,13 +131,9 @@
       <description summary="sent before the corresponding enter when moving"/>
       <arg name="workspace" type="object" interface="nagi_workspace_v1"/>
     </event>
-    <event name="output_enter">
-      <arg name="output" type="object" interface="wl_output"/>
+    <event name="removed">
+      <description summary="the object is no longer part of the desktop; destroy it after receiving this event"/>
     </event>
-    <event name="output_leave">
-      <arg name="output" type="object" interface="wl_output"/>
-    </event>
-    <event name="removed" type="destructor"/>
     <request name="activate"/>
     <request name="close"/>
     <request name="destroy" type="destructor"/>

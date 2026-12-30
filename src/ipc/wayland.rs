@@ -2,8 +2,8 @@ use crate::{
     Result,
     protocol::nagi_shell::client::{
         nagi_shell_v1::{self as shell, Capability, NagiShellV1},
-        nagi_toplevel_v1::NagiToplevelV1,
-        nagi_workspace_v1::NagiWorkspaceV1,
+        nagi_toplevel_v1::{self as toplevel, NagiToplevelV1},
+        nagi_workspace_v1::{self as workspace, NagiWorkspaceV1},
     },
 };
 use smithay::reexports::rustix::{
@@ -21,7 +21,7 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    delegate_noop, event_created_child,
+    event_created_child,
     protocol::{wl_callback, wl_registry},
 };
 
@@ -212,5 +212,32 @@ impl<T: 'static> Dispatch<NagiShellV1, ()> for Client<T> {
     }
 }
 
-delegate_noop!(@<T: 'static> Client<T>: ignore NagiWorkspaceV1);
-delegate_noop!(@<T: 'static> Client<T>: ignore NagiToplevelV1);
+impl<T: 'static> Dispatch<NagiWorkspaceV1, ()> for Client<T> {
+    fn event(
+        _: &mut Self,
+        workspace: &NagiWorkspaceV1,
+        event: workspace::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, workspace::Event::Removed) {
+            workspace.destroy();
+        }
+    }
+}
+
+impl<T: 'static> Dispatch<NagiToplevelV1, ()> for Client<T> {
+    fn event(
+        _: &mut Self,
+        toplevel: &NagiToplevelV1,
+        event: toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, toplevel::Event::Removed) {
+            toplevel.destroy();
+        }
+    }
+}

@@ -2,7 +2,7 @@
 :toc:
 :toclevels: 3
 
-This document proposes the Wayland protocol used by Nagi's desktop clients and
+This document defines the Wayland protocol used by Nagi's desktop clients and
 the `nagi msg` client. It is a design contract for the unified Wayland IPC.
 
 == Design status and decision
@@ -12,7 +12,7 @@ workspace selection, nullable metadata, typed control and diagnostics
 dispatch, typed inspection snapshots, and the complete CLI client path are
 implemented. The old Unix compatibility transport has been removed.
 
-Nagi should expose one new compositor-specific desktop-integration protocol:
+Nagi exposes one compositor-specific desktop-integration protocol:
 
 [source,text]
 ----
@@ -53,7 +53,7 @@ XML and Wayland connection:
 
 * the `nagi_shell_v1` core tier contains stable, low-frequency desktop facts
   needed by shell clients;
-* a future typed inspection/control tier may expose Nagi-specific CLI details
+* typed inspection and control extensions expose Nagi-specific CLI details
   without adding those fields to the resident shell stream.
 
 The second tier must remain typed and bounded. It must not become a generic JSON
@@ -137,8 +137,7 @@ owned by the existing shell protocols and Nagi window state.
 
 |`wl_output`
 |existing
-|Output identity and the standard output object referenced by workspace and
-toplevel `output_enter`/`output_leave` events.
+|Standard Wayland output identity and state.
 
 |`wl_seat`, `wl_keyboard`, `wl_pointer`, `wl_touch`
 |existing
@@ -254,9 +253,8 @@ the standard text-input protocol directly. It must not add input-method data to
 
 == Transport and connection model
 
-There is no `NAGI_SOCKET` and no `nagi-$WAYLAND_DISPLAY.sock`.
-
-Each client opens its own normal Wayland display connection:
+Each client opens its own normal Wayland display connection. Nagi-specific
+requests use that same connection; no additional transport is involved.
 
 [source,text]
 ----
@@ -275,8 +273,9 @@ must not be reintroduced for this protocol.
 
 == Protocol object model
 
-The protocol has one global and four Nagi object families. `wl_output` is reused
-instead of being wrapped in a Nagi output object.
+The protocol uses one compositor-owned root and typed child interfaces. Existing
+Wayland output objects are reused instead of being wrapped in a Nagi output
+object.
 
 [cols="2,3",options="header"]
 |===
@@ -352,14 +351,16 @@ sequence is used for later incremental batches, except that only changed
 objects are included.
 
 `finished` is a destructor event. It is sent only after all child objects have
-sent `removed` and a final `done`; the root resource is then inert. A client
-that wants to cancel a subscription early sends `destroy`, in which case Nagi
-may discard the root and child resources without sending `finished`.
+sent `removed` and a final `done`; the root resource is then inert. Child
+`removed` events are not destructors: the client destroys each retired child
+after receiving the event. A client that wants to cancel a subscription early
+sends `destroy`, in which case Nagi may discard the root and child resources
+without sending `finished`.
 
 The client may send `stop` when it no longer needs new objects. Nagi stops
-publishing new state and eventually sends the normal child removal, final
-`done`, and `finished` sequence. `stop` is useful for one-shot `nagi msg query`
-calls; it is not needed by a long-lived shell subscription.
+publishing new state and eventually sends child `removed` events, a final
+`done`, and `finished`. `stop` is useful for one-shot `nagi msg query` calls; it
+is not needed by a long-lived shell subscription.
 
 === Root event ordering
 
@@ -404,8 +405,6 @@ id(string)                       immutable machine identifier
 name(string)                     human-readable name
 index(int)                       current display order
 state(uint)                      active / urgent / hidden flags
-output_enter(wl_output)
-output_leave(wl_output)
 removed()
 activate()
 destroy()
@@ -431,9 +430,6 @@ WORKSPACE_URGENT = 1 << 1
 WORKSPACE_HIDDEN = 1 << 2
 ----
 
-A workspace may be associated with one or more `wl_output` objects. A change
-uses `output_leave` and `output_enter` events within one desktop batch.
-
 == Toplevel interface
 
 `nagi_toplevel_v1` provides:
@@ -446,8 +442,6 @@ title(string)
 state(uint)                      focused / urgent / fullscreen / ... flags
 workspace_enter(nagi_workspace_v1)
 workspace_leave(nagi_workspace_v1)
-output_enter(wl_output)
-output_leave(wl_output)
 removed()
 activate()
 close()
@@ -549,7 +543,7 @@ The following invariants apply:
 
 The client may update a private model while receiving events, but it publishes
 UI state only after `done`. This avoids exposing a window in an old workspace
-with a new focus state or an output with half-updated membership.
+with a new focus state or a partially updated desktop model.
 
 === `done` versus `finished`
 
@@ -639,8 +633,8 @@ their action and result semantics are stable.
 
 === Typed inspection snapshots
 
-`nagi_inspect_v1` carries the complete Nagi catalog needed by the compatibility
-query and event-stream presentation, but remains separate from the resident
+`nagi_inspect_v1` carries the complete Nagi catalog needed by query and
+event-stream presentation, but remains separate from the resident
 shell stream. It sends workspace groups in layout order; each group contains
 its toplevel rows, ordered tags, explicit nullable tile and target fields,
 selection, and window count. Appearance values, colors, sizes, and geometry use
@@ -652,10 +646,11 @@ interface has no JSON or stringly-typed property bag.
 === Error boundary
 
 The protocol has no generic error-event envelope. Wayland protocol errors are
-reserved for client misuse, such as sending a request after `removed`, using an
+reserved for client misuse, such as using a destroyed object, requesting an
 unsupported interface version, or requesting `overview` without
-`CAP_OVERVIEW`. The implemented control object requires its advertised capability. A valid
-action that the compositor cannot apply is not a
+`CAP_OVERVIEW`. A request on a retired workspace or toplevel is ignored until
+the client destroys that object. The implemented control object requires its
+advertised capability. A valid action that the compositor cannot apply is not a
 connection error; the client observes the resulting state or a bounded timeout.
 
 This keeps transport failures distinct from policy outcomes and prevents one

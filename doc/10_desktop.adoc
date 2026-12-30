@@ -292,8 +292,7 @@ publishes any remaining change without waiting for another frame. Changes
 can be combined; do not count lines to infer individual actions. Omit
 `--json` for human-readable output.
 
-Up to eight streams can run at once. Each JSON snapshot is limited to 1 MiB.
-A reader that stalls while receiving a snapshot for two seconds is disconnected.
+Each inspection is bounded to at most 4096 workspace and toplevel rows.
 Reconnect to get the current state; there is no event history to replay.
 
 == Primary selection

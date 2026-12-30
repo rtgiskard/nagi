@@ -192,6 +192,7 @@ impl Dispatch<NagiWorkspaceV1, ()> for Peer {
         _: &QueueHandle<Self>,
     ) {
         assert_eq!(peer.workspace.as_ref(), Some(resource));
+        let removed = matches!(event, workspace::Event::Removed);
         peer.events.push(match event {
             workspace::Event::Id { identifier } => Event::Id(identifier),
             workspace::Event::Name { name } => Event::Name(name),
@@ -202,6 +203,9 @@ impl Dispatch<NagiWorkspaceV1, ()> for Peer {
             workspace::Event::Removed => Event::Removed,
             other => panic!("unexpected workspace event {other:?}"),
         });
+        if removed {
+            resource.destroy();
+        }
     }
 }
 
@@ -317,6 +321,23 @@ fn shell_workspace_object_survives_reorder() {
         session.sync(&mut nagi),
         [Event::Removed, Event::Done(4), Event::Finished]
     );
+}
+
+#[test]
+fn shell_drag_sampling_waits_for_redraw_boundary() {
+    let (mut nagi, mut session) = setup();
+    assert!(
+        session
+            .sync(&mut nagi)
+            .iter()
+            .any(|event| matches!(event, Event::Done(1)))
+    );
+
+    nagi.nagi_shell.drag_changed();
+    assert!(session.sync(&mut nagi).is_empty());
+
+    nagi.nagi_shell.flush_drag();
+    assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
 }
 
 #[test]

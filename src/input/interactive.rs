@@ -25,6 +25,13 @@ fn drag_icon(edges: Option<Edges>) -> CursorIcon {
 }
 
 impl Nagi {
+    pub(crate) fn resizing(&self) -> bool {
+        self.pointer_state
+            .window_drag
+            .as_ref()
+            .is_some_and(|drag| drag.edges.is_some())
+    }
+
     pub(super) fn window_button(
         &mut self,
         pointer: &PointerHandle<Self>,
@@ -185,6 +192,7 @@ impl Nagi {
                 self.resize_layout(Some(column));
             }
         }
+        self.nagi_shell.drag_changed();
         self.invalidate_placement();
         self.request_redraw();
     }
@@ -192,6 +200,7 @@ impl Nagi {
     fn end_window_drag(&mut self) -> Option<crate::layout::Drag> {
         let drag = self.pointer_state.window_drag.take()?;
         self.set_pointer_image(CursorImageStatus::default_named());
+        self.nagi_shell.flush_drag();
         Some(drag)
     }
 
