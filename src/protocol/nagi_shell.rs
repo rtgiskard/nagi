@@ -1,9 +1,12 @@
 use crate::{
     action::{Action, WindowTarget},
-    layout::{FocusDirection, Resize, Transfer, WorkspaceId, WorkspaceTarget, WorkspaceView},
+    layout::{
+        ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceId, WorkspaceTarget,
+        WorkspaceView,
+    },
     scene::Scene,
     state::Nagi,
-    window::{Mode, WindowId},
+    window::{Mode, TagAction, WindowId},
 };
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 use std::collections::{HashMap, hash_map::Entry};
@@ -20,6 +23,12 @@ mod __interfaces {
 use __interfaces::*;
 wayland_scanner::generate_server_code!("protocol/nagi-shell-v1.xml");
 
+pub(crate) mod client {
+    use super::__interfaces::*;
+    use wayland_client::{self, protocol::wl_output};
+    wayland_scanner::generate_client_code!("protocol/nagi-shell-v1.xml");
+}
+
 pub use nagi_shell_v1::NagiShellV1;
 #[allow(unused_imports)]
 pub use nagi_toplevel_v1::NagiToplevelV1;
@@ -33,7 +42,10 @@ where
     display.create_global::<D, NagiShellV1, _>(1, ())
 }
 
+mod inspect;
+
 use nagi_control_v1::{self as control, NagiControlV1, Status};
+use nagi_inspect_v1::NagiInspectV1;
 use nagi_shell_v1::Capability;
 use nagi_toplevel_v1::State as ToplevelState;
 use nagi_workspace_v1::State as WorkspaceState;
@@ -49,6 +61,7 @@ fn capabilities() -> Capability {
         | Capability::ToplevelActivate
         | Capability::ToplevelClose
         | Capability::Control
+        | Capability::Inspection
 }
 
 #[derive(Default)]
@@ -71,6 +84,8 @@ impl Shell {
 struct Subscription {
     shell: NagiShellV1,
     control: Option<NagiControlV1>,
+    inspection: Option<NagiInspectV1>,
+    inspection_serial: u32,
     serial: u32,
     focus: Option<WindowId>,
     workspaces: HashMap<WorkspaceId, Workspace>,
@@ -159,6 +174,7 @@ impl Subscription {
         client: &Client,
         scene: &Scene,
         focused: Option<WindowId>,
+        force_done: bool,
     ) -> Result<(), InvalidId> {
         let mut changed = false;
         for ws in scene.layout.workspaces() {
@@ -294,7 +310,10 @@ impl Subscription {
             self.focus = focus;
             changed = true;
         }
-        if changed {
+        // A pending publication is also a valid empty batch. This keeps the
+        // shell done barrier aligned with catalog-only redraw samples used by
+        // the inspection-backed event stream.
+        if changed || force_done {
             self.done();
         }
         Ok(())
@@ -303,6 +322,9 @@ impl Subscription {
     fn finish(mut self) {
         if let Some(control) = self.control.take() {
             control.removed();
+        }
+        if let Some(inspection) = self.inspection.take() {
+            inspection.removed();
         }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             item.removed();
@@ -318,6 +340,9 @@ impl Subscription {
         let handle = display.backend_handle();
         if let Some(control) = self.control {
             let _ = handle.destroy_object::<Nagi>(&control.id());
+        }
+        if let Some(inspection) = self.inspection {
+            let _ = handle.destroy_object::<Nagi>(&inspection.id());
         }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
@@ -336,7 +361,7 @@ impl Nagi {
         let focused = self.focused_window();
         self.nagi_shell.subscriptions.retain_mut(|sub| {
             sub.shell.client().is_some_and(|client| {
-                sub.publish(&self.display_handle, &client, &self.scene, focused)
+                sub.publish(&self.display_handle, &client, &self.scene, focused, true)
                     .is_ok()
             })
         });
@@ -366,13 +391,15 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
         let mut sub = Subscription {
             shell,
             control: None,
+            inspection: None,
+            inspection_serial: 0,
             serial: 0,
             focus: None,
             workspaces: HashMap::new(),
             toplevels: HashMap::new(),
         };
         if sub
-            .publish(display, client, &state.scene, state.focused_window())
+            .publish(display, client, &state.scene, state.focused_window(), true)
             .is_ok()
         {
             state.nagi_shell.subscriptions.push(sub);
@@ -391,6 +418,28 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            nagi_shell_v1::Request::Inspect { inspection } => {
+                let inspection = data_init.init(inspection, ());
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if !capabilities().contains(Capability::Inspection) {
+                    shell.post_error(0u32, "inspection capability not advertised");
+                    return;
+                }
+                if sub.inspection.is_some() {
+                    shell.post_error(0u32, "inspection object already exists");
+                    return;
+                }
+                // The backend finishes initializing this new_id after request
+                // dispatch returns. Neither done nor failed may destroy it here.
+                sub.inspection = Some(inspection.clone());
+                sub.inspection_serial = sub.inspection_serial.wrapping_add(1).max(1);
+                let serial = sub.inspection_serial;
+                inspect::publish(state, &inspection, serial);
+            }
             nagi_shell_v1::Request::Control { control } => {
                 let control = data_init.init(control, ());
                 let subscriptions = &mut state.nagi_shell.subscriptions;
@@ -463,6 +512,40 @@ fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Opt
         control::Mode::Floating => Action::SetFloating(enable),
         control::Mode::FullWidth => Action::Resize(Resize::FullWidth(enable)),
     })
+}
+
+fn control_tag(operation: WEnum<control::TagOperation>, name: Option<String>) -> Option<Action> {
+    use control::TagOperation::*;
+    Some(Action::Tag(match operation.into_result().ok()? {
+        Add => TagAction::Add(name?.parse().ok()?),
+        Remove => TagAction::Remove(name?.parse().ok()?),
+        Toggle => TagAction::Toggle(name?.parse().ok()?),
+        Clear if name.is_none() => TagAction::Clear,
+        Clear => return None,
+    }))
+}
+
+fn control_workspace(
+    target: WEnum<control::WorkspaceTarget>,
+    index_hi: u32,
+    index_lo: u32,
+    transfer: WEnum<control::Transfer>,
+) -> Option<Action> {
+    let index = (u64::from(index_hi) << 32) | u64::from(index_lo);
+    let target = match (target.into_result().ok()?, index) {
+        (control::WorkspaceTarget::Up, 0) => WorkspaceTarget::Up,
+        (control::WorkspaceTarget::Down, 0) => WorkspaceTarget::Down,
+        (control::WorkspaceTarget::Index, n) => {
+            WorkspaceTarget::Index(usize::try_from(n).ok()?.try_into().ok()?)
+        }
+        _ => return None,
+    };
+    let transfer = match transfer.into_result().ok()? {
+        control::Transfer::Focus => Transfer::Focus,
+        control::Transfer::Window => Transfer::Window,
+        control::Transfer::Column => Transfer::Column,
+    };
+    Some(Action::Workspace { target, transfer })
 }
 
 fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Action> {
@@ -541,8 +624,64 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        use control::Request;
+        use control::{Direction, Request};
         let (serial, action) = match request {
+            Request::Tag {
+                serial,
+                operation,
+                name,
+            } => (serial, control_tag(operation, name)),
+            Request::SetColumnDisplay { serial, display } => (
+                serial,
+                display.into_result().ok().map(|display| {
+                    Action::SetColumnDisplay(match display {
+                        control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
+                        control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
+                        control::ColumnDisplay::Toggle => None,
+                    })
+                }),
+            ),
+            Request::SwitchLayer { serial } => (serial, Some(Action::SwitchLayer)),
+            Request::CycleFloating { serial } => (serial, Some(Action::CycleFloating)),
+            Request::CenterColumn { serial } => (serial, Some(Action::CenterColumn)),
+            Request::ExpandColumn { serial } => (serial, Some(Action::ExpandColumn)),
+            Request::MoveSelection { serial, direction } => (
+                serial,
+                direction.into_result().ok().map(|direction| {
+                    Action::Move(match direction {
+                        Direction::Up => FocusDirection::Up,
+                        Direction::Down => FocusDirection::Down,
+                        Direction::Left => FocusDirection::Left,
+                        Direction::Right => FocusDirection::Right,
+                    })
+                }),
+            ),
+            Request::ConsumeOrExpel { serial, direction } => (
+                serial,
+                match direction {
+                    WEnum::Value(Direction::Left) => Some(Action::ConsumeOrExpel { right: false }),
+                    WEnum::Value(Direction::Right) => Some(Action::ConsumeOrExpel { right: true }),
+                    _ => None,
+                },
+            ),
+            Request::MoveWorkspace { serial, direction } => (
+                serial,
+                match direction {
+                    WEnum::Value(Direction::Up) => Some(Action::MoveWorkspace { down: false }),
+                    WEnum::Value(Direction::Down) => Some(Action::MoveWorkspace { down: true }),
+                    _ => None,
+                },
+            ),
+            Request::Workspace {
+                serial,
+                target,
+                index_hi,
+                index_lo,
+                transfer,
+            } => (
+                serial,
+                control_workspace(target, index_hi, index_lo, transfer),
+            ),
             Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
             Request::ActivateWorkspace { serial, index } => {
                 let action = (index as usize)

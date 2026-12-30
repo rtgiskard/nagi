@@ -1,4 +1,5 @@
 mod catalog;
+pub(crate) use catalog::WindowRow;
 mod geometry;
 pub(crate) use geometry::{apply_popup_geometry, popup_origin, popups, track_geometry};
 mod lifecycle;

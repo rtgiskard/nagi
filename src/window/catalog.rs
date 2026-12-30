@@ -76,43 +76,53 @@ impl Serialize for Windows<'_> {
 
 impl Serialize for Window<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Row<'a> {
-            app_id: Option<&'a str>,
-            column: Option<usize>,
-            column_display: Option<crate::layout::ColumnDisplay>,
-            floating: bool,
-            focused: bool,
-            fullscreen: bool,
-            id: u64,
-            maximized: bool,
-            opacity: f32,
-            border: bool,
-            border_width: f32,
-            border_color: [f32; 4],
-            clip_to_geometry: bool,
-            corner_radius: f32,
-            focus_ring: bool,
-            focus_ring_width: f32,
-            focus_ring_active_color: [f32; 4],
-            focus_ring_inactive_color: [f32; 4],
-            focus_ring_urgent_color: [f32; 4],
-            shadow: bool,
-            shadow_softness: f32,
-            shadow_spread: f32,
-            shadow_offset: [f32; 2],
-            shadow_color: [f32; 4],
-            row: Option<usize>,
-            size: [i32; 2],
-            tags: &'a [super::Tag],
-            target: Option<[f64; 4]>,
-            title: Option<&'a str>,
-            urgent: bool,
-            workspace: usize,
-        }
+        self.0
+            .with_window_row(&self.1, |row| row.serialize(serializer))
+    }
+}
 
-        let Window(nagi, entry) = self;
-        let scene = &nagi.scene;
+#[derive(Serialize)]
+pub(crate) struct WindowRow<'a> {
+    pub app_id: Option<&'a str>,
+    pub column: Option<usize>,
+    pub column_display: Option<crate::layout::ColumnDisplay>,
+    pub floating: bool,
+    pub focused: bool,
+    pub fullscreen: bool,
+    pub id: u64,
+    pub maximized: bool,
+    pub opacity: f32,
+    pub border: bool,
+    pub border_width: f32,
+    pub border_color: [f32; 4],
+    pub clip_to_geometry: bool,
+    pub corner_radius: f32,
+    pub focus_ring: bool,
+    pub focus_ring_width: f32,
+    pub focus_ring_active_color: [f32; 4],
+    pub focus_ring_inactive_color: [f32; 4],
+    pub focus_ring_urgent_color: [f32; 4],
+    pub shadow: bool,
+    pub shadow_softness: f32,
+    pub shadow_spread: f32,
+    pub shadow_offset: [f32; 2],
+    pub shadow_color: [f32; 4],
+    pub row: Option<usize>,
+    pub size: [i32; 2],
+    pub tags: &'a [super::Tag],
+    pub target: Option<[f64; 4]>,
+    pub title: Option<&'a str>,
+    pub urgent: bool,
+    pub workspace: usize,
+}
+
+impl Nagi {
+    pub(crate) fn with_window_row<T>(
+        &self,
+        entry: &WindowView,
+        emit: impl FnOnce(WindowRow<'_>) -> T,
+    ) -> T {
+        let scene = &self.scene;
         let state = &scene.windows.windows[&entry.id];
         let size = state.geometry.unwrap().visual.size;
         let fullscreen = scene.windows.fullscreen(entry.id);
@@ -128,12 +138,12 @@ impl Serialize for Window<'_> {
                 .unwrap()
                 .lock()
                 .unwrap();
-            Row {
+            emit(WindowRow {
                 app_id: role.app_id.as_deref(),
                 column: entry.tile.map(|p| p.0),
                 column_display: entry.column_display,
                 floating: entry.tile.is_none(),
-                focused: nagi.focused_window() == Some(entry.id),
+                focused: self.focused_window() == Some(entry.id),
                 fullscreen,
                 id: entry.id.0,
                 maximized: state.modes.active() && !fullscreen,
@@ -160,8 +170,7 @@ impl Serialize for Window<'_> {
                 title: role.title.as_deref(),
                 urgent: state.urgent_since.is_some(),
                 workspace: entry.workspace,
-            }
-            .serialize(serializer)
+            })
         })
     }
 }

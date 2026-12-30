@@ -6,6 +6,12 @@ use crate::state::Nagi;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Tag(Rc<str>);
 
+impl std::fmt::Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl FromStr for Tag {
     type Err = &'static str;
 

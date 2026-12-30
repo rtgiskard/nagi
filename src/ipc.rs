@@ -1,5 +1,8 @@
+mod control;
+mod inspect;
 mod response;
 mod subscriptions;
+mod wayland;
 pub(crate) use subscriptions::Subscriptions;
 
 use crate::{
@@ -334,6 +337,9 @@ fn parse(buf: &[u8]) -> Option<Request> {
 
 pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
     let command = args.next().ok_or(HELP)?;
+    let socket = env::var_os("NAGI_SOCKET");
+    let display = env::var_os("WAYLAND_DISPLAY");
+    let wayland = display.as_deref().filter(|_| socket.is_none());
     let mut json_out = false;
     let request = match command.to_str() {
         Some("-h" | "--help") => {
@@ -372,7 +378,13 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 .as_deref()
                 .map(|s| s.to_str().ok_or(HELP))
                 .transpose()?;
-            Action::parse(name, arg, second, wrap).ok_or(HELP)?;
+            let action = Action::parse(name, arg, second, wrap).ok_or(HELP)?;
+            if let Some(display) = wayland
+                && let Some(request) = control::request(action)
+            {
+                let applied = control::send(display, request)?;
+                return print_response(&json!({"applied": applied}), json_out);
+            }
             match (arg, second) {
                 (Some(arg), Some(label)) => format!("action {name} {arg} {label}"),
                 (Some(arg), None) if wrap.is_some() => format!("action {name} {arg} --wrap"),
@@ -380,10 +392,27 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 (None, _) => format!("action {name}"),
             }
         }
-        Some("event-stream") => "event-stream".to_owned(),
-        Some("query") => {
-            let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
-            parse_query(&name).ok_or(HELP)?;
+        Some("event-stream" | "query") => {
+            let (name, request) = if command == "query" {
+                let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
+                let request = parse_query(&name).ok_or(HELP)?;
+                (name, request)
+            } else {
+                ("event-stream".to_owned(), Request::Subscribe)
+            };
+            for arg in args {
+                if arg != "--json" {
+                    return Err(HELP.into());
+                }
+                json_out = true;
+            }
+            if let Some(display) = wayland {
+                match request {
+                    Request::Desktop(query) => return inspect::run(display, Some(query), json_out),
+                    Request::Subscribe => return inspect::run(display, None, json_out),
+                    _ => {}
+                }
+            }
             name
         }
         Some("stats") => {
@@ -413,17 +442,9 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         }
         _ => return Err(HELP.into()),
     };
-    for arg in args {
-        if arg != "--json" {
-            return Err(HELP.into());
-        }
-        json_out = true;
-    }
-    let path = match env::var_os("NAGI_SOCKET") {
+    let path = match socket {
         Some(p) => PathBuf::from(p),
-        None => socket_path(
-            &env::var_os("WAYLAND_DISPLAY").ok_or("set NAGI_SOCKET or WAYLAND_DISPLAY")?,
-        )?,
+        None => socket_path(&display.ok_or("set NAGI_SOCKET or WAYLAND_DISPLAY")?)?,
     };
     let mut stream = UnixStream::connect(path)?;
     writeln!(stream, "{request}")?;
@@ -431,11 +452,14 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         return subscriptions::follow(stream, json_out);
     }
     stream.set_read_timeout(Some(Duration::from_secs(125)))?;
-    let value = response::read(stream)?;
+    print_response(&response::read(stream)?, json_out)
+}
+
+fn print_response(value: &serde_json::Value, json_out: bool) -> Result<()> {
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&value)?)
+        println!("{}", serde_json::to_string_pretty(value)?)
     } else {
-        crate::cli::print_human(&value)
+        crate::cli::print_human(value)
     }
     Ok(())
 }

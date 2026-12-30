@@ -231,8 +231,12 @@ nagi msg query windows --json
 nagi msg query focused-window --json
 ----
 
-Both backends support desktop queries, <<window-actions,actions>> and the
-<<event-stream,event stream>>. Only direct sessions expose
+Desktop queries and event streams use the typed `nagi_inspect_v1` snapshot
+when `WAYLAND_DISPLAY` is set and `NAGI_SOCKET` is not set. The stable basic
+action subset uses `nagi_control_v1` under the same condition; an explicit
+`NAGI_SOCKET` keeps using the legacy endpoint. DRM queries, statistics, and
+unsupported actions remain on the legacy path until they have typed protocol
+contracts. Only direct sessions expose
 link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
 Use `nagi msg --help`
 for syntax and add `--json` to requests for machine-readable output.
@@ -276,7 +280,9 @@ serial is not treated as a bell, and a handoff cannot bypass a popup grab
 or an exclusive layer.
 
 To select a window from a panel, pass its current session ID to
-`nagi msg action focus-window ID --json`. Nagi switches directly to the
+`nagi msg action focus-window ID --json`. With the normal Nagi Wayland
+environment this uses the typed `nagi_control_v1` request; an explicit
+`NAGI_SOCKET` uses the legacy endpoint. Nagi switches directly to the
 window's workspace and raises it if floating. An ID that is no longer
 mapped returns `{"applied":false}` without changing focus. Use IDs from
 the current session, not workspace positions or application names.

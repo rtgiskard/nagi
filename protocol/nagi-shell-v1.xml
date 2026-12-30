@@ -18,6 +18,7 @@
       <entry name="toplevel_close" value="0x40"/>
       <entry name="overview" value="0x80"/>
       <entry name="control" value="0x100"/>
+      <entry name="inspection" value="0x200"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -55,6 +56,14 @@
         creating another. Stopping or destroying the root also ends control.
       </description>
       <arg name="control" type="new_id" interface="nagi_control_v1"/>
+    </request>
+    <request name="inspect">
+      <description summary="request one detailed snapshot when inspection is advertised">
+        Only one inspection may be live per root. Destroy it and request
+        another snapshot for fresh state; this is not a subscription.
+        Stopping or destroying the root also ends the inspection.
+      </description>
+      <arg name="inspection" type="new_id" interface="nagi_inspect_v1"/>
     </request>
   </interface>
 
@@ -178,6 +187,33 @@
       <entry name="reset_width" value="10"/>
       <entry name="reset_height" value="11"/>
     </enum>
+    <enum name="tag_operation">
+      <entry name="add" value="0"/>
+      <entry name="remove" value="1"/>
+      <entry name="toggle" value="2"/>
+      <entry name="clear" value="3"/>
+    </enum>
+    <enum name="column_display">
+      <entry name="normal" value="0"/>
+      <entry name="tabbed" value="1"/>
+      <entry name="toggle" value="2"/>
+    </enum>
+    <enum name="direction">
+      <entry name="up" value="0"/>
+      <entry name="down" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+    </enum>
+    <enum name="workspace_target">
+      <entry name="up" value="0"/>
+      <entry name="down" value="1"/>
+      <entry name="index" value="2"/>
+    </enum>
+    <enum name="transfer">
+      <entry name="focus" value="0"/>
+      <entry name="window" value="1"/>
+      <entry name="column" value="2"/>
+    </enum>
     <event name="result">
       <arg name="serial" type="uint"/>
       <arg name="status" type="uint" enum="status"/>
@@ -220,6 +256,157 @@
       <arg name="kind" type="uint" enum="resize_kind"/>
       <arg name="value" type="int"/>
     </request>
+    <request name="destroy" type="destructor"/>
+    <request name="tag">
+      <arg name="serial" type="uint"/>
+      <arg name="operation" type="uint" enum="tag_operation"/>
+      <arg name="name" type="string" allow-null="true" summary="null for clear, otherwise 1–128 bytes without surrounding whitespace or control characters"/>
+    </request>
+    <request name="set_column_display">
+      <arg name="serial" type="uint"/>
+      <arg name="display" type="uint" enum="column_display"/>
+    </request>
+    <request name="switch_layer">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="cycle_floating">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="move_selection">
+      <arg name="serial" type="uint"/>
+      <arg name="direction" type="uint" enum="direction" summary="up/down moves a window, left/right moves a column"/>
+    </request>
+    <request name="consume_or_expel">
+      <arg name="serial" type="uint"/>
+      <arg name="direction" type="uint" enum="direction" summary="left or right"/>
+    </request>
+    <request name="center_column">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="expand_column">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="move_workspace">
+      <arg name="serial" type="uint"/>
+      <arg name="direction" type="uint" enum="direction" summary="up or down"/>
+    </request>
+    <request name="workspace">
+      <description summary="focus or transfer to a workspace">
+        For index targets the high and low words form a one-based unsigned
+        workspace number. For relative targets both words must be zero.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="target" type="uint" enum="workspace_target"/>
+      <arg name="index_hi" type="uint"/>
+      <arg name="index_lo" type="uint"/>
+      <arg name="transfer" type="uint" enum="transfer"/>
+    </request>
+  </interface>
+
+  <interface name="nagi_inspect_v1" version="1">
+    <description summary="one coherent desktop catalog independent of the shell stream">
+      Each workspace starts a group of zero or more toplevels in layout order.
+      A toplevel belongs to the current workspace; all its properties follow
+      it before the next row. Each workspace ends with selection. Identifiers
+      are the immutable decimal IDs used by the shell, not Wayland object IDs.
+      No live workspace or toplevel proxy is required to interpret this batch.
+
+      Boolean arguments are zero or one. Sizes and offsets are logical pixels.
+      Every toplevel has app_id, title, either tile or no_tile, either target
+      or no_target, its tags in order, appearance, border, focus_ring, shadow,
+      and one color for each color_role, even for disabled effects. Publish
+      only at done; failed invalidates the entire batch. After either event
+      the client should destroy the inspection object.
+    </description>
+    <enum name="column_display">
+      <entry name="normal" value="0"/>
+      <entry name="tabbed" value="1"/>
+    </enum>
+    <enum name="color_role">
+      <entry name="border" value="0"/>
+      <entry name="focus_ring_active" value="1"/>
+      <entry name="focus_ring_inactive" value="2"/>
+      <entry name="focus_ring_urgent" value="3"/>
+      <entry name="shadow" value="4"/>
+    </enum>
+    <event name="workspace">
+      <arg name="identifier" type="string"/>
+      <arg name="index" type="uint" summary="one-based workspace number"/>
+      <arg name="active" type="uint"/>
+    </event>
+    <event name="toplevel">
+      <arg name="identifier" type="string"/>
+      <arg name="flags" type="uint" enum="nagi_toplevel_v1.state"/>
+      <arg name="width" type="fixed" summary="current visual width"/>
+      <arg name="height" type="fixed" summary="current visual height"/>
+    </event>
+    <event name="app_id">
+      <arg name="app_id" type="string" allow-null="true"/>
+    </event>
+    <event name="title">
+      <arg name="title" type="string" allow-null="true"/>
+    </event>
+    <event name="tile">
+      <arg name="column" type="uint" summary="one-based column"/>
+      <arg name="row" type="uint" summary="one-based row"/>
+      <arg name="display" type="uint" enum="column_display"/>
+    </event>
+    <event name="no_tile">
+      <description summary="column, row and column display are null for a floating window"/>
+    </event>
+    <event name="target">
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </event>
+    <event name="no_target">
+      <description summary="target rectangle is null"/>
+    </event>
+    <event name="tag">
+      <arg name="name" type="string"/>
+    </event>
+    <event name="appearance">
+      <arg name="opacity" type="fixed"/>
+      <arg name="clip_to_geometry" type="uint"/>
+      <arg name="corner_radius" type="fixed"/>
+    </event>
+    <event name="border">
+      <arg name="enabled" type="uint"/>
+      <arg name="width" type="fixed"/>
+    </event>
+    <event name="focus_ring">
+      <arg name="enabled" type="uint"/>
+      <arg name="width" type="fixed"/>
+    </event>
+    <event name="shadow">
+      <arg name="enabled" type="uint"/>
+      <arg name="softness" type="fixed"/>
+      <arg name="spread" type="fixed"/>
+      <arg name="offset_x" type="fixed"/>
+      <arg name="offset_y" type="fixed"/>
+    </event>
+    <event name="color">
+      <description summary="normalized RGBA components with straight alpha in Wayland 24.8 precision"/>
+      <arg name="role" type="uint" enum="color_role"/>
+      <arg name="red" type="fixed"/>
+      <arg name="green" type="fixed"/>
+      <arg name="blue" type="fixed"/>
+      <arg name="alpha" type="fixed"/>
+    </event>
+    <event name="selection">
+      <arg name="selected_window_id" type="string" allow-null="true" summary="a preceding toplevel in this workspace, or null"/>
+      <arg name="window_count" type="uint"/>
+    </event>
+    <event name="done">
+      <arg name="serial" type="uint" summary="inspection number on this root, independent of shell done"/>
+    </event>
+    <event name="failed">
+      <description summary="the combined workspace and toplevel count exceeds 4096; discard all rows"/>
+    </event>
+    <event name="removed" type="destructor">
+      <description summary="the root subscription has stopped"/>
+    </event>
     <request name="destroy" type="destructor"/>
   </interface>
 
