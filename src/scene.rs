@@ -158,12 +158,6 @@ pub(crate) struct Scene {
     local_changes: bool,
     projection_dirty: bool,
     geometry_epoch: u64,
-    // Candidates for the last composition, not proof of scanout. Store only
-    // IDs and coordinates, bounded by the peak number in view.
-    candidates: Vec<Projection>,
-    departed: Vec<WindowId>,
-    // Output membership can change between draws while a flip is pending.
-    synced: Vec<WindowId>,
     reach: std::cell::Cell<Option<Reach>>,
     scroll: Option<Scroll>,
 }
@@ -541,8 +535,15 @@ impl Scene {
         Some(self.active_state()?.bounds.size)
     }
 
+    fn active_frame(&self) -> Option<&OutputFrameState> {
+        let id = self.outputs.active.as_ref()?;
+        self.frames.get(id)
+    }
+
     pub fn candidate_ids(&self) -> impl Iterator<Item = WindowId> {
-        self.candidates.iter().map(|p| p.id)
+        self.active_frame()
+            .into_iter()
+            .flat_map(|frame| frame.candidates.iter().map(|item| item.id))
     }
 
     pub(crate) fn covering(&self) -> Option<WindowId> {
@@ -582,7 +583,8 @@ impl Scene {
 
     pub fn feedback_windows(&self, include_departed: bool) -> impl Iterator<Item = &Window> {
         let departed = if include_departed {
-            self.departed.as_slice()
+            self.active_frame()
+                .map_or(&[][..], |frame| frame.departed.as_slice())
         } else {
             &[]
         };
@@ -680,7 +682,7 @@ impl Scene {
             return self.panel_mapping(surface, &root, previous);
         };
         let cached = (!self.projection_dirty)
-            .then(|| self.candidates.iter().find(|p| p.id == id))
+            .then(|| self.active_frame()?.candidates.iter().find(|p| p.id == id))
             .flatten();
         let origin = match cached {
             Some(p) => p.origin,
@@ -724,10 +726,13 @@ impl Scene {
         let (scale, bounds) = (state.scale, state.bounds);
         let rebuild = self.frames.get(&id).is_none_or(|frame| frame.dirty);
         if rebuild {
+            let primary = self.outputs.is_active(output);
             let old = std::mem::take(&mut self.frames.entry(id.clone()).or_default().candidates);
             let mut departed = old.iter().map(|item| item.id).collect::<Vec<_>>();
             for item in old {
-                self.windows.clear_candidate(item.id);
+                if primary {
+                    self.windows.clear_candidate(item.id);
+                }
             }
             let view = self.view_x();
             let placements = self
@@ -743,15 +748,24 @@ impl Scene {
                 {
                     item.corner_radius =
                         f64::from(self.windows.render_window(window_id).1.corner_radius) * scale;
-                    entry.mark_candidate();
+                    if primary {
+                        entry.mark_candidate();
+                    }
                     candidates.push(item);
                 }
             }
-            departed.retain(|window_id| !self.windows.is_candidate(*window_id));
+            departed.retain(|window_id| {
+                !candidates
+                    .iter()
+                    .any(|candidate| candidate.id == *window_id)
+            });
             let frame = self.frames.get_mut(&id).expect("frame state");
             frame.departed = departed;
             frame.candidates = candidates;
             frame.dirty = false;
+            if primary {
+                self.projection_dirty = false;
+            }
         }
         self.frames
             .get(&id)
@@ -792,8 +806,9 @@ impl Scene {
         let scale = self.scale();
         if !self.projection_dirty {
             return self
-                .candidates
-                .iter()
+                .active_frame()
+                .into_iter()
+                .flat_map(|frame| frame.candidates.iter())
                 .find_map(|item| item.hit(self.windows.get(item.id), position, scale));
         }
         // Input can precede the next render. Query the new positions lazily
@@ -882,13 +897,21 @@ impl Scene {
     }
 
     pub fn leave(&mut self, id: WindowId) {
-        self.synced.retain(|&item| item != id);
-        self.candidates.retain(|item| item.id != id);
-        self.departed.retain(|departed| *departed != id);
-        if let Some(output) = self.output() {
+        let outputs = self
+            .outputs
+            .states
+            .iter()
+            .map(|state| state.output.clone())
+            .collect::<Vec<_>>();
+        for output in outputs {
             self.windows
                 .get(id)
                 .with_surfaces(|surface, _| output.leave(surface));
+        }
+        for frame in self.frames.values_mut() {
+            frame.candidates.retain(|item| item.id != id);
+            frame.departed.retain(|item| *item != id);
+            frame.synced.retain(|item| *item != id);
         }
     }
 
@@ -899,6 +922,11 @@ impl Scene {
         }
         let id = OutputRegistry::id(output);
         if let Some(frame) = self.frames.remove(&id) {
+            if active {
+                for item in &frame.candidates {
+                    self.windows.clear_candidate(item.id);
+                }
+            }
             for window_id in frame.synced {
                 self.windows
                     .get(window_id)
@@ -915,18 +943,7 @@ impl Scene {
         for overlay in self.overlays_mut() {
             overlay.leave(output);
         }
-        for &id in &self.synced {
-            self.windows
-                .get(id)
-                .with_surfaces(|surface, _| output.leave(surface));
-        }
         output.cleanup();
-        for item in &self.candidates {
-            self.windows.clear_candidate(item.id);
-        }
-        self.synced.clear();
-        self.candidates.clear();
-        self.departed.clear();
         self.scroll = None;
         self.invalidate_layout();
     }

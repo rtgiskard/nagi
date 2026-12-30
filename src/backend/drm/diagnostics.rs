@@ -57,10 +57,22 @@ impl Gpu {
 
 impl Active {
     fn output_info(&self) -> Option<Value> {
-        let monitor = self.slot.monitor.as_ref()?;
+        let monitor = self.primary_slot()?.monitor.as_ref()?;
         let mut info = monitor.snapshot();
         info["link_status"] = json!(self.link_status(monitor));
         Some(info)
+    }
+
+    fn output_infos(&self) -> Vec<Value> {
+        self.slots
+            .values()
+            .filter_map(|slot| {
+                let monitor = slot.monitor.as_ref()?;
+                let mut info = monitor.snapshot();
+                info["link_status"] = json!(self.link_status(monitor));
+                Some(info)
+            })
+            .collect()
     }
 
     fn link_status(&self, monitor: &Monitor) -> Option<&'static str> {
@@ -88,7 +100,7 @@ impl Nagi {
             .expect("IPC starts after DRM initialization");
         let output = active.output_info();
         if outputs {
-            return json!({"outputs": Value::Array(output.into_iter().collect())});
+            return json!({"outputs": Value::Array(active.output_infos())});
         }
         let gpu = &active.gpu;
         let size = active.device.cursor_size();
@@ -100,7 +112,7 @@ impl Nagi {
                 "cursor_size": [size.w, size.h]},
             "output": output,
             "cursor_requested": format!("{:?}", direct.config.drm.cursor).to_ascii_lowercase(),
-            "scanout": active.slot.scanout.as_ref().map(Scanout::diagnostics),
+            "scanout": active.primary_slot().and_then(|slot| slot.scanout.as_ref()).map(Scanout::diagnostics),
         })
     }
 
@@ -110,7 +122,8 @@ impl Nagi {
             .active
             .as_mut()
             .expect("IPC starts after DRM initialization")
-            .slot
+            .primary_slot_mut()
+            .expect("primary output")
             .stats
     }
 
@@ -132,7 +145,7 @@ impl Nagi {
             .direct()
             .active
             .as_ref()
-            .and_then(|a| a.slot.monitor.as_ref())
+            .and_then(|a| a.primary_slot().and_then(|slot| slot.monitor.as_ref()))
             .map_or(Value::Null, Monitor::snapshot);
         report
     }

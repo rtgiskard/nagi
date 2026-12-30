@@ -330,15 +330,6 @@ impl Scanout {
         })
     }
 
-    pub(super) fn refresh_support(&mut self, target: &Target) -> Result<bool> {
-        let support = self.compositor.vrr_supported(target.connector)?;
-        if target.variable_refresh_rate && self.vrr_support != Some(support) {
-            return Ok(false);
-        }
-        self.vrr_support = Some(support);
-        Ok(true)
-    }
-
     pub fn ready(&self) -> bool {
         self.dirty && self.pending.is_none()
     }
@@ -599,7 +590,6 @@ impl OutputSlot {
         let submitted = planes.is_some();
         if submitted {
             self.recovery.recovering = false;
-            self.recovery.switch_from = None;
         } else if let Some(s) = stats {
             s.no_damage += 1;
         }

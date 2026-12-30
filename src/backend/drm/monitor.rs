@@ -342,10 +342,23 @@ pub(super) fn candidates(
         }
     }
     candidates.sort_by_key(|(priority, _)| *priority);
-    Ok(candidates
-        .into_iter()
-        .map(|(_, candidate)| candidate)
-        .collect())
+    // Select at most one route per connector and CRTC. The first route is
+    // priority ordered, while later routes remain available if a higher
+    // priority connector already consumed the preferred CRTC.
+    let mut selected = Vec::new();
+    let mut connectors = Vec::new();
+    let mut crtcs = Vec::new();
+    for (_, candidate) in candidates {
+        if connectors.contains(&candidate.target.connector)
+            || crtcs.contains(&candidate.target.crtc)
+        {
+            continue;
+        }
+        connectors.push(candidate.target.connector);
+        crtcs.push(candidate.target.crtc);
+        selected.push(candidate);
+    }
+    Ok(selected)
 }
 
 pub(super) struct Monitor {
@@ -401,24 +414,6 @@ impl Monitor {
             "transform": format!("{:?}", t.transform), "vrr_requested": t.variable_refresh_rate,
         })
     }
-    pub(super) fn reusable(
-        &mut self,
-        candidate: &Candidate,
-        scanout: &mut super::Scanout,
-    ) -> Result<bool> {
-        if candidate.target != self.target || candidate.link.bad {
-            return Ok(false);
-        }
-        if self.vrr_capable != candidate.vrr_capable
-            && !scanout.refresh_support(&candidate.target)?
-        {
-            return Ok(false);
-        }
-        self.link_property = candidate.link.property;
-        self.vrr_capable = candidate.vrr_capable;
-        Ok(true)
-    }
-
     pub(super) fn update(&mut self, candidate: Candidate) -> bool {
         let old = Mode::from(self.target.mode);
         self.target = candidate.target;
@@ -435,17 +430,6 @@ impl Monitor {
         true
     }
 
-    pub(super) fn failed_route(&self) -> Candidate {
-        Candidate {
-            target: self.target.clone(),
-            link: Link {
-                property: self.link_property,
-                bad: false,
-            },
-            vrr_capable: self.vrr_capable,
-        }
-    }
-
     pub fn publish(candidate: Candidate, output: Output, state: &mut Nagi) -> Self {
         let target = candidate.target;
         let mode = Mode::from(target.mode);
@@ -457,7 +441,6 @@ impl Monitor {
             );
         }
         let global = output.create_global::<Nagi>(&state.display_handle);
-        state.set_output(&output);
         eprintln!(
             "nagi: DRM {} ({}) {}x{} @ {:.3} Hz",
             target.name,
