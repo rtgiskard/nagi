@@ -246,12 +246,19 @@ impl Layers {
 
 impl Scene {
     pub(crate) fn remove_layer(&mut self, root: &WlSurface) -> bool {
-        self.layers.remove(root, self.output.as_ref())
+        self.layers
+            .remove(root, self.output.as_ref().map(|s| &s.output))
     }
 
     pub(crate) fn panel_position(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
         let panel = self.layers.mapped().find(|p| p.root() == root)?;
-        Some(panel.origin.to_f64().to_logical(self.scale).to_i32_round())
+        Some(
+            panel
+                .origin
+                .to_f64()
+                .to_logical(self.scale())
+                .to_i32_round(),
+        )
     }
     pub(crate) fn fullscreen(&self) -> bool {
         self.layout
@@ -264,10 +271,10 @@ impl Scene {
     }
 
     pub(crate) fn arrange_layers(&mut self) -> bool {
-        let Some(bounds) = self.bounds else {
+        let Some(state) = &self.output else {
             return false;
         };
-        let exact = bounds.size.to_f64().to_logical(self.scale);
+        let exact = state.bounds.size.to_f64().to_logical(state.scale);
         if self.layers.0.is_empty() {
             let changed = self.layout.work_area() != Rectangle::from_size(exact);
             self.layout.set_viewport(exact);
@@ -281,7 +288,7 @@ impl Scene {
                     .state
                     .is_some_and(|s| placement::reserves(&s) == exclusive)
                 {
-                    panel.arrange(output, &mut usable, self.scale);
+                    panel.arrange(output, &mut usable, state.scale);
                 }
             }
         }
@@ -299,10 +306,11 @@ impl Scene {
     }
 
     pub(super) fn panel_hit(&self, above: bool, position: Point<f64, Logical>) -> Option<Hit> {
+        let scale = self.scale();
         self.panels(above).find_map(|panel| {
-            panel.trees(self.scale, |root, origin| {
-                surfaces::find_tree(root, origin, self.scale, |surface, states, area, dst| {
-                    Hit::at(surface, states, area, dst, position, self.scale, || {
+            panel.trees(scale, |root, origin| {
+                surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
+                    Hit::at(surface, states, area, dst, position, scale, || {
                         Some(Target::Layer(panel.root().clone()))
                     })
                 })
@@ -320,9 +328,10 @@ impl Scene {
         if !panel.shown(self.fullscreen()) {
             return previous;
         }
-        panel.trees(self.scale, |tree, origin| {
-            surfaces::find_tree(tree, origin, self.scale, |s, _, area, dst| {
-                (s == surface).then(|| SurfaceMapping::new(area, dst, self.scale))
+        let scale = self.scale();
+        panel.trees(scale, |tree, origin| {
+            surfaces::find_tree(tree, origin, scale, |s, _, area, dst| {
+                (s == surface).then(|| SurfaceMapping::new(area, dst, scale))
             })
         })
     }

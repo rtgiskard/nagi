@@ -64,15 +64,16 @@ impl Scene {
     }
 
     pub fn set_cursor_tree(&mut self, cursor: Option<(&WlSurface, Point<f64, Logical>)>) {
+        let scale = self.scale();
         if let Some(old) = &mut self.cursor {
             if let Some((root, position)) = cursor
                 && &old.surface == root
             {
-                old.move_to(position, self.scale);
+                old.move_to(position, scale);
                 return;
             }
-            if let Some(output) = &self.output {
-                old.leave(output);
+            if let Some(state) = &self.output {
+                old.leave(&state.output);
             }
         }
         self.cursor = cursor.map(|(surface, position)| Overlay::new(surface.clone(), position));
@@ -83,16 +84,17 @@ impl Scene {
     }
 
     pub fn move_icon(&mut self, position: Point<f64, Logical>) -> bool {
+        let scale = self.scale();
         self.icon
             .as_mut()
-            .is_some_and(|o| o.move_to(position, self.scale))
+            .is_some_and(|o| o.move_to(position, scale))
     }
 
     pub fn end_icon(&mut self) -> bool {
         let Some(icon) = self.icon.take() else {
             return false;
         };
-        if let Some(output) = &self.output {
+        if let Some(output) = self.output() {
             icon.leave(output);
         }
         true

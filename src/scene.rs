@@ -54,18 +54,51 @@ impl Scroll {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OutputId(std::sync::Arc<str>);
+
+struct OutputState {
+    id: OutputId,
+    output: Output,
+    bounds: Rectangle<i32, Physical>,
+    scale: f64,
+    period: Duration,
+}
+
+impl OutputState {
+    fn configured(output: &Output, previous: Option<Self>) -> Self {
+        let id = match previous {
+            Some(state) if state.output == *output => state.id,
+            _ => OutputId(output.name().into()),
+        };
+        let mode = output.current_mode().expect("configured output");
+        let size = output.current_transform().transform_size(mode.size);
+        let period = if mode.refresh > 0 {
+            Duration::from_secs_f64(1000. / f64::from(mode.refresh))
+        } else {
+            Duration::from_micros(16_667)
+        };
+        Self {
+            id,
+            output: output.clone(),
+            bounds: Rectangle::from_size(size),
+            scale: output.current_scale().fractional_scale(),
+            period,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
     pub(crate) layers: layers::Layers,
     input_popup: Option<ime::InputPopup>,
-    output: Option<Output>,
+    output: Option<OutputState>,
+    // While detached, getters retain the last scale and frame period.
+    detached: (f64, Duration),
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
-    bounds: Option<Rectangle<i32, Physical>>,
-    scale: f64,
-    period: Duration,
     overlap_dirty: bool,
     local_changes: bool,
     projection_dirty: bool,
@@ -307,10 +340,11 @@ impl Scene {
     }
 
     pub fn advance(&mut self) -> bool {
+        let period = self.period();
         let Some(scroll) = &mut self.scroll else {
             return false;
         };
-        if !scroll.sample(Instant::now() + self.period) {
+        if !scroll.sample(Instant::now() + period) {
             self.scroll = None;
         }
         self.invalidate_layout();
@@ -347,13 +381,13 @@ impl Scene {
         }
         let reach = self.reach.get();
         self.reach.set(reach.and_then(|r| r.updated(old, new)));
-        let Some(bounds) = self.bounds else { return };
+        let Some(state) = &self.output else { return };
         // A clean projection already tells us whether the old box was in view.
         // Mapping and unmapping also change layout, not just this one box.
         if !self.projection_dirty {
             self.projection_dirty = was_candidate
                 || match (old, new) {
-                    (Some(_), Some(geometry)) => self.enters_view(id, geometry, bounds),
+                    (Some(_), Some(geometry)) => self.enters_view(id, geometry, state),
                     _ => true,
                 };
         }
@@ -362,73 +396,58 @@ impl Scene {
         self.local_changes |= self.projection_dirty || self.reach.get() != reach;
     }
 
-    fn enters_view(
-        &self,
-        id: WindowId,
-        geometry: WindowGeometry,
-        bounds: Rectangle<i32, Physical>,
-    ) -> bool {
+    fn enters_view(&self, id: WindowId, geometry: WindowGeometry, state: &OutputState) -> bool {
         let view = self.view_x();
-        let width = f64::from(bounds.size.w) / self.scale;
+        let width = f64::from(state.bounds.size.w) / state.scale;
         if let Some(cover) = self.covering() {
             return id == cover;
         }
         // Search only columns this window could reach, not the whole layout.
         let (first, last) =
-            Reach::extent(geometry).columns(&self.layout, self.scale, view, view + width);
+            Reach::extent(geometry).columns(&self.layout, state.scale, view, view + width);
         self.layout
             .placements_in_columns(first, last)
             .any(|(key, rect)| {
                 key == id
                     && geometry
-                        .candidate(id, rect.loc, view, self.scale, bounds)
+                        .candidate(id, rect.loc, view, state.scale, state.bounds)
                         .is_some()
             })
     }
 
     pub fn period(&self) -> Duration {
-        self.period
+        self.output.as_ref().map_or(self.detached.1, |s| s.period)
     }
 
     pub fn set_output(&mut self, output: &Output) {
         for overlay in self.overlays_mut() {
             overlay.dirty = true;
         }
-        self.scale = output.current_scale().fractional_scale();
-        let mode = output.current_mode().expect("configured output");
         self.scroll = None;
-        self.period = if mode.refresh > 0 {
-            Duration::from_secs_f64(1000. / f64::from(mode.refresh))
-        } else {
-            Duration::from_micros(16_667)
-        };
-        let size = output.current_transform().transform_size(mode.size);
-        self.bounds = Some(Rectangle::from_size(size));
-        self.output = Some(output.clone());
+        self.output = Some(OutputState::configured(output, self.output.take()));
         self.layers.output_changed();
         self.arrange_layers();
     }
 
     pub fn scale(&self) -> f64 {
-        self.scale
+        self.output.as_ref().map_or(self.detached.0, |s| s.scale)
     }
 
     pub fn bounds(&self) -> Option<Rectangle<i32, Logical>> {
         Some(Rectangle::from_size(
-            self.bounds?
-                .size
+            self.physical_size()?
                 .to_f64()
-                .to_logical(self.scale)
+                .to_logical(self.scale())
                 .to_i32_ceil(),
         ))
     }
 
     pub fn output(&self) -> Option<&Output> {
-        self.output.as_ref()
+        self.output.as_ref().map(|s| &s.output)
     }
 
     pub fn physical_size(&self) -> Option<smithay::utils::Size<i32, Physical>> {
-        Some(self.bounds?.size)
+        Some(self.output.as_ref()?.bounds.size)
     }
 
     pub fn candidate_ids(&self) -> impl Iterator<Item = WindowId> {
@@ -442,9 +461,9 @@ impl Scene {
     }
 
     pub(crate) fn cover_area(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        let output = self.bounds?;
+        let state = self.output.as_ref()?;
         Some(if self.windows.fullscreen(id) {
-            Rectangle::from_size(output.size.to_f64().to_logical(self.scale))
+            Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
         } else {
             self.layout.work_area()
         })
@@ -497,7 +516,7 @@ impl Scene {
             reach
         });
         Visible {
-            columns: reach.columns(&self.layout, self.scale, min, max),
+            columns: reach.columns(&self.layout, self.scale(), min, max),
             cover: None,
         }
     }
@@ -513,7 +532,7 @@ impl Scene {
         surface: &WlSurface,
         previous: Option<SurfaceMapping>,
     ) -> Option<SurfaceMapping> {
-        self.output.as_ref()?;
+        let scale = self.output.as_ref()?.scale;
         let root = crate::window::tree_root(surface);
         let Some(id) = self.windows.id_for_surface(&root) else {
             if self
@@ -543,19 +562,16 @@ impl Scene {
                     .projected_window(id)
                     .geometry
                     .root(anchor, self.view_x())
-                    .to_physical_precise_round(self.scale)
+                    .to_physical_precise_round(scale)
             }
         };
-        surfaces::find(
-            self.windows.get(id),
-            origin,
-            self.scale,
-            |s, _, area, dst| (s == surface).then(|| SurfaceMapping::new(area, dst, self.scale)),
-        )
+        surfaces::find(self.windows.get(id), origin, scale, |s, _, area, dst| {
+            (s == surface).then(|| SurfaceMapping::new(area, dst, scale))
+        })
     }
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
-        self.bounds.is_some() && (self.projection_dirty || self.windows.is_candidate(id))
+        self.output.is_some() && (self.projection_dirty || self.windows.is_candidate(id))
     }
 
     pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
@@ -566,19 +582,20 @@ impl Scene {
                 self.departed.push(item.id);
             }
             let view = self.view_x();
-            let bounds = self.bounds.expect("configured output");
-            let width = f64::from(bounds.size.w) / self.scale;
+            let state = self.output.as_ref().expect("configured output");
+            let width = f64::from(state.bounds.size.w) / state.scale;
             for (id, rect) in self
                 .visible(view, view + width)
                 .placements(&self.layout, view)
             {
                 let entry = self.windows.projected_window(id);
-                let candidate = entry
-                    .geometry
-                    .candidate(id, rect.loc, view, self.scale, bounds);
+                let candidate =
+                    entry
+                        .geometry
+                        .candidate(id, rect.loc, view, state.scale, state.bounds);
                 if let Some(mut item) = candidate {
                     item.corner_radius =
-                        f64::from(self.windows.render_window(id).1.corner_radius) * self.scale;
+                        f64::from(self.windows.render_window(id).1.corner_radius) * state.scale;
                     entry.mark_candidate();
                     self.candidates.push(item);
                 }
@@ -600,10 +617,11 @@ impl Scene {
     }
 
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
-        if !self
-            .bounds?
+        let state = self.output.as_ref()?;
+        if !state
+            .bounds
             .to_f64()
-            .contains(position.to_physical(self.scale))
+            .contains(position.to_physical(state.scale))
         {
             return None;
         }
@@ -614,11 +632,12 @@ impl Scene {
     }
 
     fn window_hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
+        let scale = self.scale();
         if !self.projection_dirty {
             return self
                 .candidates
                 .iter()
-                .find_map(|item| item.hit(self.windows.get(item.id), position, self.scale));
+                .find_map(|item| item.hit(self.windows.get(item.id), position, scale));
         }
         // Input can precede the next render. Query the new positions lazily
         // without changing the previous frame's callback eligibility.
@@ -630,30 +649,28 @@ impl Scene {
                 let entry = self.windows.projected_window(id);
                 entry
                     .geometry
-                    .project(id, rect.loc, view, self.scale, (position.x, position.x))?
-                    .hit(entry.window, position, self.scale)
+                    .project(id, rect.loc, view, scale, (position.x, position.x))?
+                    .hit(entry.window, position, scale)
             })
     }
 
     pub fn sync_outputs(&mut self) {
         self.sync_input_popup();
-        if let (Some(output), Some(bounds)) = (&self.output, self.bounds) {
-            self.layers
-                .sync(output, bounds, self.scale, self.fullscreen());
-            for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
-                overlay.sync(output, bounds, self.scale);
-            }
-        }
         let all = std::mem::take(&mut self.overlap_dirty);
         let local_changes = std::mem::take(&mut self.local_changes);
+        let Some(state) = &self.output else {
+            return;
+        };
+        let (output, bounds, scale) = (&state.output, state.bounds, state.scale);
+        self.layers.sync(output, bounds, scale, self.fullscreen());
+        for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
+            overlay.sync(output, bounds, scale);
+        }
         if !all && !local_changes {
             return;
         }
-        let (Some(output), Some(bounds)) = (&self.output, self.bounds) else {
-            return;
-        };
         let view = self.view_x();
-        let visible = self.visible(view, view + f64::from(bounds.size.w) / self.scale);
+        let visible = self.visible(view, view + f64::from(bounds.size.w) / scale);
         let previous = self.synced.len();
         // Only compare against the immediately preceding set. One bit is
         // enough to distinguish survivors without a pass to clear marks.
@@ -667,8 +684,8 @@ impl Scene {
             let root = entry.geometry.root(rect.loc, view);
             surfaces::sync(
                 entry.window,
-                root.to_physical_precise_round(self.scale),
-                self.scale,
+                root.to_physical_precise_round(scale),
+                scale,
                 bounds,
                 output,
             );
@@ -687,7 +704,7 @@ impl Scene {
         self.synced.retain(|&item| item != id);
         self.candidates.retain(|item| item.id != id);
         self.departed.retain(|departed| *departed != id);
-        if let Some(output) = &self.output {
+        if let Some(output) = self.output() {
             self.windows
                 .get(id)
                 .with_surfaces(|surface, _| output.leave(surface));
@@ -712,9 +729,10 @@ impl Scene {
         self.synced.clear();
         self.candidates.clear();
         self.departed.clear();
-        self.output = None;
+        if let Some(state) = self.output.take() {
+            self.detached = (state.scale, state.period);
+        }
         self.scroll = None;
-        self.bounds = None;
         self.invalidate_layout();
     }
 }
@@ -722,6 +740,65 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::output::{Mode, PhysicalProperties, Scale, Subpixel};
+    use smithay::utils::Transform;
+
+    fn output(name: &str) -> Output {
+        let output = Output::new(
+            name.to_owned(),
+            PhysicalProperties {
+                size: (300, 200).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (1000, 1500).into(),
+                refresh: 50_000,
+            }),
+            Some(Transform::_90),
+            Some(Scale::Fractional(1.25)),
+            None,
+        );
+        output
+    }
+
+    #[test]
+    fn output_identity_follows_the_name_across_recreation() {
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let id = scene.output.as_ref().unwrap().id.clone();
+        scene.set_output(&output("DP-1"));
+        assert_eq!(scene.output.as_ref().unwrap().id, id);
+        scene.set_output(&output("DP-2"));
+        assert_ne!(scene.output.as_ref().unwrap().id, id);
+    }
+
+    #[test]
+    fn output_geometry_and_timing_follow_attachment() {
+        let mut scene = Scene::default();
+        assert!(scene.output().is_none());
+        assert!(scene.bounds().is_none());
+        assert!(scene.physical_size().is_none());
+        let output = output("DP-1");
+        scene.set_output(&output);
+        assert_eq!(scene.output(), Some(&output));
+        assert_eq!(scene.physical_size(), Some((1500, 1000).into()));
+        assert_eq!(
+            scene.bounds(),
+            Some(Rectangle::from_size((1200, 800).into()))
+        );
+        assert_eq!(scene.scale(), 1.25);
+        assert_eq!(scene.period(), Duration::from_millis(20));
+        scene.remove_output(&output);
+        assert!(scene.output().is_none());
+        assert!(scene.bounds().is_none());
+        assert_eq!(scene.scale(), 1.25);
+        assert_eq!(scene.period(), Duration::from_millis(20));
+    }
 
     #[test]
     fn offscreen_motion_invalidates_grabs_without_a_frame_or_output() {
@@ -757,12 +834,8 @@ mod tests {
         let mut wider = plain;
         wider.bounds.size.w += 50;
         for (id, x) in [(2, 1438), (8, -850)] {
-            let mut scene = Scene {
-                bounds: Some(Rectangle::from_size((1500, 1000).into())),
-                scale: 1.25,
-                ..Scene::default()
-            };
-            scene.layout.set_viewport((1200., 800.).into());
+            let mut scene = Scene::default();
+            scene.set_output(&output("DP-1"));
             for id in 1..=9 {
                 scene
                     .layout

@@ -67,7 +67,7 @@ impl Scene {
         let Some(old) = self.input_popup.take() else {
             return false;
         };
-        if let Some(output) = &self.output
+        if let Some(output) = self.output()
             && old.synced.is_some()
         {
             with_surfaces_surface_tree(old.role.wl_surface(), |s, _| output.leave(s));
@@ -110,8 +110,9 @@ impl Scene {
         let start = mapping.global(rect.loc);
         let end = mapping.global(rect.loc + rect.size.to_point());
         let caret = Rectangle::new(start, (end - start).to_size());
-        let output = self.bounds?.size.to_f64().to_logical(self.scale);
-        let origin = position(caret, size.to_f64(), output).to_physical_precise_round(self.scale);
+        let state = self.output.as_ref()?;
+        let output = state.bounds.size.to_f64().to_logical(state.scale);
+        let origin = position(caret, size.to_f64(), output).to_physical_precise_round(state.scale);
         Some((popup.role.wl_surface(), origin))
     }
 
@@ -131,7 +132,7 @@ impl Scene {
             return;
         }
         let origin = self.input_popup_tree().map(|(_, origin)| origin);
-        let Some(output) = &self.output else {
+        let Some(state) = &self.output else {
             return;
         };
         let popup = self.input_popup.as_mut().unwrap();
@@ -139,12 +140,12 @@ impl Scene {
             surfaces::sync_tree(
                 popup.role.wl_surface(),
                 origin,
-                self.scale,
-                self.bounds.unwrap(),
-                output,
+                state.scale,
+                state.bounds,
+                &state.output,
             );
         } else if popup.synced.is_some() {
-            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| state.output.leave(s));
         }
         popup.synced = origin;
         popup.synced_epoch = Some(self.geometry_epoch);
@@ -152,15 +153,17 @@ impl Scene {
 
     pub(super) fn input_popup_hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
         let (root, origin) = self.input_popup_tree()?;
-        surfaces::find_tree(root, origin, self.scale, |surface, states, area, dst| {
-            Hit::at(surface, states, area, dst, position, self.scale, || None)
+        let scale = self.scale();
+        surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
+            Hit::at(surface, states, area, dst, position, scale, || None)
         })
     }
 
     pub(super) fn input_popup_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
         let (root, origin) = self.input_popup_tree()?;
-        surfaces::find_tree(root, origin, self.scale, |s, _, area, dst| {
-            (s == surface).then(|| SurfaceMapping::new(area, dst, self.scale))
+        let scale = self.scale();
+        surfaces::find_tree(root, origin, scale, |s, _, area, dst| {
+            (s == surface).then(|| SurfaceMapping::new(area, dst, scale))
         })
     }
 }
