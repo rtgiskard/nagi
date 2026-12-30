@@ -41,6 +41,21 @@ method popups. Switching the primary output keeps the current workspace stack.
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
 to exit Nagi. Closing the client does not end the session.
 
+[[xwayland]]
+=== Running X11 applications
+
+Install `xwayland-satellite` 0.7 or newer and `Xwayland` 23.1 or newer on
+`PATH` before starting Nagi. The default build automatically reserves an X11
+display and prints `nagi: X11 :N`. Start an X11 application from a terminal
+inside Nagi or use `nagi --command xterm`. The first connection starts the
+satellite and Xwayland. Do not start a separate service or set `DISPLAY`.
+
+If the satellite fails to start or exits, Nagi drops pending connections
+and resumes listening on the same display after a short delay. Relaunch
+affected X11 applications to reconnect. When compatibility is unavailable
+or link:12_configuration.adoc#xwayland[disabled], Nagi removes the host's
+`DISPLAY` from child commands, including in nested sessions.
+
 [[window-actions]]
 == Arranging windows
 

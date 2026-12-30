@@ -57,6 +57,15 @@ Nagi sends `SIGTERM` to the input method, startup programs and `--command`.
 They share one second to exit before Nagi kills any that remain. This applies
 only to the direct children, not to programs launched by shortcuts.
 
+[[xwayland]]
+=== X11 compatibility
+
+By default Nagi detects link:10_desktop.adoc#xwayland[Xwayland support] at
+session startup. Use `xwayland { off; }` to skip detection and reserve no X11
+display. Use `xwayland { on; }` to request a warning even if the satellite
+or Xwayland is missing. A runtime failure does not prevent Wayland applications from
+starting. Builds without the `xwayland` feature accept `off` but reject `on`.
+
 === Input method
 
 For native Wayland text input, configure one trusted foreground input method

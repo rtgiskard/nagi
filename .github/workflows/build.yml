@@ -55,6 +55,8 @@ jobs:
           tar -C .cache/smoke --zstd -xf .cache/dist/nagi-linux-x86_64-v3.tar.zst
           .cache/smoke/nagi-linux-x86_64-v3/bin/nagi --version
           .cache/smoke/nagi-linux-x86_64-v3/bin/nagi --help
+      - name: Test without Xwayland integration
+        run: cargo test --locked --no-default-features
       - name: Upload x86_64-v3 artifact
         uses: actions/upload-artifact@v7
         with:

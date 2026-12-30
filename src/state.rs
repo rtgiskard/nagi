@@ -20,6 +20,8 @@ pub struct Nagi {
     pub display_handle: DisplayHandle,
     pub benchmark: Option<crate::benchmark::metrics::BenchmarkMetrics>,
     pub socket_name: OsString,
+    #[cfg(feature = "xwayland")]
+    pub(crate) xwayland: Option<crate::session::xwayland::Satellite>,
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
     pub events: LoopHandle<'static, Self>,
@@ -104,6 +106,8 @@ impl Nagi {
             display_handle: display_handle.clone(),
             benchmark: None,
             socket_name,
+            #[cfg(feature = "xwayland")]
+            xwayland: None,
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
             events: event_loop.handle(),

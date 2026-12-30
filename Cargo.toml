@@ -18,6 +18,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+[features]
+default = ["xwayland"]
+xwayland = []
+
 [dependencies]
 resvg = { version = "0.51.0", default-features = false }
 serde = { version = "1", features = ["derive"] }

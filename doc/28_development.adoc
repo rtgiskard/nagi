@@ -15,6 +15,7 @@ link:../rust-toolchain.toml[the project's toolchain and components].
 |===
 |Command |Purpose
 |`cargo build --locked` |Build and link the debug binary
+|`cargo build --locked --no-default-features` |Omit Xwayland satellite integration
 |`cargo test --locked` |Run the tests without a desktop session
 |`make lint` |Check formatting and run Clippy with warnings denied
 |`make release` |Build `.cache/target/release/nagi` for benchmarks

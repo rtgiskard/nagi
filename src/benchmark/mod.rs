@@ -252,7 +252,7 @@ fn run_workload(
     let external = matches!(settings.workload, Workload::External(..));
     let builtin = match settings.workload {
         Workload::External(program, args) => {
-            let child = crate::spawn(Command::new(program).args(args), state)?;
+            let child = crate::session_env(Command::new(program).args(args), state).spawn()?;
             let pid = Pid::from_child(&child);
             run.borrow_mut().child = Some(child);
             let fd = pidfd_open(pid, PidfdFlags::empty())?;
@@ -284,7 +284,9 @@ fn run_workload(
         if let Builtin::Windows(count) = workload {
             command.arg(count.to_string());
         }
-        let mut process = crate::spawn(command.stdout(Stdio::piped()), state)?;
+        let mut process = crate::session_env(&mut command, state)
+            .stdout(Stdio::piped())
+            .spawn()?;
         let pipe = process.stdout.take().expect("piped client output");
         run.borrow_mut().child = Some(process);
         let output = File::from(OwnedFd::from(pipe));

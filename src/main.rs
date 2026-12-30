@@ -95,26 +95,15 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
     let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
-    let startup = session::Startup::take(&mut config, command);
     state.scene.layout.options = std::mem::take(&mut config.layout);
     state.scene.layout.empty_above_first = config.workspaces.empty_above_first;
     state.scene.windows.rules = std::mem::take(&mut config.windows);
-    backend::init(&mut event_loop, &mut state, settings.is_some(), config)?;
     if let Some(settings) = settings {
-        return benchmark::measure(&mut event_loop, &mut state, settings);
+        backend::init(&mut event_loop, &mut state, true, config)?;
+        benchmark::measure(&mut event_loop, &mut state, settings)
+    } else {
+        session::run(&mut event_loop, &mut state, config, command)
     }
-    if !state.direct_session() {
-        ipc::listen(&mut state)?;
-    }
-    let mut session = session::Session::new(&state, startup)?;
-    session.start_when_ready(&mut state)?;
-    event_loop.run(None, &mut state, |state| {
-        finish_dispatch(state);
-        if let Err(error) = session.start_when_ready(state) {
-            state.fail(error);
-        }
-    })?;
-    state.failure.take().map_or(Ok(()), Err)
 }
 
 fn finish_dispatch(state: &mut Nagi) {
@@ -132,14 +121,10 @@ fn finish_dispatch(state: &mut Nagi) {
     state.publish_desktop();
 }
 
-fn spawn(command: &mut Command, state: &Nagi) -> std::io::Result<std::process::Child> {
-    session_env(command, state)
-        .env_remove("WAYLAND_SOCKET")
-        .spawn()
-}
-
 fn session_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
         .env_remove("NAGI_SOCKET")
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID")

@@ -19,6 +19,7 @@ pub(crate) use drm::CursorMode;
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
     pub startup: Startup,
+    pub xwayland: Xwayland,
     pub environment: BTreeMap<String, String>,
     pub input: input::Input,
     pub keybinds: keybinds::Keybinds,
@@ -33,6 +34,33 @@ pub(crate) struct Config {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Workspaces {
     pub empty_above_first: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Xwayland {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Group for Xwayland {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        let enabled = match setting.name() {
+            "on" => Self::On,
+            "off" => Self::Off,
+            _ => return Err(setting.unknown()),
+        };
+        setting.flag()?;
+        if *self != Self::Auto {
+            return Err(setting.invalid("choose either on or off"));
+        }
+        if enabled == Self::On && !cfg!(feature = "xwayland") {
+            return Err(setting.invalid("this build lacks the xwayland feature"));
+        }
+        *self = enabled;
+        Ok(())
+    }
 }
 
 impl Group for Workspaces {
@@ -211,6 +239,7 @@ impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "startup" => self.startup.decode(decoder, setting),
+            "xwayland" => decoder.group(setting, &mut self.xwayland),
             "environment" => decoder.group(setting, &mut self.environment),
             "input" => decoder.group(setting, &mut self.input),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
@@ -228,6 +257,15 @@ impl Group for Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, CursorMode};
+
+    #[test]
+    fn xwayland_policy() {
+        let parse = |value: &str| Config::parse(format!("xwayland {{ {value}; }}"));
+        assert_eq!(parse("off").unwrap().xwayland, super::Xwayland::Off);
+        assert_eq!(parse("on").is_ok(), cfg!(feature = "xwayland"));
+        assert!(parse("on; off").is_err());
+        assert!(parse("off #false").is_err());
+    }
 
     #[test]
     fn startup_preserves_order_duplicates_and_literal_arguments() {

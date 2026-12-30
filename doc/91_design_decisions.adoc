@@ -439,13 +439,12 @@ the entire shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
 lets a Wayland client copy the output; it does not provide a permission
 portal or a complete screen-sharing service.
 
-For X11 compatibility, Nagi may follow niri's satellite model rather than
-embedding Xwayland window-management logic. Nagi would create and monitor the
-X11 socket, start `xwayland-satellite` on demand, and manage the resulting
-Wayland surfaces like other windows. The satellite would own the X11-specific
-compatibility work, including restart handling, instead of expanding Nagi's
-core state model. This remains a planned integration choice, not an immediate
-implementation requirement. Session lock and accessibility remain deferred.
+For link:10_desktop.adoc#xwayland[X11 compatibility], Nagi owns the display
+and listening sockets for the session, so a new connection can restart the
+satellite without changing application environments. The satellite manages
+Xwayland and translates X11 windows into ordinary Wayland surfaces. This keeps
+X11 policy out of layout, input and rendering. Session lock and accessibility
+remain deferred.
 
 This is a scope boundary, not a permanent rejection. Reconsider a deferred
 feature when there is a concrete workflow, a clear owner in the state model, and
