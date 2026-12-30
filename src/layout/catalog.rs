@@ -22,9 +22,9 @@ impl LayoutState {
         self.leading_empty()
             .then(|| &*EMPTY)
             .into_iter()
-            .chain(&self.above)
-            .chain([&self.workspace])
-            .chain(self.below.iter().rev())
+            .chain(self.above().iter())
+            .chain(std::iter::once(self.workspace()))
+            .chain(self.below().iter().rev())
             .enumerate()
             .map(move |(i, workspace)| WorkspaceView {
                 index: i + 1,
@@ -35,7 +35,7 @@ impl LayoutState {
     }
 
     pub(crate) fn focused_view(&self) -> Option<WindowView> {
-        let ws = &self.workspace;
+        let ws = &self.workspace();
         let column = ws.focused_column;
         let view = WorkspaceView {
             index: self.workspace_index(),
@@ -71,7 +71,7 @@ impl WorkspaceView<'_> {
     fn tiled(&self, column: usize, row: usize) -> WindowView {
         let col = &self.workspace.columns[column];
         let target = (self.active && col.visible_rows().contains(&row)).then(|| {
-            let mut rect = col.rect(row, self.layout.area);
+            let mut rect = col.rect(row, self.layout.area());
             rect.loc.x -= self.layout.view_x();
             rect
         });

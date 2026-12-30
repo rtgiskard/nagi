@@ -5,46 +5,45 @@ use super::{LayoutState, Resize};
 impl LayoutState {
     fn centered(&self) -> bool {
         self.options.center_focused_column == CenterFocusedColumn::Always
-            || (self.options.always_center_single_column && self.workspace.columns.len() == 1)
+            || (self.options.always_center_single_column && self.workspace().columns.len() == 1)
     }
 
     // Keep the target relative to the active column. Inserting or removing
     // preceding columns then changes neither the anchor nor a live scroll offset.
     pub fn view_x(&self) -> f64 {
-        self.workspace
+        self.workspace()
             .columns
             .get(self.active_column())
-            .map_or(0., |col| col.x - self.workspace.screen_x)
+            .map_or(0., |col| col.x - self.workspace().screen_x)
     }
 
     pub(crate) fn center_column(&mut self) -> bool {
-        let Some(col) = self.workspace.columns.get(self.active_column()) else {
+        let Some(col) = self.workspace().columns.get(self.active_column()) else {
             return false;
         };
-        let x = (self.area.left + (self.area.width - col.resolved) / 2.).clamp(
-            self.work_area.loc.x,
-            self.work_area.loc.x + (self.work_area.size.w - col.resolved).max(0.),
+        let x = (self.area().left + (self.area().width - col.resolved) / 2.).clamp(
+            self.work_area().loc.x,
+            self.work_area().loc.x + (self.work_area().size.w - col.resolved).max(0.),
         );
-        if self.workspace.screen_x == x {
+        if self.workspace().screen_x == x {
             return false;
         }
-        self.workspace.screen_x = x;
+        self.workspace_mut().screen_x = x;
         true
     }
 
     pub(super) fn fit_active(&mut self) {
-        let Some(col) = self.workspace.columns.get(self.active_column()) else {
-            self.workspace.screen_x = 0.;
+        let Some(col) = self.workspace().columns.get(self.active_column()) else {
+            self.workspace_mut().screen_x = 0.;
             return;
         };
-        if self.centered() || col.resolved >= self.area.width {
+        if self.centered() || col.resolved >= self.area().width {
             self.center_column();
         } else {
-            let left = self.area.left;
-            self.workspace.screen_x = self
-                .workspace
-                .screen_x
-                .clamp(left, left + (self.area.width - col.resolved));
+            let left = self.area().left;
+            let screen_x = self.workspace().screen_x;
+            self.workspace_mut().screen_x =
+                screen_x.clamp(left, left + (self.area().width - col.resolved));
         }
     }
 
@@ -53,17 +52,19 @@ impl LayoutState {
         if previous == index {
             return;
         }
-        let columns = &self.workspace.columns;
+        let columns = &self.workspace().columns;
         let neighbor = if previous < index {
             index - 1
         } else {
             index + 1
         };
-        let pair = columns[index].resolved + self.area.gap + columns[neighbor].resolved;
-        self.workspace.screen_x = columns[index].x - self.view_x();
-        self.workspace.focused_column = index;
+        let pair = columns[index].resolved + self.area().gap + columns[neighbor].resolved;
+        let screen_x = columns[index].x - self.view_x();
+        let ws = self.workspace_mut();
+        ws.screen_x = screen_x;
+        ws.focused_column = index;
         if self.options.center_focused_column == CenterFocusedColumn::OnOverflow
-            && pair > self.area.width
+            && pair > self.area().width
         {
             self.center_column();
         } else {
@@ -73,11 +74,11 @@ impl LayoutState {
 
     pub(crate) fn expand_column(&mut self) -> bool {
         let index = self.active_column();
-        let cols = &self.workspace.columns;
+        let cols = &self.workspace().columns;
         let Some(active) = cols.get(index) else {
             return false;
         };
-        if active.full_width || active.resolved >= self.area.width {
+        if active.full_width || active.resolved >= self.area().width {
             return false;
         }
         if self.centered() {
@@ -86,8 +87,8 @@ impl LayoutState {
 
         // Only fully visible neighbors reserve space. Use the destination,
         // not an intermediate sample from a focus animation.
-        let left = self.view_x() + self.area.left;
-        let right = left + self.area.width;
+        let left = self.view_x() + self.area().left;
+        let right = left + self.area().width;
         let (start, end) = self.horizontal_column_range(left - 1e-7, right);
         let last = cols[start..end].partition_point(|c| c.x + c.resolved <= right + 1e-7) + start;
         if !(start..last).contains(&index) {
@@ -97,15 +98,15 @@ impl LayoutState {
             return self.resize_focused(Resize::FullWidth(Some(true)));
         }
         let used = cols[last - 1].x + cols[last - 1].resolved - cols[start].x;
-        let target = (active.resolved + self.area.width - used).floor();
+        let target = (active.resolved + self.area().width - used).floor();
         if target <= active.resolved {
             return false;
         }
-        let x = active.x - cols[start].x + self.area.left;
+        let x = active.x - cols[start].x + self.area().left;
         if !self.resize_focused(Resize::SetWidth(target as i32)) {
             return false;
         }
-        self.workspace.screen_x = x;
+        self.workspace_mut().screen_x = x;
         self.fit_active();
         true
     }

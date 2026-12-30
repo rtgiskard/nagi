@@ -114,13 +114,15 @@ impl Workspace {
 impl LayoutState {
     pub(crate) fn move_workspace(&mut self, down: bool) -> bool {
         // Keep the active workspace in place and move its neighbor past it.
-        if self.workspace.empty() {
+        if self.workspace().empty() {
             return false;
         }
         let (from, to) = if down {
-            (&mut self.below, &mut self.above)
+            let stack = self.stack_mut();
+            (&mut stack.below, &mut stack.above)
         } else {
-            (&mut self.above, &mut self.below)
+            let stack = self.stack_mut();
+            (&mut stack.above, &mut stack.below)
         };
         let Some(neighbor) = from.pop() else {
             return false;
@@ -132,20 +134,20 @@ impl LayoutState {
     // Stacks store only occupied workspaces. Once an empty first workspace
     // becomes active it supplies the leading slot itself, even at startup.
     pub(super) fn leading_empty(&self) -> bool {
-        self.empty_above_first && (!self.above.is_empty() || !self.workspace.empty())
+        self.empty_above_first && (!self.above().is_empty() || !self.workspace().empty())
     }
 
     pub(super) fn workspace_index(&self) -> usize {
-        self.above.len() + 1 + usize::from(self.leading_empty())
+        self.above().len() + 1 + usize::from(self.leading_empty())
     }
 
     pub(crate) fn switch_workspace(&mut self, target: WorkspaceTarget, transfer: Transfer) -> bool {
         let (down, end) = match target {
-            WorkspaceTarget::Up => (false, self.above.len()),
-            WorkspaceTarget::Down => (true, self.below.len()),
+            WorkspaceTarget::Up => (false, self.above().len()),
+            WorkspaceTarget::Down => (true, self.below().len()),
             WorkspaceTarget::Index(index) => {
                 let current = self.workspace_index();
-                let tail = current + self.below.len() + 1;
+                let tail = current + self.below().len() + 1;
                 let destination = index.get();
                 if destination == current || destination > tail {
                     return false;
@@ -161,15 +163,15 @@ impl LayoutState {
             // Moving a whole workspace to an adjacent empty slot cannot
             // change its order. A jump past occupied neighbors can.
             let adjacent = if down {
-                self.below.is_empty()
+                self.below().is_empty()
             } else {
-                self.above.is_empty()
+                self.above().is_empty()
             };
             if (!down && !self.leading_empty())
                 || (down
-                    && self.workspace.empty()
-                    && !(self.empty_above_first && self.above.is_empty()))
-                || (adjacent && !self.workspace.can_split(transfer))
+                    && self.workspace().empty()
+                    && !(self.empty_above_first && self.above().is_empty()))
+                || (adjacent && !self.workspace().can_split(transfer))
             {
                 return false;
             }
@@ -177,7 +179,7 @@ impl LayoutState {
         let moved = if transfer == Transfer::Focus {
             None
         } else {
-            let Some(item) = self.workspace.extract(transfer) else {
+            let Some(item) = self.workspace_mut().extract(transfer) else {
                 return false;
             };
             Some(item)
@@ -185,25 +187,26 @@ impl LayoutState {
         self.enter_workspace(down, end);
         match moved {
             Some(Moved::Column(column)) => self.insert_column(column),
-            Some(Moved::Floating(item)) => self.workspace.raise_float(item),
+            Some(Moved::Floating(item)) => self.workspace_mut().raise_float(item),
             None => {}
         }
         true
     }
 
     fn enter_workspace(&mut self, down: bool, end: usize) {
-        let (next, previous) = if down {
-            (&mut self.below, &mut self.above)
+        let stack = self.stack_mut();
+        let (workspace, next, previous) = if down {
+            (&mut stack.workspace, &mut stack.below, &mut stack.above)
         } else {
-            (&mut self.above, &mut self.below)
+            (&mut stack.workspace, &mut stack.above, &mut stack.below)
         };
-        if !self.workspace.empty() {
-            previous.push(std::mem::take(&mut self.workspace));
+        if !workspace.empty() {
+            previous.push(std::mem::take(workspace));
         }
         // Move intervening workspaces straight to the opposite stack. Only
         // the destination needs its deferred geometry changes applied.
         previous.extend(next.drain(end..).rev());
-        self.workspace = next.pop().unwrap_or_default();
+        *workspace = next.pop().unwrap_or_default();
         self.reflow_workspace();
     }
 
@@ -217,7 +220,7 @@ impl LayoutState {
     }
 
     fn find_hidden(&self, id: WindowId) -> Option<(bool, usize, Slot)> {
-        for (down, stack) in [(false, &self.above), (true, &self.below)] {
+        for (down, stack) in [(false, self.above()), (true, self.below())] {
             for (index, ws) in stack.iter().enumerate().rev() {
                 if let Some(slot) = ws.find(id) {
                     return Some((down, index, slot));
@@ -232,9 +235,9 @@ impl LayoutState {
             .find_hidden(id)
             .expect("mapped window must belong to a workspace");
         let stack = if down {
-            &mut self.below
+            self.below_mut()
         } else {
-            &mut self.above
+            self.above_mut()
         };
         edit(&mut stack[index], slot);
         if stack[index].empty() {

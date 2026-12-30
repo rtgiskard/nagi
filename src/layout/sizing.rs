@@ -68,11 +68,13 @@ impl Width {
 
 impl LayoutState {
     pub(crate) fn resize_focused(&mut self, change: Resize) -> bool {
-        let index = self.workspace.focused_column;
-        let Some(col) = self.workspace.columns.get_mut(index) else {
+        let index = self.workspace().focused_column;
+        let area = self.area();
+        let preset_column_widths = self.options.preset_column_widths.clone();
+        let preset_window_heights = self.options.preset_window_heights.clone();
+        let Some(col) = self.workspace_mut().columns.get_mut(index) else {
             return false;
         };
-        let area = self.area;
         let width = col.width_intent();
         let next = match change {
             Resize::WidthDelta(0) | Resize::HeightDelta(0) => return false,
@@ -98,12 +100,9 @@ impl LayoutState {
                 }
                 Some(Width::percent(points + f64::from(delta), 1000.))
             }
-            Resize::PresetWidth(forward) => Some(width.preset(
-                &self.options.preset_column_widths,
-                area.width,
-                area.gap,
-                forward,
-            )),
+            Resize::PresetWidth(forward) => {
+                Some(width.preset(&preset_column_widths, area.width, area.gap, forward))
+            }
             Resize::ResetHeight => return col.set_height(area, None),
             Resize::SetHeight(px) => return col.set_height(area, Some(Width::fixed(px))),
             Resize::HeightPercent(p) => {
@@ -116,7 +115,7 @@ impl LayoutState {
             }
             Resize::PresetHeight(forward) => {
                 let size = col.height_intent().preset(
-                    &self.options.preset_window_heights,
+                    &preset_window_heights,
                     area.height,
                     col.row_gap(area),
                     forward,
@@ -137,7 +136,7 @@ impl LayoutState {
     }
 
     fn apply_width(&mut self, index: usize, width: f64) {
-        let col = &mut self.workspace.columns[index];
+        let col = &mut self.workspace_mut().columns[index];
         if col.resolved != width {
             col.resolved = width;
             self.position_from(index + 1);
@@ -147,8 +146,9 @@ impl LayoutState {
 
     pub(super) fn drag_width(&mut self, px: i32) -> bool {
         let index = self.active_column();
-        let col = &mut self.workspace.columns[index];
-        let width = col.bound_width(Width::fixed(px).resolve(self.area));
+        let area = self.area();
+        let col = &mut self.workspace_mut().columns[index];
+        let width = col.bound_width(Width::fixed(px).resolve(area));
         if width == col.resolved {
             return false;
         }

@@ -21,11 +21,11 @@ pub(crate) struct Drag {
 impl LayoutState {
     fn focused_rect(&self) -> Option<Rectangle<f64, Logical>> {
         if self.floating_active() {
-            return Some(self.workspace.floating.last()?.rect);
+            return Some(self.workspace().floating.last()?.rect);
         }
-        let col = self.workspace.columns.get(self.active_column())?;
-        let mut rect = col.rect(col.focused, self.area);
-        rect.loc.x = self.workspace.screen_x;
+        let col = self.workspace().columns.get(self.active_column())?;
+        let mut rect = col.rect(col.focused, self.area());
+        rect.loc.x = self.workspace().screen_x;
         Some(rect)
     }
 
@@ -50,16 +50,16 @@ impl LayoutState {
             }
             // Freeze the usable axes once, for both drag motion and its cursor.
             let (width, height) = if floating {
-                let limits = self.workspace.floating.last()?.tile.limits;
+                let limits = self.workspace().floating.last()?.tile.limits;
                 let flexible =
                     |span: f64, min: i32, max: i32| bounded(span, min, max) > f64::from(min.max(1));
                 (
-                    flexible(self.work_area.size.w, limits.min.w, limits.max.w),
-                    flexible(self.work_area.size.h, limits.min.h, limits.max.h),
+                    flexible(self.work_area().size.w, limits.min.w, limits.max.w),
+                    flexible(self.work_area().size.h, limits.min.h, limits.max.h),
                 )
             } else {
-                let col = &self.workspace.columns[self.active_column()];
-                (col.can_drag_width(), col.can_drag_height(self.area))
+                let col = &self.workspace().columns[self.active_column()];
+                (col.can_drag_width(), col.can_drag_height(self.area()))
             };
             e.left &= width;
             e.right &= width;
@@ -85,23 +85,24 @@ impl LayoutState {
             return false;
         }
         let start = drag.start;
+        let work_area = self.work_area();
         let Some(edges) = drag.edges else {
-            let item = self.workspace.floating.last_mut().unwrap();
+            let item = self.workspace_mut().floating.last_mut().unwrap();
             let mut rect = item.rect;
             rect.loc = start.loc + delta;
-            return item.apply_drag(rect, self.work_area);
+            return item.apply_drag(rect, work_area);
         };
         let dx = if edges.left { -delta.x } else { delta.x }.round();
         let dy = if edges.top { -delta.y } else { delta.y }.round();
         let width = start.size.w + dx;
         let height = start.size.h + dy;
         if drag.floating {
-            let item = self.workspace.floating.last_mut().unwrap();
+            let item = self.workspace_mut().floating.last_mut().unwrap();
             let limits = item.tile.limits;
             let mut rect = item.rect;
             // Restrict growth before moving the origin, so clamping does not
             // push the opposite edge away from its anchor.
-            let area = self.work_area;
+            let area = work_area;
             let resize =
                 |origin: f64, length: f64, axis: (f64, f64), target: f64, near, min, max| {
                     let (base, span) = axis;
@@ -137,18 +138,19 @@ impl LayoutState {
                     limits.max.h,
                 );
             }
-            return item.apply_drag(rect, self.work_area);
+            return item.apply_drag(rect, work_area);
         }
 
         let index = self.active_column();
-        let col = &self.workspace.columns[index];
+        let area = self.area();
+        let col = &self.workspace().columns[index];
         let resize_width = (edges.left || edges.right) && width.floor() != col.resolved.floor();
         let resize_height = (edges.top || edges.bottom)
             && col.tiles.len() > 1
             && height != col.tiles[col.focused].height;
         let mut changed = resize_width && self.drag_width(width.floor() as i32);
         if resize_height {
-            changed |= self.workspace.columns[index].drag_height(self.area, height as i32);
+            changed |= self.workspace_mut().columns[index].drag_height(area, height as i32);
         }
         changed
     }

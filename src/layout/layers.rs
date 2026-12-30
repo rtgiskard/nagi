@@ -12,14 +12,14 @@ impl Workspace {
 
 impl LayoutState {
     pub(crate) fn floating_active(&self) -> bool {
-        self.workspace.floating_active
+        self.workspace().floating_active
     }
     pub(crate) fn is_floating(&self, id: WindowId) -> bool {
-        matches!(self.workspace.find(id), Some(super::Slot::Floating(_)))
+        matches!(self.workspace().find(id), Some(super::Slot::Floating(_)))
     }
 
     pub(crate) fn switch_layer(&mut self) -> bool {
-        let ws = &mut self.workspace;
+        let ws = self.workspace_mut();
         if ws.columns.is_empty() || ws.floating.is_empty() {
             return false;
         }
@@ -28,7 +28,7 @@ impl LayoutState {
     }
 
     pub(crate) fn cycle_floating(&mut self) -> bool {
-        let ws = &mut self.workspace;
+        let ws = self.workspace_mut();
         if ws.floating.is_empty() {
             return false;
         }
@@ -49,9 +49,9 @@ impl LayoutState {
         size: Size<f64, Logical>,
         parent: WindowId,
     ) {
-        let item = Floating::new(Tile::new(id, limits), size, self.work_area);
-        if self.workspace.find(parent).is_some() {
-            self.workspace.raise_float(item);
+        let item = Floating::new(Tile::new(id, limits), size, self.work_area());
+        if self.workspace().find(parent).is_some() {
+            self.workspace_mut().raise_float(item);
         } else {
             self.edit_hidden(parent, |ws, _| ws.raise_float(item));
         }
@@ -60,7 +60,9 @@ impl LayoutState {
     // The caller already has the selected id. Only a surviving stack needs
     // reconfiguration in addition to the window changing layers.
     pub(crate) fn toggle_floating(&mut self) -> Option<usize> {
-        let ws = &mut self.workspace;
+        let area = self.area();
+        let work_area = self.work_area();
+        let ws = self.workspace_mut();
         if ws.floating_active {
             let item = ws.take_float(ws.floating.len() - 1);
             self.insert_column(Column::single(
@@ -74,27 +76,30 @@ impl LayoutState {
         let index = ws.focused_column;
         let column = ws.columns.get(index)?;
         let row = column.focused;
-        let size = column.rect(row, self.area).size;
+        let size = column.rect(row, area).size;
         let (mut tile, empty) = ws.take_row(index, row);
         tile.weight = 1.;
-        ws.raise_float(Floating::new(tile, size, self.work_area));
+        ws.raise_float(Floating::new(tile, size, work_area));
         self.reflow_after_removal(index, empty)
     }
 
     pub(crate) fn move_float(&mut self, direction: FocusDirection) -> bool {
-        self.workspace
+        let work_area = self.work_area();
+        self.workspace_mut()
             .floating
             .last_mut()
             .unwrap()
-            .move_by(direction, self.work_area)
+            .move_by(direction, work_area)
     }
 
     pub(crate) fn resize_float(&mut self, change: Resize) -> bool {
-        self.workspace
+        let work_area = self.work_area();
+        let options = self.options.clone();
+        self.workspace_mut()
             .floating
             .last_mut()
             .unwrap()
-            .resize(change, self.work_area, &self.options)
+            .resize(change, work_area, &options)
     }
 
     // Projection subtracts the *sampled* view from every anchor. Use that
@@ -103,7 +108,7 @@ impl LayoutState {
         &self,
         view: f64,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        self.workspace.floating.iter().rev().map(move |item| {
+        self.workspace().floating.iter().rev().map(move |item| {
             let mut rect = item.rect;
             rect.loc.x += view;
             (item.tile.id, rect)

@@ -16,7 +16,7 @@ pub(crate) use sizing::Resize;
 
 use smithay::utils::{Logical, Rectangle, Size};
 
-use crate::window::WindowId;
+use crate::{output::OutputId, window::WindowId};
 
 pub(crate) enum Reflow {
     Column(usize),
@@ -238,12 +238,9 @@ impl Workspace {
     }
 }
 
-/// Pure window placement state. It deliberately knows window identities, not
-/// Smithay objects, so layout behavior can be tested without a Wayland server.
+/// State owned by one output: its geometry and the complete workspace stack.
 #[derive(Clone, Debug, Default)]
-pub struct LayoutState {
-    pub(crate) options: crate::config::layout::LayoutConfig,
-    pub(crate) empty_above_first: bool,
+struct WorkspaceStack {
     viewport: Size<f64, Logical>,
     work_area: Rectangle<f64, Logical>,
     area: Area,
@@ -252,7 +249,83 @@ pub struct LayoutState {
     below: Vec<Workspace>,
 }
 
+/// Pure window placement state. It deliberately knows window identities, not
+/// Smithay objects, so layout behavior can be tested without a Wayland server.
+#[derive(Clone, Debug, Default)]
+pub struct LayoutState {
+    pub(crate) options: crate::config::layout::LayoutConfig,
+    pub(crate) empty_above_first: bool,
+    default_stack: WorkspaceStack,
+    stacks: std::collections::HashMap<OutputId, WorkspaceStack>,
+    active_output: Option<OutputId>,
+    detached_stack: Option<WorkspaceStack>,
+}
+
 impl LayoutState {
+    pub(crate) fn bind_output(&mut self, id: OutputId) {
+        if self.stacks.contains_key(&id) {
+            self.active_output = Some(id);
+            return;
+        }
+        let stack = self
+            .detached_stack
+            .take()
+            .or_else(|| {
+                self.stacks
+                    .is_empty()
+                    .then(|| std::mem::take(&mut self.default_stack))
+            })
+            .unwrap_or_default();
+        self.stacks.insert(id.clone(), stack);
+        self.active_output = Some(id);
+    }
+
+    pub(crate) fn detach_active_output(&mut self) {
+        let Some(id) = self.active_output.take() else {
+            return;
+        };
+        self.detached_stack = self.stacks.remove(&id);
+    }
+
+    fn stack(&self) -> &WorkspaceStack {
+        self.active_output
+            .as_ref()
+            .and_then(|id| self.stacks.get(id))
+            .unwrap_or(&self.default_stack)
+    }
+
+    fn stack_mut(&mut self) -> &mut WorkspaceStack {
+        if let Some(id) = self.active_output.clone() {
+            return self.stacks.get_mut(&id).expect("bound output stack");
+        }
+        &mut self.default_stack
+    }
+
+    fn workspace(&self) -> &Workspace {
+        &self.stack().workspace
+    }
+    fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.stack_mut().workspace
+    }
+    fn above(&self) -> &[Workspace] {
+        &self.stack().above
+    }
+    fn above_mut(&mut self) -> &mut Vec<Workspace> {
+        &mut self.stack_mut().above
+    }
+    fn below(&self) -> &[Workspace] {
+        &self.stack().below
+    }
+    fn below_mut(&mut self) -> &mut Vec<Workspace> {
+        &mut self.stack_mut().below
+    }
+    fn area(&self) -> Area {
+        self.stack().area
+    }
+    fn viewport(&self) -> Size<f64, Logical> {
+        self.stack().viewport
+    }
+
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
         self.set_output_geometry(viewport, Rectangle::from_size(viewport));
     }
@@ -262,12 +335,12 @@ impl LayoutState {
         viewport: Size<f64, Logical>,
         area: Rectangle<f64, Logical>,
     ) -> bool {
-        self.viewport = viewport;
+        self.stack_mut().viewport = viewport;
         self.set_work_area(area)
     }
 
     pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
-        self.work_area
+        self.stack().work_area
     }
 
     /// The usable output rectangle before tiling margins. Fullscreen still
@@ -276,39 +349,45 @@ impl LayoutState {
         if area == self.work_area() {
             return false;
         }
-        self.work_area = area;
-        self.area = Area::new(area, &self.options);
+        let computed_area = Area::new(area, &self.options);
+        let stack = self.stack_mut();
+        stack.work_area = area;
+        stack.area = computed_area;
         self.reflow_workspace();
         true
     }
 
     fn reflow_workspace(&mut self) {
-        for item in &mut self.workspace.floating {
-            item.reflow(self.work_area);
+        let work_area = self.work_area();
+        let area = self.area();
+        let stack = self.stack_mut();
+        for item in &mut stack.workspace.floating {
+            item.reflow(work_area);
         }
-        for col in &mut self.workspace.columns {
-            col.arrange(self.area);
+        for col in &mut stack.workspace.columns {
+            col.arrange(area);
         }
         self.position_from(0);
         self.fit_active();
     }
 
     fn position_from(&mut self, first: usize) {
-        let columns = &mut self.workspace.columns;
+        let gap = self.area().gap;
+        let columns = &mut self.workspace_mut().columns;
         let mut x = if first == 0 {
             0.
         } else {
             let prev = &columns[first - 1];
-            prev.x + prev.resolved + self.area.gap
+            prev.x + prev.resolved + gap
         };
         for col in &mut columns[first..] {
             col.x = x;
-            x += col.resolved + self.area.gap;
+            x += col.resolved + gap;
         }
     }
 
     pub fn insert_window(&mut self, id: WindowId, limits: Limits) {
-        debug_assert!(self.workspace.find(id).is_none());
+        debug_assert!(self.workspace().find(id).is_none());
         self.insert_column(Column::single(
             Tile::new(id, limits),
             Width::initial(limits),
@@ -318,8 +397,8 @@ impl LayoutState {
     }
 
     fn insert_column(&mut self, mut column: Column) {
-        column.arrange(self.area);
-        let ws = &mut self.workspace;
+        column.arrange(self.area());
+        let ws = self.workspace_mut();
         let index = (ws.focused_column + 1).min(ws.columns.len());
         ws.floating_active = false;
         ws.columns.insert(index, column);
@@ -332,21 +411,23 @@ impl LayoutState {
     }
 
     pub(crate) fn update_limits(&mut self, id: WindowId, limits: Limits) -> Option<Reflow> {
-        let Some(slot) = self.workspace.find(id) else {
+        let Some(slot) = self.workspace().find(id) else {
             self.edit_hidden(id, |ws, slot| ws.set_limits(&slot, limits));
             return None;
         };
-        self.workspace.set_limits(&slot, limits);
+        self.workspace_mut().set_limits(&slot, limits);
         let index = match slot {
             Slot::Floating(i) => {
-                self.workspace.floating[i].reflow(self.work_area);
+                let work_area = self.work_area();
+                self.workspace_mut().floating[i].reflow(work_area);
                 return Some(Reflow::Floating);
             }
             Slot::Tiled(index, _) => index,
         };
-        let col = &mut self.workspace.columns[index];
+        let area = self.area();
+        let col = &mut self.workspace_mut().columns[index];
         let old = col.resolved;
-        col.arrange(self.area);
+        col.arrange(area);
         if old != col.resolved {
             self.position_from(index + 1);
             self.fit_active();
@@ -356,13 +437,13 @@ impl LayoutState {
 
     /// Return the surviving column that needs new client sizes, if any.
     pub fn remove_window(&mut self, id: WindowId) -> Option<usize> {
-        match self.workspace.find(id) {
+        match self.workspace().find(id) {
             Some(Slot::Floating(i)) => {
-                self.workspace.take_float(i);
+                self.workspace_mut().take_float(i);
                 None
             }
             Some(Slot::Tiled(index, row)) => {
-                let (_, empty) = self.workspace.take_row(index, row);
+                let (_, empty) = self.workspace_mut().take_row(index, row);
                 self.reflow_after_removal(index, empty)
             }
             None => {
@@ -381,7 +462,8 @@ impl LayoutState {
 
     fn reflow_after_removal(&mut self, column_index: usize, empty: bool) -> Option<usize> {
         if !empty {
-            self.workspace.columns[column_index].arrange(self.area);
+            let area = self.area();
+            self.workspace_mut().columns[column_index].arrange(area);
         }
         self.position_from(column_index);
         self.fit_active();
@@ -389,11 +471,11 @@ impl LayoutState {
     }
 
     pub fn active_column(&self) -> usize {
-        self.workspace.focused_column
+        self.workspace().focused_column
     }
 
     pub fn active_width(&self) -> Option<f64> {
-        self.workspace
+        self.workspace()
             .columns
             .get(self.active_column())
             .map(|col| col.resolved)
@@ -401,7 +483,8 @@ impl LayoutState {
 
     pub(crate) fn set_column_display(&mut self, display: Option<ColumnDisplay>) -> bool {
         let index = self.active_column();
-        let Some(column) = self.workspace.columns.get_mut(index) else {
+        let area = self.area();
+        let Some(column) = self.workspace_mut().columns.get_mut(index) else {
             return false;
         };
         if display == Some(column.display) {
@@ -411,23 +494,23 @@ impl LayoutState {
             ColumnDisplay::Normal => ColumnDisplay::Tabbed,
             ColumnDisplay::Tabbed => ColumnDisplay::Normal,
         };
-        column.arrange(self.area);
+        column.arrange(area);
         true
     }
 
     pub fn active_rows(&self) -> usize {
-        self.workspace
+        self.workspace()
             .columns
             .get(self.active_column())
             .map_or(0, |c| c.tiles.len())
     }
 
     pub fn focused_window(&self) -> Option<WindowId> {
-        self.workspace.selection()
+        self.workspace().selection()
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
-        let Some(slot) = self.workspace.find(id) else {
+        let Some(slot) = self.workspace().find(id) else {
             return false;
         };
         self.focus_slot(slot);
@@ -437,13 +520,14 @@ impl LayoutState {
     fn focus_slot(&mut self, slot: Slot) {
         match slot {
             Slot::Floating(index) => {
-                self.workspace.floating[index..].rotate_left(1);
-                self.workspace.floating_active = true;
+                let ws = self.workspace_mut();
+                ws.floating[index..].rotate_left(1);
+                ws.floating_active = true;
             }
             Slot::Tiled(column_index, window_index) => {
-                self.workspace.floating_active = false;
+                self.workspace_mut().floating_active = false;
                 self.select_column(column_index);
-                self.workspace.columns[column_index].focused = window_index;
+                self.workspace_mut().columns[column_index].focused = window_index;
             }
         }
     }
@@ -452,17 +536,17 @@ impl LayoutState {
         if self.floating_active() {
             return None;
         }
-        let index = self.workspace.focused_column;
-        let column = self.workspace.columns.get_mut(index)?;
+        let index = self.workspace().focused_column;
         match direction {
             FocusDirection::Left => self.select_column(index.checked_sub(1)?),
             FocusDirection::Right => {
-                if index + 1 >= self.workspace.columns.len() {
+                if index + 1 >= self.workspace().columns.len() {
                     return None;
                 }
                 self.select_column(index + 1);
             }
             FocusDirection::Up | FocusDirection::Down => {
+                let column = self.workspace_mut().columns.get_mut(index)?;
                 let last = column.tiles.len() - 1;
                 let row = column.focused;
                 column.focused = match direction {
@@ -481,18 +565,18 @@ impl LayoutState {
         self.request_size(
             (
                 bounded(
-                    Width::initial(limits).resolve(self.area),
+                    Width::initial(limits).resolve(self.area()),
                     limits.min.w,
                     limits.max.w,
                 ),
-                bounded(self.area.height, limits.min.h, limits.max.h),
+                bounded(self.area().height, limits.min.h, limits.max.h),
             )
                 .into(),
         )
     }
 
     pub(crate) fn cover_size(&self) -> Option<Size<i32, Logical>> {
-        (self.viewport.w > 0. && self.viewport.h > 0.).then(|| self.viewport.to_i32_ceil())
+        (self.viewport().w > 0. && self.viewport().h > 0.).then(|| self.viewport().to_i32_ceil())
     }
 
     pub(crate) fn target_size(&self, id: WindowId) -> Option<Size<i32, Logical>> {
@@ -500,12 +584,12 @@ impl LayoutState {
     }
 
     fn request_size(&self, size: Size<f64, Logical>) -> Option<Size<i32, Logical>> {
-        (self.viewport.w > 0. && self.viewport.h > 0.)
+        (self.viewport().w > 0. && self.viewport().h > 0.)
             .then(|| (size.w.floor().max(1.) as i32, size.h.round().max(1.) as i32).into())
     }
 
     pub fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.workspace
+        self.workspace()
             .columns
             .iter()
             .flat_map(|c| c.tiles.iter().map(|t| t.id))
@@ -515,7 +599,7 @@ impl LayoutState {
         &self,
         column: Option<usize>,
     ) -> impl Iterator<Item = (WindowId, Option<Size<i32, Logical>>)> + '_ {
-        let cols = &self.workspace.columns;
+        let cols = &self.workspace().columns;
         let slice = match column {
             Some(index) => &cols[index..=index],
             None => &cols[..],
@@ -528,11 +612,11 @@ impl LayoutState {
                     .map(move |t| (t.id, self.request_size((c.resolved, t.height).into())))
             })
             .chain(
-                self.workspace
+                self.workspace()
                     .floating
                     .iter()
                     .take(if column.is_none() {
-                        self.workspace.floating.len()
+                        self.workspace().floating.len()
                     } else {
                         0
                     })
@@ -545,14 +629,14 @@ impl LayoutState {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
-        let columns = &self.workspace.columns;
-        let active = self.workspace.focused_column;
+        let columns = &self.workspace().columns;
+        let active = self.workspace().focused_column;
         let first = first.min(columns.len());
         let last = last.min(columns.len()).max(first);
         let positions = move |index: usize, row: usize| {
             (
                 columns[index].tiles[row].id,
-                columns[index].rect(row, self.area),
+                columns[index].rect(row, self.area()),
             )
         };
         let front = (first..last)
@@ -570,7 +654,7 @@ impl LayoutState {
     }
 
     pub fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
-        let cols = &self.workspace.columns;
+        let cols = &self.workspace().columns;
         let first = cols.partition_point(|c| c.x < min_x);
         (
             first,
@@ -579,9 +663,9 @@ impl LayoutState {
     }
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        match self.workspace.find(id)? {
-            Slot::Tiled(index, row) => Some(self.workspace.columns[index].rect(row, self.area)),
-            Slot::Floating(i) => Some(self.workspace.floating[i].rect),
+        match self.workspace().find(id)? {
+            Slot::Tiled(index, row) => Some(self.workspace().columns[index].rect(row, self.area())),
+            Slot::Floating(i) => Some(self.workspace().floating[i].rect),
         }
     }
 
@@ -590,16 +674,16 @@ impl LayoutState {
         id: WindowId,
         view: f64,
     ) -> Option<smithay::utils::Point<f64, Logical>> {
-        match self.workspace.find(id)? {
+        match self.workspace().find(id)? {
             Slot::Tiled(index, row) => {
-                let column = &self.workspace.columns[index];
+                let column = &self.workspace().columns[index];
                 column
                     .visible_rows()
                     .contains(&row)
-                    .then(|| column.rect(row, self.area).loc)
+                    .then(|| column.rect(row, self.area()).loc)
             }
             Slot::Floating(i) => {
-                let mut loc = self.workspace.floating[i].rect.loc;
+                let mut loc = self.workspace().floating[i].rect.loc;
                 loc.x += view;
                 Some(loc)
             }
@@ -610,7 +694,7 @@ impl LayoutState {
 #[cfg(test)]
 mod tests {
     use super::{FocusDirection, LayoutState};
-    use crate::window::WindowId;
+    use crate::{output::OutputId, window::WindowId};
 
     fn layout() -> LayoutState {
         let mut layout = LayoutState::default();
@@ -632,7 +716,7 @@ mod tests {
             .geometry(WindowId::from_raw(3))
             .expect("focused geometry");
         assert!(focused.loc.x > first.loc.x);
-        assert_eq!(2. * focused.size.w + layout.area.gap, layout.area.width);
+        assert_eq!(2. * focused.size.w + layout.area().gap, layout.area().width);
     }
 
     #[test]
@@ -722,9 +806,10 @@ mod tests {
     fn geometry_follows_rows_even_outside_the_focused_column() {
         let mut layout = layout();
         let lower = WindowId::from_raw(4);
-        let col = &mut layout.workspace.columns[1];
+        let area = layout.area();
+        let col = &mut layout.workspace_mut().columns[1];
         col.tiles.push(super::Tile::new(lower, Default::default()));
-        col.arrange(layout.area);
+        col.arrange(area);
         let tile = layout.geometry(lower).unwrap();
         assert_eq!(tile.loc, (584., 408.).into());
         assert_eq!(tile.size, (568., 368.).into());
@@ -913,12 +998,13 @@ mod tests {
     fn constrained_weighted_rows_keep_selection_when_predecessor_leaves() {
         let mut l = layout();
         let id = WindowId::from_raw;
-        let col = &mut l.workspace.columns[2];
+        let area = l.area();
+        let col = &mut l.workspace_mut().columns[2];
         col.tiles[0].limits.min.h = 360;
         col.tiles.push(super::Tile::new(id(4), Default::default()));
         col.tiles.push(super::Tile::new(id(5), Default::default()));
         col.tiles[1].weight = 2.;
-        col.arrange(l.area);
+        col.arrange(area);
         assert_eq!(l.geometry(id(4)).unwrap().size.h, 240.);
         assert_eq!(l.geometry(id(5)).unwrap().size.h, 120.);
         l.focus_window(id(4));
@@ -933,5 +1019,27 @@ mod tests {
         layout.remove_window(WindowId::from_raw(3));
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(2)));
         assert!(layout.geometry(WindowId::from_raw(3)).is_none());
+    }
+
+    #[test]
+    fn first_output_binding_migrates_default_stack_and_later_outputs_are_independent() {
+        let id = WindowId::from_raw;
+        let output_a = OutputId(std::sync::Arc::from("DP-1"));
+        let output_b = OutputId(std::sync::Arc::from("DP-2"));
+        let mut layout = LayoutState::default();
+        layout.insert_window(id(1), Default::default());
+        layout.bind_output(output_a.clone());
+        assert_eq!(layout.focused_window(), Some(id(1)));
+        assert_eq!(layout.stacks.len(), 1);
+        layout.bind_output(output_b.clone());
+        assert_eq!(layout.focused_window(), None);
+        layout.insert_window(id(2), Default::default());
+        layout.bind_output(output_a.clone());
+        assert_eq!(layout.focused_window(), Some(id(1)));
+        layout.bind_output(output_b.clone());
+        assert_eq!(layout.focused_window(), Some(id(2)));
+        layout.detach_active_output();
+        layout.bind_output(OutputId(std::sync::Arc::from("HDMI-1")));
+        assert_eq!(layout.focused_window(), Some(id(2)));
     }
 }

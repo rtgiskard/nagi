@@ -7,6 +7,7 @@ pub(crate) use surfaces::{SurfaceMapping, trees};
 
 use crate::{
     layout::LayoutState,
+    output::OutputId,
     window::{WindowGeometry, WindowId, WindowRegistry},
 };
 use smithay::{
@@ -53,9 +54,6 @@ impl Scroll {
         t < 1.0
     }
 }
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct OutputId(std::sync::Arc<str>);
 
 pub(super) struct OutputState {
     id: OutputId,
@@ -467,6 +465,9 @@ impl Scene {
         }
         self.scroll = None;
         self.outputs.attach(output);
+        if let Some(id) = self.outputs.active.clone() {
+            self.layout.bind_output(id);
+        }
         self.layers.output_changed();
         self.arrange_layers();
     }
@@ -761,6 +762,9 @@ impl Scene {
 
     pub fn remove_output(&mut self, output: &Output) {
         let active = self.outputs.is_active(output);
+        if active {
+            self.layout.detach_active_output();
+        }
         self.outputs.remove(output);
         if !active {
             return;

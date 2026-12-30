@@ -27,7 +27,8 @@ impl Column {
 impl LayoutState {
     pub(crate) fn move_focused(&mut self, direction: FocusDirection) -> bool {
         let view = self.view_x();
-        let ws = &mut self.workspace;
+        let area = self.area();
+        let ws = self.workspace_mut();
         let index = ws.focused_column;
         let Some(column) = ws.columns.get_mut(index) else {
             return false;
@@ -43,7 +44,7 @@ impl LayoutState {
                 let x = ws.columns[first].x;
                 ws.columns.swap(index, other);
                 ws.columns[first].x = x;
-                ws.columns[first + 1].x = x + ws.columns[first].resolved + self.area.gap;
+                ws.columns[first + 1].x = x + ws.columns[first].resolved + area.gap;
                 ws.focused_column = other;
                 ws.screen_x = ws.columns[other].x - view;
                 self.fit_active();
@@ -56,7 +57,7 @@ impl LayoutState {
                 };
                 column.tiles.swap(row, other);
                 column.focused = other;
-                column.arrange(self.area);
+                column.arrange(area);
             }
         }
         true
@@ -64,7 +65,8 @@ impl LayoutState {
 
     pub(crate) fn consume_or_expel(&mut self, right: bool) -> bool {
         let view = self.view_x();
-        let ws = &mut self.workspace;
+        let area = self.area();
+        let ws = self.workspace_mut();
         let index = ws.focused_column;
         let Some(source) = ws.columns.get_mut(index) else {
             return false;
@@ -83,16 +85,17 @@ impl LayoutState {
         } else {
             let mut tile = source.take_tile(source.focused);
             tile.weight = 1.;
-            source.arrange(self.area);
+            source.arrange(area);
             let column = Column::single(tile, source.width, source.full_width, source.display);
             let target = index + usize::from(right);
             ws.columns.insert(target, column);
             target
         };
         ws.focused_column = target;
-        ws.columns[target].arrange(self.area);
+        ws.columns[target].arrange(area);
         self.position_from(index.min(target));
-        self.workspace.screen_x = self.workspace.columns[target].x - view;
+        let x = self.workspace().columns[target].x;
+        self.workspace_mut().screen_x = x - view;
         self.fit_active();
         true
     }
