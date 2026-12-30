@@ -1,4 +1,8 @@
-<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg">
-  <path fill="black" stroke="white" stroke-linejoin="round"
-    d="M1 4v8h2V9h10v3h2V4h-2v3H3V4Z"/>
+<svg width="16" height="16" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <path fill="black" stroke="white" stroke-width="17" stroke-linejoin="round"
+    transform="rotate(90 128 128)"
+    d="M128 36 Q144 24 165 24 A18 18 0 0 1 165 60 Q146 60 146 80
+       V176 Q146 196 165 196 A18 18 0 0 1 165 232 Q144 232 128 220
+       Q112 232 91 232 A18 18 0 0 1 91 196 Q110 196 110 176
+       V80 Q110 60 91 60 A18 18 0 0 1 91 24 Q112 24 128 36 Z"/>
 </svg>

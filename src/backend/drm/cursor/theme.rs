@@ -78,11 +78,16 @@ fn builtin(icon: CursorIcon) -> (&'static str, &'static str, (f64, f64)) {
         };
     }
     match icon {
-        Progress | Wait => asset!("wait", 8., 8.),
+        Progress => asset!("progress", 4., 2.),
+        Alias => asset!("alias", 4., 2.),
+        Copy => asset!("copy", 4., 2.),
+        Help => asset!("help", 4., 2.),
+        Wait => asset!("wait", 8., 8.),
         NoDrop | NotAllowed => asset!("not-allowed", 8., 8.),
         ZoomIn => asset!("zoom", 6., 6.),
         ZoomOut => asset!("zoom-out", 6., 6.),
-        Pointer | Grab => asset!("hand", 6., 2.),
+        Pointer => asset!("hand", 6., 2.),
+        Grab => asset!("grab", 8., 8.),
         Grabbing => asset!("grabbing", 8., 8.),
         Text => asset!("text", 8., 8.),
         VerticalText => asset!("text-horizontal", 8., 8.),
