@@ -7,8 +7,9 @@ the `nagi msg` client. It is a design contract for the unified Wayland IPC.
 
 == Design status and decision
 
-Status: proposed; root registration and initial workspace/toplevel publication
-are implemented, while CLI and full action migration remain in progress.
+Status: implementation in progress; the shell root, workspace/toplevel stream,
+workspace selection, nullable metadata, and typed control dispatch are
+implemented. The CLI client migration remains incomplete.
 
 Nagi should expose one new compositor-specific desktop-integration protocol:
 
@@ -45,6 +46,17 @@ The protocol must:
 * remain small enough to implement directly with Smithay and
   `wayland-scanner`;
 * avoid exposing Nagi's internal layout and rendering representation.
+
+The protocol has two deliberately separate information tiers within the same
+XML and Wayland connection:
+
+* the `nagi_shell_v1` core tier contains stable, low-frequency desktop facts
+  needed by shell clients;
+* a future typed inspection/control tier may expose Nagi-specific CLI details
+  without adding those fields to the resident shell stream.
+
+The second tier must remain typed and bounded. It must not become a generic JSON
+snapshot or a stringly-typed action registry.
 
 Performance is primarily achieved by avoiding repeated serialization and
 snapshot construction, not by introducing a custom compression or serialization
@@ -282,7 +294,7 @@ instead of being wrapped in a Nagi output object.
 |Optional overview state and actions; only created when implemented
 
 |`nagi_control_v1`
-|Deferred; not part of the version 1 core contract
+|Optional typed control extension created from the root when advertised
 |===
 
 Wayland resource identity is the runtime identity. An object is not recreated
@@ -453,6 +465,22 @@ scroll offsets, scene nodes, render textures, or other Nagi implementation
 state. Those fields would couple desktop clients to the layout implementation and
 would make every layout refactor a protocol change.
 
+The following information is intentionally outside the core shell stream and
+belongs to a future opt-in inspection interface:
+
+* column and row position, column display mode, and floating stacking order;
+* committed size and target geometry;
+* presentation policy such as opacity, borders, focus rings, shadows, and
+  corner radius;
+* ordered tags and other Nagi-specific user metadata.
+
+An inspection interface must define these as typed fields with explicit
+nullability and bounded values. It must not publish placeholders for unavailable
+values. `title` and `app_id` remain nullable in the core model when the client
+has not supplied them. A workspace's selected toplevel is separate from
+keyboard focus and must be published explicitly if clients need it; it cannot be
+inferred while a layer owns focus or another workspace is inactive.
+
 The object is created once per client. A window that changes title, state,
 workspace, or output keeps the same `nagi_toplevel_v1` resource.
 
@@ -577,10 +605,11 @@ set is broader: it also exposes Nagi layout policy, focus navigation, tags,
 resizing, and other compositor-specific operations.
 
 Those commands must not be encoded as a generic string method plus JSON or an
-untyped byte array. They are outside the version 1 core contract. If they
-remain supported in a future command surface, a later protocol version may add
-a typed `nagi_control_v1` object with explicit requests. That object would use
-the same Wayland connection; it would not be a second transport.
+untyped byte array. The implemented `nagi_control_v1` extension uses explicit
+requests and correlated typed status results on the same Wayland connection;
+it is not a second transport. It currently covers only the stable action subset
+listed by its XML requests. Other commands remain outside the protocol until
+they have an explicit typed contract.
 
 The control interface should follow these rules:
 
@@ -595,17 +624,16 @@ The control interface should follow these rules:
   meaning and an observable state result.
 
 Actions without a typed request are outside the version 1 contract. They must
-not be silently mapped to a no-op or removed from the documented CLI. A later
-protocol version may add typed requests in the same Wayland protocol, likely
-through a versioned `nagi_control_v1` extension.
+not be silently mapped to a no-op or removed from the documented CLI. Additional typed requests may be added in a later interface revision only when
+their action and result semantics are stable.
 
 === Error boundary
 
 The protocol has no generic error-event envelope. Wayland protocol errors are
 reserved for client misuse, such as sending a request after `removed`, using an
 unsupported interface version, or requesting `overview` without
-`CAP_OVERVIEW`. A future control request would likewise require its advertised
-capability. A valid action that the compositor cannot apply is not a
+`CAP_OVERVIEW`. The implemented control object requires its advertised capability. A valid
+action that the compositor cannot apply is not a
 connection error; the client observes the resulting state or a bounded timeout.
 
 This keeps transport failures distinct from policy outcomes and prevents one
@@ -732,8 +760,8 @@ The implementation sequence is:
 . Add the Wayland client path to `nagi msg` and cover query, event-stream, and
   action confirmation.
 . Add native desktop-shell clients using the same protocol.
-. Add later typed control interfaces only after their action and result
-  semantics are stable.
+. Add later typed control requests only after their action and result semantics
+  are stable.
 
 All supported clients and the CLI use this single Wayland protocol. The CLI may
 keep human-readable and `--json` presentation formats, but those formats are

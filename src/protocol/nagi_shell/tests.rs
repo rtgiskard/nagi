@@ -8,13 +8,15 @@ use crate::{
 use smithay::reexports::calloop::EventLoop;
 use std::{os::unix::net::UnixStream, sync::Arc};
 use wayland_client::{
-    self, Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+    self, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+    event_created_child,
     protocol::{wl_callback, wl_output, wl_registry},
 };
-use wayland_server::Display;
+use wayland_server::{Client, Display, Resource};
 
 use super::__interfaces::*;
 wayland_scanner::generate_client_code!("protocol/nagi-shell-v1.xml");
+use nagi_control_v1::{self as control, NagiControlV1, Status};
 use nagi_shell_v1::{self as shell, NagiShellV1};
 use nagi_workspace_v1::{self as workspace, NagiWorkspaceV1};
 
@@ -28,6 +30,8 @@ enum Event {
     State(workspace::State),
     NoFocus,
     Done(u32),
+    Result(u32, Status),
+    ControlRemoved,
     Removed,
     Finished,
 }
@@ -78,6 +82,7 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 flags: WEnum::Value(flags),
             } => {
                 assert!(flags.contains(shell::Capability::Workspaces | shell::Capability::Focus));
+                assert!(flags.contains(shell::Capability::Control));
                 assert!(!flags.contains(shell::Capability::Overview));
                 Event::Capabilities
             }
@@ -89,6 +94,26 @@ impl Dispatch<NagiShellV1, ()> for Peer {
             shell::Event::Done { serial } => Event::Done(serial),
             shell::Event::Finished => Event::Finished,
             other => panic!("unexpected shell event {other:?}"),
+        });
+    }
+}
+
+impl Dispatch<NagiControlV1, ()> for Peer {
+    fn event(
+        peer: &mut Self,
+        _: &NagiControlV1,
+        event: control::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        peer.events.push(match event {
+            control::Event::Result {
+                serial,
+                status: WEnum::Value(status),
+            } => Event::Result(serial, status),
+            control::Event::Removed => Event::ControlRemoved,
+            other => panic!("unexpected control event {other:?}"),
         });
     }
 }
@@ -116,9 +141,29 @@ impl Dispatch<NagiWorkspaceV1, ()> for Peer {
     }
 }
 
-#[test]
-fn shell_workspace_object_survives_reorder() {
-    let mut display = Display::<Nagi>::new().unwrap();
+struct Session {
+    display: Display<Nagi>,
+    client: Client,
+    connection: Connection,
+    queue: EventQueue<Peer>,
+    peer: Peer,
+}
+
+impl Session {
+    fn sync(&mut self, nagi: &mut Nagi) -> Vec<Event> {
+        self.connection.display().sync(&self.queue.handle(), ());
+        self.connection.flush().unwrap();
+        self.display.dispatch_clients(nagi).unwrap();
+        nagi.publish_shell();
+        self.display.flush_clients().unwrap();
+        self.queue.prepare_read().unwrap().read().unwrap();
+        self.queue.dispatch_pending(&mut self.peer).unwrap();
+        std::mem::take(&mut self.peer.events)
+    }
+}
+
+fn setup() -> (Nagi, Session) {
+    let display = Display::<Nagi>::new().unwrap();
     let mut handle = display.handle();
     let events = EventLoop::try_new().unwrap();
     let mut nagi = Nagi::with_display(
@@ -133,23 +178,25 @@ fn shell_workspace_object_survives_reorder() {
         .insert_client(server, Arc::new(ClientState::default()))
         .unwrap();
     let connection = Connection::from_socket(socket).unwrap();
-    let mut queue = connection.new_event_queue();
-    let mut peer = Peer::default();
+    let queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
-    let mut sync = |nagi: &mut Nagi, peer: &mut Peer| {
-        connection.display().sync(&queue.handle(), ());
-        connection.flush().unwrap();
-        display.dispatch_clients(nagi).unwrap();
-        nagi.publish_shell();
-        display.flush_clients().unwrap();
-        queue.prepare_read().unwrap().read().unwrap();
-        queue.dispatch_pending(peer).unwrap();
-        std::mem::take(&mut peer.events)
+    let mut session = Session {
+        display,
+        client,
+        connection,
+        queue,
+        peer: Peer::default(),
     };
+    assert!(session.sync(&mut nagi).is_empty());
+    (nagi, session)
+}
+
+#[test]
+fn shell_workspace_object_survives_reorder() {
+    let (mut nagi, mut session) = setup();
     let first = nagi.scene.layout.workspaces().next().unwrap().id;
-    assert!(sync(&mut nagi, &mut peer).is_empty());
     assert_eq!(
-        sync(&mut nagi, &mut peer),
+        session.sync(&mut nagi),
         [
             Event::Capabilities,
             Event::Workspace,
@@ -162,7 +209,7 @@ fn shell_workspace_object_survives_reorder() {
         ]
     );
     nagi.desktop_changed();
-    assert!(sync(&mut nagi, &mut peer).is_empty());
+    assert!(session.sync(&mut nagi).is_empty());
 
     // Exercise just the workspace publisher for a real layout reorder. The
     // layout IDs here do not require mapped XDG clients or a renderer.
@@ -174,12 +221,12 @@ fn shell_workspace_object_survives_reorder() {
     let moved = layout.workspaces().find(|ws| ws.id == first).unwrap();
     let sub = &mut nagi.nagi_shell.subscriptions[0];
     assert!(
-        sub.publish_workspace(&handle, &client, moved, false)
+        sub.publish_workspace(&session.display.handle(), &session.client, moved, false)
             .unwrap()
     );
     sub.done();
     assert_eq!(
-        sync(&mut nagi, &mut peer),
+        session.sync(&mut nagi),
         [
             Event::Name("2".into()),
             Event::Index(2),
@@ -187,9 +234,81 @@ fn shell_workspace_object_survives_reorder() {
             Event::Done(2),
         ]
     );
-    peer.shell.as_ref().unwrap().stop();
+    session.peer.shell.as_ref().unwrap().stop();
     assert_eq!(
-        sync(&mut nagi, &mut peer),
+        session.sync(&mut nagi),
         [Event::Removed, Event::Done(3), Event::Finished]
     );
+}
+
+#[test]
+fn shell_control_reports_each_request_and_ends_with_subscription() {
+    use Status::{NotApplied, NotFound, Rejected};
+    let (mut nagi, mut session) = setup();
+    session.sync(&mut nagi);
+    let queue = session.queue.handle();
+    let shell = session.peer.shell.as_ref().unwrap().clone();
+    let control = shell.control(&queue, ());
+    control.close_focused(50);
+    control.activate_workspace(0, 0);
+    control.activate_workspace(12, 1);
+    control.activate_workspace(13, u32::MAX);
+    control.activate_toplevel(14, u64::MAX.to_string());
+    control.activate_toplevel(15, "18446744073709551616".into());
+    control.close_toplevel(16, "+1".into());
+    control.close_toplevel(17, "0".into());
+    control.close_toplevel(18, "1".into());
+    control.focus_window(19, control::FocusTarget::Previous);
+    control.set_mode(20, control::Mode::Maximized, control::State::Toggle);
+    control.resize(21, control::ResizeKind::HeightPercent, 101);
+    control.resize(22, control::ResizeKind::WidthPixelsDelta, i32::MIN);
+    control.resize(u32::MAX, control::ResizeKind::WidthPixelsDelta, -100);
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Result(50, NotApplied),
+            Event::Result(0, Rejected),
+            Event::Result(12, NotApplied),
+            Event::Result(13, NotFound),
+            Event::Result(14, NotFound),
+            Event::Result(15, Rejected),
+            Event::Result(16, Rejected),
+            Event::Result(17, Rejected),
+            Event::Result(18, NotFound),
+            Event::Result(19, NotApplied),
+            Event::Result(20, NotApplied),
+            Event::Result(21, Rejected),
+            Event::Result(22, Rejected),
+            Event::Result(u32::MAX, NotApplied),
+        ]
+    );
+
+    control.destroy();
+    let next = shell.control(&queue, ());
+    next.close_focused(42);
+    shell.stop();
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Result(42, NotApplied),
+            Event::ControlRemoved,
+            Event::Removed,
+            Event::Done(2),
+            Event::Finished,
+        ]
+    );
+    assert!(!next.is_alive());
+}
+
+#[test]
+fn shell_cancel_discards_live_control() {
+    let (mut nagi, mut session) = setup();
+    session.sync(&mut nagi);
+    let shell = session.peer.shell.as_ref().unwrap().clone();
+    let _control = shell.control(&session.queue.handle(), ());
+    assert!(session.sync(&mut nagi).is_empty());
+    let resource = nagi.nagi_shell.subscriptions[0].control.clone().unwrap();
+    shell.destroy();
+    assert!(session.sync(&mut nagi).is_empty());
+    assert!(!resource.is_alive());
 }

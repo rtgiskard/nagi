@@ -17,6 +17,7 @@
       <entry name="toplevel_activate" value="0x20"/>
       <entry name="toplevel_close" value="0x40"/>
       <entry name="overview" value="0x80"/>
+      <entry name="control" value="0x100"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -48,6 +49,13 @@
     <request name="destroy" type="destructor">
       <description summary="cancel this subscription and its children without waiting for finished"/>
     </request>
+    <request name="control">
+      <description summary="create a control object when the control capability is advertised">
+        Only one control object may be live per subscription. Destroy it before
+        creating another. Stopping or destroying the root also ends control.
+      </description>
+      <arg name="control" type="new_id" interface="nagi_control_v1"/>
+    </request>
   </interface>
 
   <interface name="nagi_workspace_v1" version="1">
@@ -67,6 +75,9 @@
     </event>
     <event name="state">
       <arg name="flags" type="uint" enum="state"/>
+    </event>
+    <event name="selected">
+      <arg name="toplevel" type="object" interface="nagi_toplevel_v1" allow-null="true"/>
     </event>
     <event name="output_enter">
       <arg name="output" type="object" interface="wl_output"/>
@@ -92,10 +103,10 @@
       <arg name="identifier" type="string" summary="immutable machine identifier"/>
     </event>
     <event name="app_id">
-      <arg name="app_id" type="string"/>
+      <arg name="app_id" type="string" allow-null="true"/>
     </event>
     <event name="title">
-      <arg name="title" type="string"/>
+      <arg name="title" type="string" allow-null="true"/>
     </event>
     <event name="state">
       <arg name="flags" type="uint" enum="state"/>
@@ -116,6 +127,99 @@
     <event name="removed" type="destructor"/>
     <request name="activate"/>
     <request name="close"/>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="nagi_control_v1" version="1">
+    <description summary="typed compositor actions with correlated results">
+      Each action gets one result with the supplied serial, independent of
+      shell done serials. Applied reports action dispatch, not a subsequent
+      client response or state change. For instance, a close sends a request
+      to the application; only a toplevel removal confirms it closed.
+    </description>
+    <enum name="status">
+      <entry name="applied" value="0" summary="the compositor applied the action"/>
+      <entry name="not_applied" value="1" summary="no change or current policy prevented the action"/>
+      <entry name="rejected" value="2" summary="invalid arguments"/>
+      <entry name="not_found" value="3" summary="explicit target does not exist"/>
+    </enum>
+    <enum name="focus_target">
+      <entry name="up" value="0"/>
+      <entry name="down" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+      <entry name="up_wrap" value="4"/>
+      <entry name="down_wrap" value="5"/>
+      <entry name="urgent" value="6"/>
+      <entry name="previous" value="7"/>
+    </enum>
+    <enum name="mode">
+      <entry name="fullscreen" value="0"/>
+      <entry name="maximized" value="1"/>
+      <entry name="floating" value="2"/>
+      <entry name="full_width" value="3"/>
+    </enum>
+    <enum name="state">
+      <entry name="off" value="0"/>
+      <entry name="on" value="1"/>
+      <entry name="toggle" value="2"/>
+    </enum>
+    <enum name="resize_kind">
+      <entry name="width_pixels" value="0"/>
+      <entry name="height_pixels" value="1"/>
+      <entry name="width_percent" value="2"/>
+      <entry name="height_percent" value="3"/>
+      <entry name="width_pixels_delta" value="4"/>
+      <entry name="height_pixels_delta" value="5"/>
+      <entry name="width_percent_delta" value="6"/>
+      <entry name="height_percent_delta" value="7"/>
+      <entry name="width_preset" value="8"/>
+      <entry name="height_preset" value="9"/>
+      <entry name="reset_width" value="10"/>
+      <entry name="reset_height" value="11"/>
+    </enum>
+    <event name="result">
+      <arg name="serial" type="uint"/>
+      <arg name="status" type="uint" enum="status"/>
+    </event>
+    <event name="removed" type="destructor">
+      <description summary="the root subscription has stopped"/>
+    </event>
+    <request name="close_focused">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="activate_workspace">
+      <arg name="serial" type="uint"/>
+      <arg name="index" type="uint" summary="one-based workspace number, including the next empty slot"/>
+    </request>
+    <request name="activate_toplevel">
+      <arg name="serial" type="uint"/>
+      <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
+    </request>
+    <request name="close_toplevel">
+      <arg name="serial" type="uint"/>
+      <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
+    </request>
+    <request name="focus_window">
+      <arg name="serial" type="uint"/>
+      <arg name="target" type="uint" enum="focus_target"/>
+    </request>
+    <request name="set_mode">
+      <arg name="serial" type="uint"/>
+      <arg name="mode" type="uint" enum="mode"/>
+      <arg name="state" type="uint" enum="state"/>
+    </request>
+    <request name="resize">
+      <description summary="resize the current selection">
+        Absolute sizes must be positive; deltas must be nonzero. Magnitudes
+        are limited to 100000 logical pixels, 1000 percent for width and 100
+        percent for height. Presets take -1 (previous) or 1 (next); reset
+        takes zero.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="kind" type="uint" enum="resize_kind"/>
+      <arg name="value" type="int"/>
+    </request>
     <request name="destroy" type="destructor"/>
   </interface>
 

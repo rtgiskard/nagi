@@ -1,6 +1,6 @@
 use crate::{
     action::{Action, WindowTarget},
-    layout::{Transfer, WorkspaceId, WorkspaceTarget, WorkspaceView},
+    layout::{FocusDirection, Resize, Transfer, WorkspaceId, WorkspaceTarget, WorkspaceView},
     scene::Scene,
     state::Nagi,
     window::{Mode, WindowId},
@@ -8,7 +8,7 @@ use crate::{
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 use std::collections::{HashMap, hash_map::Entry};
 use wayland_server::{
-    self, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    self, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     backend::{ClientId, GlobalId, InvalidId},
     protocol::wl_output,
 };
@@ -33,11 +33,23 @@ where
     display.create_global::<D, NagiShellV1, _>(1, ())
 }
 
+use nagi_control_v1::{self as control, NagiControlV1, Status};
 use nagi_shell_v1::Capability;
 use nagi_toplevel_v1::State as ToplevelState;
 use nagi_workspace_v1::State as WorkspaceState;
 
 const MAX_SUBSCRIPTIONS: usize = 8;
+
+fn capabilities() -> Capability {
+    Capability::Workspaces
+        | Capability::Toplevels
+        | Capability::WorkspaceToplevelLink
+        | Capability::Focus
+        | Capability::WorkspaceActivate
+        | Capability::ToplevelActivate
+        | Capability::ToplevelClose
+        | Capability::Control
+}
 
 #[derive(Default)]
 pub(crate) struct Shell {
@@ -58,6 +70,7 @@ impl Shell {
 
 struct Subscription {
     shell: NagiShellV1,
+    control: Option<NagiControlV1>,
     serial: u32,
     focus: Option<WindowId>,
     workspaces: HashMap<WorkspaceId, Workspace>,
@@ -71,6 +84,7 @@ struct Workspace {
     seen: bool,
     index: usize,
     state: WorkspaceState,
+    selected: Option<WindowId>,
 }
 
 struct Toplevel {
@@ -78,8 +92,8 @@ struct Toplevel {
     seen: bool,
     workspace: Option<WorkspaceId>,
     state: ToplevelState,
-    app_id: String,
-    title: String,
+    app_id: Option<String>,
+    title: Option<String>,
 }
 
 impl Subscription {
@@ -110,6 +124,7 @@ impl Subscription {
                     seen: false,
                     index: 0,
                     state: WorkspaceState::empty(),
+                    selected: None,
                 })
             }
         };
@@ -168,8 +183,8 @@ impl Subscription {
                             seen: false,
                             workspace: None,
                             state: ToplevelState::empty(),
-                            app_id: String::new(),
-                            title: String::new(),
+                            app_id: None,
+                            title: None,
                         });
                         (item, true)
                     }
@@ -187,15 +202,13 @@ impl Subscription {
                         .expect("xdg toplevel data")
                         .lock()
                         .unwrap();
-                    let app_id = role.app_id.as_deref().unwrap_or_default();
-                    let title = role.title.as_deref().unwrap_or_default();
-                    let app_changed = new || item.app_id != app_id;
-                    let title_changed = new || item.title != title;
+                    let app_changed = new || item.app_id.as_deref() != role.app_id.as_deref();
+                    let title_changed = new || item.title.as_deref() != role.title.as_deref();
                     if app_changed {
-                        app_id.clone_into(&mut item.app_id);
+                        item.app_id = role.app_id.clone();
                     }
                     if title_changed {
-                        title.clone_into(&mut item.title);
+                        item.title = role.title.clone();
                     }
                     (app_changed, title_changed)
                 });
@@ -238,6 +251,23 @@ impl Subscription {
             }
         }
 
+        for ws in scene.layout.workspaces() {
+            let selected = ws.selected();
+            let Some(item) = self.workspaces.get_mut(&ws.id) else {
+                continue;
+            };
+            if item.selected != selected {
+                let selected_resource = selected
+                    .and_then(|id| self.toplevels.get(&id))
+                    .and_then(|item| item.resource.as_ref());
+                if let Some(resource) = &item.resource {
+                    resource.selected(selected_resource);
+                }
+                item.selected = selected;
+                changed = true;
+            }
+        }
+
         // Keep old workspace resources through all leaves, even if a move
         // removes the source workspace in this same batch.
         self.toplevels.retain(|_, item| {
@@ -271,6 +301,9 @@ impl Subscription {
     }
 
     fn finish(mut self) {
+        if let Some(control) = self.control.take() {
+            control.removed();
+        }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             item.removed();
         }
@@ -283,6 +316,9 @@ impl Subscription {
 
     fn cancel(self, display: &DisplayHandle) {
         let handle = display.backend_handle();
+        if let Some(control) = self.control {
+            let _ = handle.destroy_object::<Nagi>(&control.id());
+        }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
         }
@@ -326,17 +362,10 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             shell.post_error(0u32, "shell subscription limit reached");
             return;
         }
-        shell.capabilities(
-            Capability::Workspaces
-                | Capability::Toplevels
-                | Capability::WorkspaceToplevelLink
-                | Capability::Focus
-                | Capability::WorkspaceActivate
-                | Capability::ToplevelActivate
-                | Capability::ToplevelClose,
-        );
+        shell.capabilities(capabilities());
         let mut sub = Subscription {
             shell,
+            control: None,
             serial: 0,
             focus: None,
             workspaces: HashMap::new(),
@@ -359,9 +388,24 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         request: nagi_shell_v1::Request,
         _: &(),
         display: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
+        data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            nagi_shell_v1::Request::Control { control } => {
+                let control = data_init.init(control, ());
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if !capabilities().contains(Capability::Control) {
+                    shell.post_error(0u32, "control capability not advertised");
+                } else if sub.control.is_some() {
+                    shell.post_error(0u32, "control object already exists");
+                } else {
+                    sub.control = Some(control);
+                }
+            }
             nagi_shell_v1::Request::Destroy => {
                 if let Some(sub) = state.nagi_shell.remove(shell) {
                     sub.cancel(display);
@@ -380,6 +424,170 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
 
     fn destroyed(state: &mut Self, _: ClientId, shell: &NagiShellV1, _: &()) {
         state.nagi_shell.remove(shell);
+    }
+}
+
+fn control_window_id(identifier: &str) -> Option<WindowId> {
+    if identifier.starts_with(['+', '0']) {
+        return None;
+    }
+    identifier.parse::<u64>().ok().map(WindowId::from_raw)
+}
+
+fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Action> {
+    use control::FocusTarget::*;
+    let target = target.into_result().ok()?;
+    let direction = match target {
+        Up | UpWrap => FocusDirection::Up,
+        Down | DownWrap => FocusDirection::Down,
+        Left => FocusDirection::Left,
+        Right => FocusDirection::Right,
+        Urgent => return Some(Action::FocusWindow(WindowTarget::Urgent)),
+        Previous => return Some(Action::FocusWindow(WindowTarget::Previous)),
+    };
+    Some(Action::Focus {
+        direction,
+        wrap: matches!(target, UpWrap | DownWrap),
+    })
+}
+
+fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Action> {
+    let enable = match state.into_result().ok()? {
+        control::State::Off => Some(false),
+        control::State::On => Some(true),
+        control::State::Toggle => None,
+    };
+    Some(match mode.into_result().ok()? {
+        control::Mode::Fullscreen => Action::SetMode(Mode::Fullscreen, enable),
+        control::Mode::Maximized => Action::SetMode(Mode::Maximize, enable),
+        control::Mode::Floating => Action::SetFloating(enable),
+        control::Mode::FullWidth => Action::Resize(Resize::FullWidth(enable)),
+    })
+}
+
+fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Action> {
+    use control::ResizeKind::*;
+    let change = match (kind.into_result().ok()?, value) {
+        (WidthPixels, 1..=100_000) => Resize::SetWidth(value),
+        (HeightPixels, 1..=100_000) => Resize::SetHeight(value),
+        (WidthPercent, 1..=1000) => Resize::WidthPercent(value),
+        (HeightPercent, 1..=100) => Resize::HeightPercent(value),
+        (WidthPixelsDelta, -100_000..=-1 | 1..=100_000) => Resize::WidthPixels(value),
+        (HeightPixelsDelta, -100_000..=-1 | 1..=100_000) => Resize::HeightPixels(value),
+        (WidthPercentDelta, -1000..=-1 | 1..=1000) => Resize::WidthDelta(value),
+        (HeightPercentDelta, -100..=-1 | 1..=100) => Resize::HeightDelta(value),
+        (WidthPreset, -1 | 1) => Resize::PresetWidth(value == 1),
+        (HeightPreset, -1 | 1) => Resize::PresetHeight(value == 1),
+        (ResetWidth, 0) => Resize::ResetWidth,
+        (ResetHeight, 0) => Resize::ResetHeight,
+        _ => return None,
+    };
+    Some(Action::Resize(change))
+}
+
+impl Nagi {
+    fn apply_control(&mut self, action: Action) -> Status {
+        if let Action::FocusWindow(WindowTarget::Id(id)) = action
+            && self.scene.windows.mapped_toplevel(id).is_none()
+        {
+            return Status::NotFound;
+        }
+        if let Action::Workspace {
+            target: WorkspaceTarget::Index(index),
+            ..
+        } = action
+        {
+            // A jump just past the last occupied workspace can open an empty
+            // slot. Let the layout try it before classifying a missing index.
+            if self.execute_action(action) {
+                return Status::Applied;
+            }
+            if !self
+                .scene
+                .layout
+                .workspaces()
+                .any(|ws| ws.index == index.get())
+            {
+                return Status::NotFound;
+            }
+            return Status::NotApplied;
+        }
+        if self.execute_action(action) {
+            Status::Applied
+        } else {
+            Status::NotApplied
+        }
+    }
+
+    fn close_shell_toplevel(&self, id: WindowId) -> Status {
+        if self.session_lock_active() {
+            return Status::NotApplied;
+        }
+        let Some(surface) = self.scene.windows.mapped_toplevel(id) else {
+            return Status::NotFound;
+        };
+        surface.send_close();
+        Status::Applied
+    }
+}
+
+impl Dispatch<NagiControlV1, ()> for Nagi {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        control: &NagiControlV1,
+        request: control::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        use control::Request;
+        let (serial, action) = match request {
+            Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
+            Request::ActivateWorkspace { serial, index } => {
+                let action = (index as usize)
+                    .try_into()
+                    .ok()
+                    .map(|index| Action::Workspace {
+                        target: WorkspaceTarget::Index(index),
+                        transfer: Transfer::Focus,
+                    });
+                (serial, action)
+            }
+            Request::ActivateToplevel { serial, identifier } => {
+                let action = control_window_id(&identifier)
+                    .map(|id| Action::FocusWindow(WindowTarget::Id(id)));
+                (serial, action)
+            }
+            Request::CloseToplevel { serial, identifier } => {
+                let status = control_window_id(&identifier)
+                    .map_or(Status::Rejected, |id| state.close_shell_toplevel(id));
+                control.result(serial, status);
+                return;
+            }
+            Request::FocusWindow { serial, target } => (serial, control_focus(target)),
+            Request::SetMode {
+                serial,
+                mode,
+                state,
+            } => (serial, control_mode(mode, state)),
+            Request::Resize {
+                serial,
+                kind,
+                value,
+            } => (serial, control_resize(kind, value)),
+            Request::Destroy => {
+                for sub in &mut state.nagi_shell.subscriptions {
+                    if sub.control.as_ref() == Some(control) {
+                        sub.control = None;
+                        break;
+                    }
+                }
+                return;
+            }
+        };
+        let status = action.map_or(Status::Rejected, |action| state.apply_control(action));
+        control.result(serial, status);
     }
 }
 
@@ -437,11 +645,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                 state.execute_action(Action::FocusWindow(WindowTarget::Id(*id)));
             }
             nagi_toplevel_v1::Request::Close => {
-                if !state.session_lock_active()
-                    && let Some(surface) = state.scene.windows.mapped_toplevel(*id)
-                {
-                    surface.send_close();
-                }
+                state.close_shell_toplevel(*id);
             }
             nagi_toplevel_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
