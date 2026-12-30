@@ -4,13 +4,12 @@
 
 == Build and test
 
-Use link:../rust-toolchain.toml[the project's Rust toolchain] with rustup, or
-Rust 1.95 or newer with rustfmt and Clippy. On Linux, install a C compiler,
-Make, pkg-config and the development libraries for Wayland, libxkbcommon,
+Use the latest stable Rust release with rustfmt and Clippy. On Linux, install
+a C compiler, Make, pkg-config and the development libraries for Wayland, libxkbcommon,
 libdrm, GBM, libudev, libseat and libinput. Running Nagi requires EGL/GLES.
 
 With rustup, run `rustup toolchain install` in the repository root to install
-the selected toolchain and components.
+link:../rust-toolchain.toml[the project's toolchain and components].
 
 [cols="1,2",options="header"]
 |===
@@ -70,27 +69,28 @@ modeset even if the connector and selected mode have not changed.
 
 === Smithay commit semantics to recheck on upgrade
 
-These cases reproduce with Smithay `907cdaa` on nested Winit using SHM.
-Keep the fixes upstream: each concerns when double-buffered state becomes
-current, before Nagi projects the scene. Check the displayed pixels and the
-protocol events separately.
+Use SHM clients on nested Winit to check when double-buffered state becomes
+current. Compare displayed pixels and protocol events separately. Fixes
+belong upstream because Smithay applies this state before Nagi projects
+the scene.
 
 * *Presentation feedback*: request feedback for buffer A, then commit buffer B
-  without feedback in the same dispatch, before A is drawn. Only B appears,
-  but A receives `presented` instead of `discarded`. A callback-only commit
+  without feedback in the same dispatch, before A is drawn. Only B should
+  appear, and A should receive `discarded`, not `presented`. A callback-only commit
   without a replacement buffer must not discard pending feedback.
 * *Buffer interpretation*: attach a 240×120 buffer. Without reattaching it,
   commit `set_buffer_scale(2)`, then commit `set_buffer_transform(90°)`.
-  The image stays 240×120 instead of becoming 120×60 and then 60×120.
+  The image should change to 120×60 and then 60×120.
 * *Subsurface placement*: map a desynchronized child above an opaque parent.
   Set the child position to (100, 50) and commit only the parent. The child
-  stays at (0, 0). Then request `place_below(parent)` and repaint only the
-  child. It disappears before the parent commits. Position and stacking must
-  both take effect on the parent commit, regardless of child synchronization.
+  should move to (100, 50). Then request `place_below(parent)` and repaint
+  only the child. It should remain visible until the parent commits, then
+  disappear behind it. Position and stacking both take effect on the parent
+  commit, regardless of child synchronization.
 
 === Smithay GLES viewport sampling to recheck on upgrade
 
-In Smithay `907cdaa`, linear filtering can sample texels outside a
+With linear filtering, the GLES renderer can sample texels outside a
 `wp_viewport` source rectangle. Clipping the destination does not prevent
 this: the affected pixels are inside it. Nagi clamps texture coordinates to
 edge texel centers for cropped surfaces, leaving interior filtering intact.

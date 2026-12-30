@@ -87,19 +87,18 @@ struct Shapes {
     rasters: RefCell<Vec<Raster>>,
 }
 
-// Keep a few recent icon/scale pairs warm without retaining one large buffer per icon forever.
+// Keep recent source/scale pairs warm without retaining every raster.
 const MAX_RASTERS: usize = 8;
 
 struct Raster {
-    icon: CursorIcon,
+    source: Rc<theme::Source>,
     scale: f64,
     hotspot: Point<i32, Physical>,
     buffer: MemoryRenderBuffer,
 }
 
 impl Shapes {
-    fn rasterize(&self, icon: CursorIcon, scale: f64) -> Raster {
-        let source = self.theme.source(icon);
+    fn rasterize(&self, source: &Rc<theme::Source>, scale: f64) -> Raster {
         let svg = &source.tree;
         let size = svg.size();
         let target = (f64::from(self.size) * scale).round().max(1.);
@@ -121,7 +120,7 @@ impl Shapes {
         }
         let (x, y) = source.hotspot;
         Raster {
-            icon,
+            source: source.clone(),
             scale,
             hotspot: ((x * factor).round() as i32, (y * factor).round() as i32).into(),
             buffer: MemoryRenderBuffer::from_memory(memory, 1, Transform::Normal, None),
@@ -129,12 +128,12 @@ impl Shapes {
     }
 
     fn raster(&self, icon: CursorIcon, scale: f64) -> RefMut<'_, Raster> {
+        let source = self.theme.source(icon);
         RefMut::map(self.rasters.borrow_mut(), |cache| {
             if let Some(i) = cache
                 .iter()
-                .rposition(|r| r.icon == icon && r.scale == scale)
+                .rposition(|r| r.scale == scale && Rc::ptr_eq(&r.source, source))
             {
-                // The most recent shape is last; constant work on ordinary motion.
                 if i + 1 != cache.len() {
                     cache[i..].rotate_left(1);
                 }
@@ -142,7 +141,7 @@ impl Shapes {
                 if cache.len() == MAX_RASTERS {
                     cache.remove(0);
                 }
-                cache.push(self.rasterize(icon, scale));
+                cache.push(self.rasterize(source, scale));
             }
             cache.last_mut().unwrap()
         })
@@ -300,10 +299,20 @@ mod tests {
                 Ok::<_, std::convert::Infallible>(Vec::new())
             })
             .unwrap();
-        let fallback = Cursor::new(&config)
-            .shapes
-            .rasterize(CursorIcon::Default, 1.25);
-        assert_eq!(fallback.hotspot, (10, 5).into());
+        drop(raster);
+        let fallback = Cursor::new(&config);
+        assert_eq!(
+            fallback.shapes.raster(CursorIcon::Default, 1.25).hotspot,
+            (10, 5).into()
+        );
+        assert_eq!(
+            cursor.shapes.raster(CursorIcon::Help, 1.25).hotspot,
+            (10, 5).into()
+        );
+        assert_eq!(
+            cursor.shapes.raster(CursorIcon::Default, 1.25).hotspot,
+            (10, 8).into()
+        );
     }
 
     #[test]

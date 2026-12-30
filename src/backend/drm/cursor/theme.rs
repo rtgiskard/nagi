@@ -18,7 +18,8 @@ const MAX_THEMES: usize = 32;
 const MAX_SVG_BYTES: u64 = 1024 * 1024;
 
 pub(super) struct Theme {
-    icons: HashMap<CursorIcon, Rc<Source>>,
+    // Index by the local enum, not the protocol's wire numbers.
+    icons: Vec<Option<Rc<Source>>>,
 }
 
 pub(super) struct Source {
@@ -29,10 +30,10 @@ pub(super) struct Source {
 
 impl Theme {
     pub fn load(theme: Option<&str>) -> Self {
-        let mut icons = HashMap::with_capacity(ICONS.len());
+        let mut loader = Loader::new();
         if let Some(name) = theme {
-            resolve_all(name, &roots(), &mut icons);
-            if !icons.contains_key(&CursorIcon::Default) {
+            loader.resolve_all(name, &roots());
+            if loader.icons[CursorIcon::Default as usize].is_none() {
                 eprintln!(
                     "nagi: no usable SVG arrow in cursor theme {name:?}; using built-in arrow"
                 );
@@ -40,26 +41,28 @@ impl Theme {
         }
         let mut builtins = HashMap::new();
         for icon in ICONS {
-            icons.entry(icon).or_insert_with(|| {
-                let (name, svg, hotspot) = builtin(icon);
-                builtins
-                    .entry(name)
-                    .or_insert_with(|| {
-                        Rc::new(Source {
-                            tree: usvg::Tree::from_str(svg, &usvg::Options::default())
-                                .expect("invalid built-in cursor SVG"),
-                            nominal: 16.,
-                            hotspot,
-                        })
-                    })
-                    .clone()
+            if loader.icons[icon as usize].is_some() {
+                continue;
+            }
+            let (name, svg, hotspot) = builtin(icon);
+            let source = builtins.entry(name).or_insert_with(|| {
+                Rc::new(Source {
+                    tree: loader.parse(svg).expect("invalid built-in cursor SVG"),
+                    nominal: 16.,
+                    hotspot,
+                })
             });
+            loader.icons[icon as usize] = Some(source.clone());
         }
-        Self { icons }
+        Self {
+            icons: loader.icons,
+        }
     }
 
-    pub fn source(&self, icon: CursorIcon) -> &Source {
-        &self.icons[&icon]
+    pub fn source(&self, icon: CursorIcon) -> &Rc<Source> {
+        self.icons[icon as usize]
+            .as_ref()
+            .expect("loaded cursor shape")
     }
 }
 
@@ -93,8 +96,33 @@ fn builtin(icon: CursorIcon) -> (&'static str, &'static str, (f64, f64)) {
     }
 }
 
-impl Source {
-    fn read(dir: &Path) -> Option<Self> {
+struct Loader {
+    icons: Vec<Option<Rc<Source>>>,
+    options: usvg::Options,
+    resolvers: usvg::Resolvers<'static>,
+}
+
+impl Loader {
+    fn new() -> Self {
+        let last = ICONS.iter().map(|&icon| icon as usize).max().unwrap();
+        Self {
+            icons: vec![None; last + 1],
+            options: usvg::Options::default(),
+            // Cursor themes must not load additional files or embedded images.
+            resolvers: usvg::Resolvers {
+                image_href: usvg::ImageHrefResolver {
+                    resolve_data: Box::new(|_, _, _, _| None),
+                    resolve_string: Box::new(|_, _, _| None),
+                },
+            },
+        }
+    }
+
+    fn parse(&self, svg: &str) -> Result<usvg::Tree, usvg::Error> {
+        usvg::Tree::from_str(svg, &self.options, &self.resolvers)
+    }
+
+    fn read(&self, dir: &Path) -> Option<Source> {
         let text = read_text(&dir.join("metadata.json"), 64 * 1024)?;
         let metadata: serde_json::Value = serde_json::from_str(&text).ok()?;
         let frame = metadata.as_array()?.first()?;
@@ -111,14 +139,7 @@ impl Source {
             return None;
         }
         let svg = read_text(&dir.join(file), MAX_SVG_BYTES)?;
-        let options = usvg::Options {
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _| None),
-                resolve_string: Box::new(|_, _| None),
-            },
-            ..Default::default()
-        };
-        let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+        let tree = self.parse(&svg).ok()?;
         let size = tree.size();
         if tree.root().children().is_empty()
             || [
@@ -132,7 +153,7 @@ impl Source {
         {
             return None;
         }
-        Some(Self {
+        Some(Source {
             tree,
             nominal,
             hotspot,
@@ -216,47 +237,52 @@ fn inherit(dir: &Path, themes: &mut Vec<PathBuf>) {
     }
 }
 
-fn lookup_all(dir: &Path, themes: &mut Vec<PathBuf>, icons: &mut HashMap<CursorIcon, Rc<Source>>) {
-    let scalable = dir.join("cursors_scalable");
-    if scalable.is_dir() {
-        for icon in ICONS {
-            if icons.contains_key(&icon) {
-                continue;
-            }
-            for alias in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
-                if let Some(source) = Source::read(&scalable.join(alias)) {
-                    icons.insert(icon, Rc::new(source));
-                    break;
+impl Loader {
+    fn lookup_all(&mut self, dir: &Path, themes: &mut Vec<PathBuf>) {
+        let scalable = dir.join("cursors_scalable");
+        if scalable.is_dir() {
+            for icon in ICONS {
+                if self.icons[icon as usize].is_some() {
+                    continue;
+                }
+                for alias in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
+                    if let Some(source) = self.read(&scalable.join(alias)) {
+                        self.icons[icon as usize] = Some(Rc::new(source));
+                        break;
+                    }
                 }
             }
         }
+        if themes.len() < MAX_THEMES {
+            inherit(dir, themes);
+        }
     }
-    if themes.len() < MAX_THEMES {
-        inherit(dir, themes);
-    }
-}
 
-fn resolve_all(name: &str, roots: &[PathBuf], icons: &mut HashMap<CursorIcon, Rc<Source>>) {
-    // Exhaust each theme across all roots before following inheritance.
-    let mut themes = vec![PathBuf::from(name)];
-    let mut seen = HashSet::new();
-    let mut i = 0;
-    while let Some(name) = themes.get(i).cloned() {
-        i += 1;
-        if name.is_absolute() {
-            if seen.insert(name.clone()) {
-                lookup_all(&name, &mut themes, icons);
-            }
-        } else {
-            for root in roots {
-                let path = root.join(&name);
-                if seen.insert(path.clone()) {
-                    lookup_all(&path, &mut themes, icons);
+    fn resolve_all(&mut self, name: &str, roots: &[PathBuf]) {
+        // Exhaust each theme across all roots before following inheritance.
+        let mut themes = vec![PathBuf::from(name)];
+        let mut seen = HashSet::new();
+        let mut i = 0;
+        while let Some(name) = themes.get(i).cloned() {
+            i += 1;
+            if name.is_absolute() {
+                if seen.insert(name.clone()) {
+                    self.lookup_all(&name, &mut themes);
+                }
+            } else {
+                for root in roots {
+                    let path = root.join(&name);
+                    if seen.insert(path.clone()) {
+                        self.lookup_all(&path, &mut themes);
+                    }
                 }
             }
-        }
-        if icons.len() == ICONS.len() {
-            break;
+            if ICONS
+                .iter()
+                .all(|&icon| self.icons[icon as usize].is_some())
+            {
+                break;
+            }
         }
     }
 }
