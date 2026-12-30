@@ -254,25 +254,30 @@ impl WindowRegistry {
     }
 
     pub(crate) fn refresh_policy(&mut self, id: WindowId, floating: bool) -> bool {
-        if self.rules.is_empty() {
-            return false;
-        }
         let rules = &self.rules;
         let state = self.windows.get_mut(&id).expect("registered window");
-        let policy = with_states(state.toplevel().wl_surface(), |states| {
-            let role = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .expect("xdg toplevel data")
-                .lock()
-                .unwrap();
-            rules.policy(crate::config::windows::WindowMatch {
-                app_id: role.app_id.as_deref(),
-                title: role.title.as_deref(),
-                floating,
-                tags: &state.tags,
+        let window = crate::config::windows::WindowMatch {
+            floating,
+            tags: &state.tags,
+            ..Default::default()
+        };
+        let policy = if rules.is_empty() {
+            rules.policy(window)
+        } else {
+            with_states(state.toplevel().wl_surface(), |states| {
+                let role = states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .expect("xdg toplevel data")
+                    .lock()
+                    .unwrap();
+                rules.policy(crate::config::windows::WindowMatch {
+                    app_id: role.app_id.as_deref(),
+                    title: role.title.as_deref(),
+                    ..window
+                })
             })
-        });
+        };
         if state.policy == policy {
             return false;
         }

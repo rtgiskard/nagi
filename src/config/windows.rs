@@ -8,10 +8,19 @@ use regex_automata::{
 use super::decode::{Decoder, Setting, duplicate, error, string};
 use crate::window::Tag;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Windows {
     pub prefer_no_csd: bool,
     rules: Vec<Rule>,
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            prefer_no_csd: true,
+            rules: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -94,10 +103,10 @@ impl Default for Shadow {
     fn default() -> Self {
         Self {
             enabled: false,
-            softness: 24.0,
-            spread: 0.0,
-            offset: [0.0, 6.0],
-            color: WindowColor([0.0, 0.0, 0.0, 128.0 / 255.0]),
+            softness: 28.0,
+            spread: 4.0,
+            offset: [0.0, 0.0],
+            color: WindowColor([0.0, 0.0, 0.0, 119.0 / 255.0]),
         }
     }
 }
@@ -116,8 +125,8 @@ impl Default for WindowPolicy {
     fn default() -> Self {
         Self {
             opacity: 1.0,
-            corner_radius: 0.0,
-            clip_to_geometry: false,
+            corner_radius: 4.0,
+            clip_to_geometry: true,
             border: Border::default(),
             focus_ring: FocusRing::default(),
             shadow: Shadow::default(),
@@ -146,7 +155,7 @@ impl Windows {
                         ));
                     }
                     prefer_no_csd = Some(item.span());
-                    self.prefer_no_csd = item.flag()?;
+                    self.prefer_no_csd = item.switch()?;
                 }
                 _ => return Err(item.unknown()),
             }
@@ -157,6 +166,10 @@ impl Windows {
 
     pub(crate) fn policy(&self, window: WindowMatch<'_>) -> WindowPolicy {
         let mut policy = WindowPolicy::default();
+        policy.border.enabled = window.floating;
+        if window.tags.iter().any(Tag::is_transparent) {
+            policy.opacity = 0.12;
+        }
         for rule in &self.rules {
             if !rule.applies(&window) {
                 continue;
@@ -187,10 +200,6 @@ impl Windows {
 
     pub(crate) fn depends_on_app_id(&self) -> bool {
         self.rules.iter().any(Rule::depends_on_app_id)
-    }
-
-    pub(crate) fn depends_on_tags(&self) -> bool {
-        self.rules.iter().any(Rule::depends_on_tags)
     }
 }
 
@@ -272,13 +281,6 @@ impl Rule {
             .iter()
             .chain(&self.excludes)
             .any(|s| s.app_id.is_some())
-    }
-
-    fn depends_on_tags(&self) -> bool {
-        self.matches
-            .iter()
-            .chain(&self.excludes)
-            .any(|s| s.tag.is_some())
     }
 
     fn applies(&self, window: &WindowMatch<'_>) -> bool {
@@ -533,7 +535,6 @@ mod tests {
             .windows;
         assert!(!empty.depends_on_title());
         assert!(!empty.depends_on_app_id());
-        assert!(!empty.depends_on_tags());
 
         let windows = Config::parse(
             r#"windows {
@@ -547,13 +548,13 @@ mod tests {
         .windows;
         assert!(windows.depends_on_title());
         assert!(windows.depends_on_app_id());
-        assert!(windows.depends_on_tags());
     }
 
     #[test]
     fn last_matching_rule_wins_unless_excluded() {
         let windows = Config::parse(
             r#"windows {
+                rule { opacity 1; }
                 rule { exclude tag=opaque; opacity 0; }
                 rule {
                     match tag="transparent"
@@ -843,10 +844,13 @@ mod tests {
         let tiled = windows.policy(WindowMatch::default());
         assert!(!WindowPolicy::default().shadow.enabled);
         assert!(tiled.shadow.enabled);
-        assert_eq!(tiled.shadow.softness, 24.0);
-        assert_eq!(tiled.shadow.spread, 0.0);
-        assert_eq!(tiled.shadow.offset, [0.0, 6.0]);
-        assert_eq!(tiled.shadow.color.0, [0.0, 0.0, 0.0, 128.0 / 255.0]);
+        assert_eq!(
+            tiled.shadow,
+            Shadow {
+                enabled: true,
+                ..Shadow::default()
+            }
+        );
         let floating = WindowMatch {
             floating: true,
             ..Default::default()
@@ -861,6 +865,10 @@ mod tests {
                     spread: 1.5,
                     offset: [-2.5, 3.0],
                     color: WindowColor([1.0, 0.0, 0.0, 64.0 / 255.0])
+                },
+                border: Border {
+                    enabled: true,
+                    ..tiled.border
                 },
                 ..tiled
             }
@@ -958,7 +966,7 @@ mod tests {
         for body in [
             "",
             "unknown",
-            "prefer-no-csd #true;",
+            "prefer-no-csd 1;",
             "prefer-no-csd; prefer-no-csd;",
             "rule { prefer-no-csd; opacity 1; }",
             "rule {}",

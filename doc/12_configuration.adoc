@@ -194,7 +194,7 @@ link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
 `opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each
 surface, including popups. Opacity does not affect input. `clip-to-geometry`
 clips the main surface and its subsurfaces to the declared window geometry.
-A positive `corner-radius` (default 0) also clips to that geometry, rounding
+Clipping is enabled by default. A positive `corner-radius` (default 4) also clips to that geometry, rounding
 its corners. Clipped areas do not receive pointer hits. Rules can explicitly
 turn clipping off with `clip-to-geometry #false`. Popups remain independent
 of this mask and do not enlarge the window decorations.
@@ -211,7 +211,8 @@ are in logical pixels and do not change layout or input geometry.
 |`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
 |===
 
-`prefer-no-csd` belongs directly under `windows`. It advertises server-side
+`prefer-no-csd` is on by default; set `prefer-no-csd #false` directly under
+`windows` to disable it. It advertises server-side
 XDG decorations to clients that support the protocol; it does not add a
 decoration to clients that do not.
 

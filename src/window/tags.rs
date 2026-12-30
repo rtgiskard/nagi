@@ -6,6 +6,12 @@ use crate::state::Nagi;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Tag(Rc<str>);
 
+impl Tag {
+    pub(crate) fn is_transparent(&self) -> bool {
+        &*self.0 == "transparent"
+    }
+}
+
 impl std::fmt::Display for Tag {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -94,8 +100,7 @@ impl Nagi {
         if !changed {
             return false;
         }
-        let policy_changed = self.scene.windows.rules.depends_on_tags()
-            && self.scene.windows.refresh_policy(id, floating);
+        let policy_changed = self.scene.windows.refresh_policy(id, floating);
         self.desktop_changed();
         if policy_changed {
             self.invalidate_scene();
