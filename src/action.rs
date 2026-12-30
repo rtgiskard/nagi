@@ -352,7 +352,7 @@ impl Nagi {
                 if !self.scene.layout.move_workspace(down) {
                     return false;
                 }
-                self.subscriptions.changed();
+                self.desktop_changed();
                 return true;
             }
             Action::Workspace { target, transfer } => {

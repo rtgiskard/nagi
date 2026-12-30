@@ -122,7 +122,7 @@ impl Nagi {
         self.release_popup(serial);
         let previous = self.focused_window();
         self.keyboard_root = target;
-        self.subscriptions.changed();
+        self.desktop_changed();
         let focused = self.focused_window();
         self.scene.windows.activate(previous, focused);
         self.restore_keyboard_root(serial);

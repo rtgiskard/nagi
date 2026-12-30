@@ -124,6 +124,7 @@ fn finish_dispatch(state: &mut Nagi) {
         state.fail(error);
     }
     state.scene.sync_outputs();
+    state.publish_shell();
     if let Err(error) = state.display_handle.flush_clients() {
         state.fail(error.into());
     }

@@ -24,12 +24,16 @@ xwayland = []
 benchmark = ["dep:wayland-client", "dep:wayland-protocols"]
 
 [dependencies]
+bitflags = "2"
 resvg = { version = "0.51.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = { version = "0.4.6", default-features = false }
+wayland-backend = "0.3.17"
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client"], optional = true }
+wayland-scanner = "0.31.11"
+wayland-server = "0.31.14"
 kdl = { version = "6.7.1", default-features = false, features = ["span"] }
 miette = { version = "7.6.0", default-features = false }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "unicode"] }

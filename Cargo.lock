@@ -884,6 +884,7 @@ dependencies = [
 name = "nagi"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "kdl",
  "miette",
  "regex-automata",
@@ -892,9 +893,12 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "smithay",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
+ "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]

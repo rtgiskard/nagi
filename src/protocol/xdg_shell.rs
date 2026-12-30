@@ -68,7 +68,7 @@ impl XdgShellHandler for Nagi {
                 self.request_redraw();
             }
         }
-        self.subscriptions.changed();
+        self.desktop_changed();
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
@@ -83,7 +83,7 @@ impl XdgShellHandler for Nagi {
                 self.request_redraw();
             }
         }
-        self.subscriptions.changed();
+        self.desktop_changed();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

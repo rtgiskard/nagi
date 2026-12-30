@@ -29,9 +29,10 @@ compositor and its IPC client, run `export PATH="$PWD/.cache/target/debug:$PATH"
 in the shell you start Nagi from.
 
 See link:10_desktop.adoc[Using Nagi] for nested and direct sessions,
-window actions and IPC. The proposed binary Wayland IPC is documented in
-link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]; it is not
-implemented yet. To try a configuration without starting a session,
+window actions and IPC. The unified binary Wayland protocol and its current
+implementation scope are documented in
+link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]. To try a
+configuration without starting a session,
 run `nagi validate PATH` as described in the
 link:12_configuration.adoc#_configuration_file[configuration reference].
 

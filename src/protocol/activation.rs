@@ -113,7 +113,7 @@ impl XdgActivationHandler for Nagi {
                     && self.scene.windows.mapped(id)
                     && self.scene.windows.mark_urgent(id)
                 {
-                    self.subscriptions.changed();
+                    self.desktop_changed();
                 }
                 return;
             }

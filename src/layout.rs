@@ -1,5 +1,5 @@
 mod catalog;
-pub(crate) use catalog::WindowView;
+pub(crate) use catalog::{WindowView, WorkspaceView};
 mod floating;
 mod interactive;
 pub(crate) use interactive::{Drag, Edges};
@@ -214,8 +214,20 @@ impl Column {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct WorkspaceId(pub u64);
+
+impl Default for WorkspaceId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Workspace {
+    id: WorkspaceId,
     floating: Vec<Floating>,
     floating_active: bool,
     columns: Vec<Column>,
@@ -245,6 +257,7 @@ pub(crate) struct WorkspaceStack {
     work_area: Rectangle<f64, Logical>,
     area: Area,
     workspace: Workspace,
+    leading_id: WorkspaceId,
     above: Vec<Workspace>,
     below: Vec<Workspace>,
 }

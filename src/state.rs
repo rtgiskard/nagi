@@ -27,6 +27,7 @@ pub struct Nagi {
     pub loop_signal: LoopSignal,
     pub events: LoopHandle<'static, Self>,
     pub(crate) subscriptions: crate::ipc::Subscriptions,
+    pub(crate) nagi_shell: crate::protocol::nagi_shell::Shell,
     pub frame_clock: crate::backend::FrameClock,
     pub(crate) output_frame_clocks:
         std::collections::HashMap<crate::output::OutputId, crate::backend::FrameClock>,
@@ -67,6 +68,11 @@ pub struct Nagi {
 }
 
 impl Nagi {
+    pub(crate) fn desktop_changed(&mut self) {
+        self.subscriptions.changed();
+        self.nagi_shell.changed();
+    }
+
     pub fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
@@ -93,6 +99,7 @@ impl Nagi {
         )?;
         seat.add_pointer();
         crate::protocol::cursor::register(&display_handle);
+        crate::protocol::nagi_shell::register::<Self>(&display_handle);
         let has_input_method = config.startup.input_method.is_some();
         if has_input_method {
             Self::register_input_method(&display_handle);
@@ -120,6 +127,7 @@ impl Nagi {
             loop_signal: event_loop.get_signal(),
             events: event_loop.handle(),
             subscriptions: Default::default(),
+            nagi_shell: Default::default(),
             frame_clock: Default::default(),
             output_frame_clocks: Default::default(),
             backend: None,

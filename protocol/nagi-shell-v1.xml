@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="nagi_shell_v1">
+  <interface name="nagi_shell_v1" version="1">
+    <description summary="batched desktop state and actions">
+      On bind, the compositor sends capabilities once, creates objects before
+      referencing them, and sends properties, memberships and focus followed
+      by done. Subsequent batches contain only changes. Clients publish state
+      only at done. Requests require the corresponding capability and do not
+      imply that the requested change will take place.
+    </description>
+    <enum name="capability" bitfield="true">
+      <entry name="workspaces" value="0x01"/>
+      <entry name="toplevels" value="0x02"/>
+      <entry name="workspace_toplevel_link" value="0x04"/>
+      <entry name="focus" value="0x08"/>
+      <entry name="workspace_activate" value="0x10"/>
+      <entry name="toplevel_activate" value="0x20"/>
+      <entry name="toplevel_close" value="0x40"/>
+      <entry name="overview" value="0x80"/>
+    </enum>
+    <event name="capabilities">
+      <arg name="flags" type="uint" enum="capability"/>
+    </event>
+    <event name="workspace">
+      <arg name="workspace" type="new_id" interface="nagi_workspace_v1"/>
+    </event>
+    <event name="toplevel">
+      <arg name="toplevel" type="new_id" interface="nagi_toplevel_v1"/>
+    </event>
+    <event name="focus">
+      <description summary="authoritative focused toplevel or null">
+        Toplevel focused flags mirror this event in the same batch.
+      </description>
+      <arg name="toplevel" type="object" interface="nagi_toplevel_v1" allow-null="true"/>
+    </event>
+    <event name="done">
+      <arg name="serial" type="uint" summary="increasing batch number starting at one, not a request acknowledgement"/>
+    </event>
+    <event name="finished" type="destructor">
+      <description summary="subscription ended after child removals and final done"/>
+    </event>
+    <request name="overview">
+      <arg name="overview" type="new_id" interface="nagi_overview_v1"/>
+    </request>
+    <request name="stop">
+      <description summary="stop publishing new state and end with finished"/>
+    </request>
+    <request name="destroy" type="destructor">
+      <description summary="cancel this subscription and its children without waiting for finished"/>
+    </request>
+  </interface>
+
+  <interface name="nagi_workspace_v1" version="1">
+    <enum name="state" bitfield="true">
+      <entry name="active" value="0x01"/>
+      <entry name="urgent" value="0x02"/>
+      <entry name="hidden" value="0x04"/>
+    </enum>
+    <event name="id">
+      <arg name="identifier" type="string" summary="immutable machine identifier"/>
+    </event>
+    <event name="name">
+      <arg name="name" type="string" summary="display name"/>
+    </event>
+    <event name="index">
+      <arg name="index" type="int" summary="current display order"/>
+    </event>
+    <event name="state">
+      <arg name="flags" type="uint" enum="state"/>
+    </event>
+    <event name="output_enter">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+    <event name="output_leave">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+    <event name="removed" type="destructor"/>
+    <request name="activate"/>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="nagi_toplevel_v1" version="1">
+    <enum name="state" bitfield="true">
+      <entry name="focused" value="0x01"/>
+      <entry name="urgent" value="0x02"/>
+      <entry name="maximized" value="0x04"/>
+      <entry name="fullscreen" value="0x08"/>
+      <entry name="minimized" value="0x10"/>
+      <entry name="floating" value="0x20"/>
+    </enum>
+    <event name="id">
+      <arg name="identifier" type="string" summary="immutable machine identifier"/>
+    </event>
+    <event name="app_id">
+      <arg name="app_id" type="string"/>
+    </event>
+    <event name="title">
+      <arg name="title" type="string"/>
+    </event>
+    <event name="state">
+      <arg name="flags" type="uint" enum="state"/>
+    </event>
+    <event name="workspace_enter">
+      <arg name="workspace" type="object" interface="nagi_workspace_v1"/>
+    </event>
+    <event name="workspace_leave">
+      <description summary="sent before the corresponding enter when moving"/>
+      <arg name="workspace" type="object" interface="nagi_workspace_v1"/>
+    </event>
+    <event name="output_enter">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+    <event name="output_leave">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+    <event name="removed" type="destructor"/>
+    <request name="activate"/>
+    <request name="close"/>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="nagi_overview_v1" version="1">
+    <description summary="optional overview controls requiring the overview capability"/>
+    <enum name="state">
+      <entry name="closed" value="0"/>
+      <entry name="open" value="1"/>
+    </enum>
+    <event name="state">
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+    <request name="open"/>
+    <request name="close"/>
+    <request name="toggle"/>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

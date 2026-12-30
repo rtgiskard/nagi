@@ -152,7 +152,7 @@ impl Nagi {
         };
         window.configure_mode(size);
         if mapped && !focused {
-            self.subscriptions.changed();
+            self.desktop_changed();
         }
         if mapped && focused {
             self.scene.snap_to_target();

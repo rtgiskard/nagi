@@ -7,7 +7,8 @@ the `nagi msg` client. It is a design contract for the unified Wayland IPC.
 
 == Design status and decision
 
-Status: proposed.
+Status: proposed; root registration and initial workspace/toplevel publication
+are implemented, while CLI and full action migration remain in progress.
 
 Nagi should expose one new compositor-specific desktop-integration protocol:
 
@@ -392,6 +393,12 @@ The identifier and name have different contracts. The identifier is for
 machine lookup and remains unchanged for the object's lifetime. The name is for
 display and may change. The index is current ordering and may change at any
 time; it is never an object identity.
+
+Workspace identifiers are scoped to the compositor session. Reordering a
+workspace changes its one-based index and numeric display name, not its
+identifier or Wayland object. Activating the optional leading empty workspace
+also keeps its object. If a window opens there, the workspace moves to index
+2 and a new empty workspace takes index 1.
 
 The workspace state flags are:
 

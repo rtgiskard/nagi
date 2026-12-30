@@ -58,6 +58,12 @@ pub(crate) fn tree_root(surface: &WlSurface) -> Cow<'_, WlSurface> {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WindowId(u64);
 
+impl std::fmt::Display for WindowId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl WindowId {
     pub(crate) const fn from_raw(value: u64) -> Self {
         Self(value)
@@ -182,11 +188,19 @@ impl WindowRegistry {
         );
     }
 
-    pub(crate) fn focus_surface(&self, id: WindowId) -> Option<WlSurface> {
+    pub(crate) fn mapped_toplevel(&self, id: WindowId) -> Option<&ToplevelSurface> {
         self.windows
             .get(&id)
             .filter(|state| matches!(state.mapping, Mapping::Mapped))
-            .map(|state| state.toplevel().wl_surface().clone())
+            .map(WindowState::toplevel)
+    }
+
+    pub(crate) fn focus_surface(&self, id: WindowId) -> Option<WlSurface> {
+        self.mapped_toplevel(id).map(|top| top.wl_surface().clone())
+    }
+
+    pub(crate) fn urgent(&self, id: WindowId) -> bool {
+        self.windows[&id].urgent_since.is_some()
     }
 
     pub(crate) fn mark_urgent(&mut self, id: WindowId) -> bool {

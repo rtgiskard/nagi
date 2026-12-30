@@ -5,6 +5,7 @@ pub(crate) mod cursor;
 mod decoration;
 mod ime;
 mod layer;
+pub(crate) mod nagi_shell;
 mod offer;
 pub(crate) mod presentation;
 mod primary;

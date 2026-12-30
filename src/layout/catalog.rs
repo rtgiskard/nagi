@@ -1,6 +1,7 @@
-use super::{LayoutState, Logical, Rectangle, WindowId, Workspace};
+use super::{LayoutState, Logical, Rectangle, WindowId, Workspace, WorkspaceId};
 
 pub(crate) struct WorkspaceView<'a> {
+    pub id: WorkspaceId,
     pub index: usize,
     pub active: bool,
     workspace: &'a Workspace,
@@ -19,7 +20,8 @@ impl LayoutState {
     pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceView<'_>> {
         static EMPTY: std::sync::LazyLock<Workspace> = std::sync::LazyLock::new(Workspace::default);
         let active = self.workspace_index();
-        self.leading_empty()
+        let leading = self.leading_empty();
+        leading
             .then(|| &*EMPTY)
             .into_iter()
             .chain(self.above().iter())
@@ -27,6 +29,11 @@ impl LayoutState {
             .chain(self.below().iter().rev())
             .enumerate()
             .map(move |(i, workspace)| WorkspaceView {
+                id: if leading && i == 0 {
+                    self.stack().leading_id
+                } else {
+                    workspace.id
+                },
                 index: i + 1,
                 active: i + 1 == active,
                 workspace,
@@ -38,6 +45,7 @@ impl LayoutState {
         let ws = &self.workspace();
         let column = ws.focused_column;
         let view = WorkspaceView {
+            id: ws.id,
             index: self.workspace_index(),
             active: true,
             workspace: ws,
@@ -92,6 +100,20 @@ impl WorkspaceView<'_> {
             column_display: None,
             target: self.active.then_some(item.rect),
         }
+    }
+
+    // Shell membership does not need per-window geometry or column positions.
+    pub(crate) fn members(&self) -> impl Iterator<Item = (WindowId, bool)> + '_ {
+        self.workspace
+            .columns
+            .iter()
+            .flat_map(|column| column.tiles.iter().map(|tile| (tile.id, false)))
+            .chain(
+                self.workspace
+                    .floating
+                    .iter()
+                    .map(|item| (item.tile.id, true)),
+            )
     }
 
     pub(crate) fn windows(&self) -> impl Iterator<Item = WindowView> + '_ {

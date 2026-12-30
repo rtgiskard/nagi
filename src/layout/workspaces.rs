@@ -184,7 +184,7 @@ impl LayoutState {
             };
             Some(item)
         };
-        self.enter_workspace(down, end);
+        self.enter_workspace(down, end, moved.is_some());
         match moved {
             Some(Moved::Column(column)) => self.insert_column(column),
             Some(Moved::Floating(item)) => self.workspace_mut().raise_float(item),
@@ -193,20 +193,37 @@ impl LayoutState {
         true
     }
 
-    fn enter_workspace(&mut self, down: bool, end: usize) {
+    fn enter_workspace(&mut self, down: bool, end: usize, transferring: bool) {
+        // A leading slot becomes a real workspace on entry. Park its ID again
+        // when leaving it empty, but not when moving the last window out of
+        // the first occupied workspace (the leading slot already exists then).
+        let park_leading = down && !transferring && self.empty_above_first && !self.leading_empty();
         let stack = self.stack_mut();
         let (workspace, next, previous) = if down {
             (&mut stack.workspace, &mut stack.below, &mut stack.above)
         } else {
             (&mut stack.workspace, &mut stack.above, &mut stack.below)
         };
-        if !workspace.empty() {
-            previous.push(std::mem::take(workspace));
+        if park_leading {
+            stack.leading_id = workspace.id;
         }
         // Move intervening workspaces straight to the opposite stack. Only
         // the destination needs its deferred geometry changes applied.
-        previous.extend(next.drain(end..).rev());
-        *workspace = next.pop().unwrap_or_default();
+        let mut crossing = next.drain(end.saturating_sub(1)..);
+        let destination = if end == 0 {
+            let mut empty = Workspace::default();
+            if !down {
+                std::mem::swap(&mut empty.id, &mut stack.leading_id);
+            }
+            empty
+        } else {
+            crossing.next().unwrap()
+        };
+        let source = std::mem::replace(workspace, destination);
+        if !source.empty() {
+            previous.push(source);
+        }
+        previous.extend(crossing.rev());
         self.reflow_workspace();
     }
 
@@ -214,7 +231,7 @@ impl LayoutState {
         let Some((down, index, slot)) = self.find_hidden(id) else {
             return false;
         };
-        self.enter_workspace(down, index + 1);
+        self.enter_workspace(down, index + 1, false);
         self.focus_slot(slot);
         true
     }
@@ -420,6 +437,30 @@ mod tests {
         assert!(l.switch_workspace(index(1), Focus));
         assert!(l.switch_workspace(index(3), Column));
         assert!(l.ids().eq([id(1), id(4)]));
+    }
+
+    #[test]
+    fn workspace_identity_follows_reorders_and_the_leading_slot() {
+        let mut l = LayoutState {
+            empty_above_first: true,
+            ..Default::default()
+        };
+        let active = |l: &LayoutState| l.workspaces().find(|ws| ws.active).unwrap().id;
+        let first = active(&l);
+        l.insert_window(WindowId::from_raw(1), Limits::default());
+        let leading = l.workspaces().next().unwrap().id;
+        assert_ne!(leading, first);
+        assert!(l.switch_workspace(Up, Focus));
+        assert_eq!(active(&l), leading);
+        assert!(l.switch_workspace(Down, Focus));
+        assert_eq!(l.workspaces().next().unwrap().id, leading);
+        assert!(l.switch_workspace(Down, Focus));
+        let second = active(&l);
+        l.insert_window(WindowId::from_raw(2), Limits::default());
+        assert!(l.move_workspace(false));
+        assert!(l.workspaces().map(|ws| ws.id).eq([leading, second, first]));
+        assert!(l.switch_workspace(Down, Window));
+        assert!(l.workspaces().map(|ws| ws.id).eq([leading, first]));
     }
 
     #[test]
