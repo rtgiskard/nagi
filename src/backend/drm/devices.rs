@@ -93,7 +93,11 @@ impl Direct {
                     || (event.device(), Press::Button(event.button_code())),
                     pressed,
                     event.seat_button_count(),
-                ) && (!pressed || self.active.as_ref().is_some_and(|a| a.monitor.is_some()))
+                ) && (!pressed
+                    || self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.slot.monitor.is_some()))
             }
             _ if disabled.is_empty() => true,
             _ => {
@@ -124,7 +128,7 @@ impl Direct {
         event: &impl AbsolutePositionEvent<Libinput>,
         mapping: Option<&str>,
     ) -> Option<Point<f64, Logical>> {
-        let target = &self.active.as_ref()?.monitor.as_ref()?.target;
+        let target = &self.active.as_ref()?.slot.monitor.as_ref()?.target;
         if mapping.is_some_and(|name| !target.matches(name)) {
             return None;
         }

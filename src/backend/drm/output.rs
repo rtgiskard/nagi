@@ -32,7 +32,7 @@ use smithay::{
 };
 
 use super::{
-    Active,
+    OutputSlot,
     cursor::Cursor,
     monitor::Target,
     stats::{CursorPath, Planes, Stats, now},
@@ -330,10 +330,6 @@ impl Scanout {
         })
     }
 
-    pub fn crtc(&self) -> crtc::Handle {
-        self.compositor.crtc()
-    }
-
     pub(super) fn refresh_support(&mut self, target: &Target) -> Result<bool> {
         let support = self.compositor.vrr_supported(target.connector)?;
         if target.variable_refresh_rate && self.vrr_support != Some(support) {
@@ -508,7 +504,7 @@ impl Scanout {
         }
     }
 
-    pub fn complete(
+    fn complete(
         &mut self,
         metadata: Option<DrmEventMetadata>,
         stats: Option<&mut Stats>,
@@ -541,9 +537,23 @@ impl Scanout {
     }
 }
 
-impl Active {
+impl OutputSlot {
+    pub(super) fn vblank(
+        &mut self,
+        crtc: crtc::Handle,
+        metadata: Option<DrmEventMetadata>,
+    ) -> Result<()> {
+        if let Some(scanout) = &mut self.scanout
+            && scanout.compositor.crtc() == crtc
+        {
+            scanout.complete(metadata, self.stats.as_deref_mut())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn draw(
         &mut self,
+        renderer: &mut GlesRenderer,
         scene: &mut crate::scene::Scene,
         screencopy: &mut crate::protocol::screencopy::Screencopy,
         cursor: &Cursor,
@@ -558,23 +568,14 @@ impl Active {
         let scanout = self.scanout.as_mut().expect("active scanout");
         let defer = scanout.defer_cursor;
         if !defer {
-            cursor.prepare(
-                &mut self.renderer,
-                position,
-                scene.scale(),
-                &mut self.elements,
-            )?;
+            cursor.prepare(renderer, position, scene.scale(), &mut self.elements)?;
         }
         let cursor_count = self.elements.len();
-        render::append_scene(output, scene, &mut self.renderer, &mut self.elements);
+        render::append_scene(output, scene, renderer, &mut self.elements);
         let prepared = stats.as_deref_mut().map(Stats::prepared);
         let background = render::background(scene);
-        let captures = screencopy.draw(
-            output,
-            &mut self.renderer,
-            &self.elements[cursor_count..],
-            background,
-        );
+        let captures =
+            screencopy.draw(output, renderer, &self.elements[cursor_count..], background);
         if captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
         {
@@ -582,14 +583,17 @@ impl Active {
             s.capture.record(now() - prepared);
         }
         let (states, mut planes) = scanout.submit(
-            &mut self.renderer,
+            renderer,
             &self.elements,
             cursor_count,
             background,
             stats.as_deref_mut(),
         )?;
         let submitted = planes.is_some();
-        if !submitted && let Some(s) = stats {
+        if submitted {
+            self.recovery.recovering = false;
+            self.recovery.switch_from = None;
+        } else if let Some(s) = stats {
             s.no_damage += 1;
         }
         self.elements.clear();

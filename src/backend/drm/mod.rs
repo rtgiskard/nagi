@@ -83,7 +83,6 @@ enum Probe {
 
 #[derive(Default)]
 struct Recovery {
-    retry: Option<RegistrationToken>,
     // A failed submission permits one rebuild, not a redraw/retry loop.
     recovering: bool,
     switch_from: Option<connector::Handle>,
@@ -149,17 +148,26 @@ fn test_failed(error: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-struct Active {
-    gpu: diagnostics::Gpu,
-    stats: Option<Box<stats::Stats>>,
-    input: Libinput,
-    input_source: RegistrationToken,
-    udev_source: RegistrationToken,
-    drm_source: RegistrationToken,
+// The published monitor survives a pause or a KMS rebuild. Its scanout and
+// queued frame do not. Keep the slot across route changes and unplug/replug.
+#[derive(Default)]
+struct OutputSlot {
     monitor: Option<Monitor>,
     scanout: Option<Scanout>,
     recovery: Recovery,
     elements: Vec<crate::render::FrameElement>,
+    stats: Option<Box<stats::Stats>>,
+}
+
+struct Active {
+    gpu: diagnostics::Gpu,
+    input: Libinput,
+    input_source: RegistrationToken,
+    udev_source: RegistrationToken,
+    drm_source: RegistrationToken,
+    // Probing, resetting KMS and draining stale events cover the whole card.
+    retry: Option<RegistrationToken>,
+    slot: OutputSlot,
     renderer: GlesRenderer,
     device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
@@ -181,7 +189,7 @@ impl Drop for Direct {
             self.events.remove(active.input_source);
             self.events.remove(active.udev_source);
             self.events.remove(active.drm_source);
-            if let Some(token) = active.recovery.retry.take() {
+            if let Some(token) = active.retry.take() {
                 self.events.remove(token);
             }
             active.input.suspend();
@@ -206,13 +214,13 @@ pub(super) fn init(
                 state.cancel_frame_timer();
                 let direct = state.direct();
                 if let Some(active) = direct.active.as_mut() {
-                    if let Some(token) = active.recovery.retry.take() {
+                    if let Some(token) = active.retry.take() {
                         direct.events.remove(token);
                     }
-                    active.recovery = Recovery::default();
+                    active.slot.recovery = Recovery::default();
                     active.input.suspend();
                     active.device.pause();
-                    active.retire_scanout();
+                    active.slot.retire_scanout();
                 }
                 state.suspend_input();
                 state.cancel_absolute_input();
@@ -294,9 +302,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     let drm_source = handle.insert_source(drm_notifier, |event, metadata, state| match event {
         DrmEvent::VBlank(crtc) => {
             if let Some(active) = state.direct().active.as_mut()
-                && let Some(scanout) = &mut active.scanout
-                && scanout.crtc() == crtc
-                && let Err(error) = scanout.complete(*metadata, active.stats.as_deref_mut())
+                && let Err(error) = active.slot.vblank(crtc, *metadata)
             {
                 state.fail(error);
             }
@@ -307,15 +313,12 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     })?;
     state.direct().active = Some(Active {
         gpu: diagnostics::Gpu::new(path, &mut renderer, &device),
-        stats: None,
         input,
         input_source,
         udev_source,
         drm_source,
-        monitor: None,
-        scanout: None,
-        recovery: Recovery::default(),
-        elements: Vec::new(),
+        retry: None,
+        slot: OutputSlot::default(),
         renderer,
         device,
         gbm,
@@ -325,7 +328,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         .direct()
         .active
         .as_ref()
-        .is_some_and(|a| a.monitor.is_none())
+        .is_some_and(|a| a.slot.monitor.is_none())
     {
         return Err("no enabled, usable output on the primary DRM card".into());
     }
@@ -333,7 +336,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
     crate::ipc::listen(state)
 }
 
-impl Active {
+impl OutputSlot {
     fn retire_scanout(&mut self) {
         self.scanout = None;
         self.elements.clear();
@@ -341,11 +344,28 @@ impl Active {
             stats.reset_scanout();
         }
     }
+
+    fn begin_recovery(&mut self, error: &(dyn std::error::Error + 'static)) -> bool {
+        let rejected = output::incompatible(error) || test_failed(error);
+        if self.recovery.recovering || !(rejected || topology_error(error)) {
+            return false;
+        }
+        if rejected && self.recovery.switch_from.is_some() {
+            self.recovery
+                .rejected
+                .push(self.monitor.as_ref().expect("active output").failed_route());
+        }
+        self.recovery.recovering = true;
+        self.elements.clear();
+        true
+    }
 }
 
 impl Direct {
     pub(crate) fn has_scanout(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.scanout.is_some())
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.slot.scanout.is_some())
     }
 
     pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {
@@ -366,7 +386,7 @@ impl Direct {
 
     pub(super) fn request_redraw(&mut self) {
         if let Some(active) = &mut self.active
-            && let Some(scanout) = &mut active.scanout
+            && let Some(scanout) = &mut active.slot.scanout
         {
             scanout.dirty = true;
         }
@@ -412,7 +432,7 @@ impl Direct {
             .active
             .as_mut()
             .ok_or("DRM session is not initialized")?;
-        active.retire_scanout();
+        active.slot.retire_scanout();
         // A blocking modeset detaches old buffers. Discard queued events before
         // reusing a CRTC: DRM events carry its id, not a session generation.
         active.device.reset_state()?;
@@ -461,12 +481,12 @@ impl Nagi {
     fn retry_monitor(&mut self) -> Result<()> {
         let direct = self.direct();
         let active = direct.active.as_mut().expect("active DRM session");
-        if active.recovery.retry.is_none() {
-            active.recovery.retry = Some(direct.events.insert_source(
+        if active.retry.is_none() {
+            active.retry = Some(direct.events.insert_source(
                 Timer::from_duration(Duration::from_millis(75)),
                 |_, _, state| {
                     let active = state.direct().active.as_mut().expect("active DRM session");
-                    active.recovery.retry = None;
+                    active.retry = None;
                     if active.device.is_active()
                         && let Err(error) = state.update_monitor(Probe::Retry)
                     {
@@ -482,29 +502,28 @@ impl Nagi {
     fn update_monitor(&mut self, probe: Probe) -> Result<()> {
         let direct = self.direct();
         let active = direct.active.as_mut().expect("active DRM session");
-        if active.recovery.retry.is_some() {
+        if active.retry.is_some() {
             return Ok(());
         }
         let formats = output::renderer_formats(&active.renderer)?;
+        let slot = &mut active.slot;
         let scan = monitor::candidates(
             &active.device,
-            active.monitor.as_ref(),
+            slot.monitor.as_ref(),
             &direct.config.outputs,
             &formats,
             probe == Probe::Retry,
         )
         .and_then(|mut candidates| {
-            let fallback = active
-                .recovery
-                .select(&mut candidates, active.monitor.as_ref());
-            if !active.recovery.recovering {
+            let fallback = slot.recovery.select(&mut candidates, slot.monitor.as_ref());
+            if !slot.recovery.recovering {
                 if let (Some(candidate), Some(monitor), Some(scanout)) =
-                    (candidates.first(), &mut active.monitor, &mut active.scanout)
+                    (candidates.first(), &mut slot.monitor, &mut slot.scanout)
                     && monitor.reusable(candidate, scanout)?
                 {
                     return Ok(None);
                 }
-                if candidates.is_empty() && active.monitor.is_none() && probe == Probe::Hotplug {
+                if candidates.is_empty() && slot.monitor.is_none() && probe == Probe::Hotplug {
                     return Ok(None);
                 }
             }
@@ -518,20 +537,21 @@ impl Nagi {
                 if probe != Probe::Retry {
                     return self.retry_monitor();
                 }
-                if active.scanout.is_some() && !active.recovery.recovering {
+                if slot.scanout.is_some() && !slot.recovery.recovering {
                     return Ok(());
                 }
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
-        active.recovery.switch_from = None;
+        slot.recovery.switch_from = None;
         direct.reset()?;
         let active = direct.active.as_mut().expect("active DRM session");
+        let slot = &mut active.slot;
         let mut replacement = None;
         for candidate in candidates {
             let target = &candidate.target;
-            let existing = active
+            let existing = slot
                 .monitor
                 .as_mut()
                 .filter(|m| m.target.same_monitor(target));
@@ -552,9 +572,9 @@ impl Nagi {
             };
             match setup() {
                 Ok(scanout) => {
-                    active.scanout = Some(scanout);
+                    slot.scanout = Some(scanout);
                     if switching {
-                        active.recovery.switch_from = fallback;
+                        slot.recovery.switch_from = fallback;
                     }
                     if let Some(monitor) = existing {
                         if monitor.update(candidate) {
@@ -574,7 +594,7 @@ impl Nagi {
                         || (switching && test_failed(err.as_ref())) =>
                 {
                     eprintln!("nagi: skipping {} on {:?}: {err}", target.name, target.crtc);
-                    active.recovery.rejected.push(candidate);
+                    slot.recovery.rejected.push(candidate);
                 }
                 Err(err) if probe != Probe::Startup && topology_error(err.as_ref()) => {
                     eprintln!("nagi: lost {} during setup: {err}", target.name);
@@ -589,9 +609,9 @@ impl Nagi {
             }
         }
         if replacement.is_none() {
-            active.recovery = Recovery::default();
+            slot.recovery = Recovery::default();
         }
-        if let Some(monitor) = self.direct().active.as_mut().and_then(|a| a.monitor.take()) {
+        if let Some(monitor) = slot.monitor.take() {
             self.cancel_absolute_input();
             self.screencopy.cancel();
             self.remove_output(&monitor.output);
@@ -613,6 +633,7 @@ impl Nagi {
                 .active
                 .as_mut()
                 .expect("active DRM session")
+                .slot
                 .monitor = Some(monitor);
         }
         self.sync_pointer_output();
@@ -625,7 +646,7 @@ impl Nagi {
             && direct
                 .active
                 .as_ref()
-                .and_then(|active| active.scanout.as_ref())
+                .and_then(|active| active.slot.scanout.as_ref())
                 .is_some_and(Scanout::ready)
             && self.scene.advance()
         {
@@ -638,19 +659,10 @@ impl Nagi {
             return Ok(());
         };
         let active = self.direct().active.as_mut().expect("active DRM session");
-        let rejected = output::incompatible(error.as_ref()) || test_failed(error.as_ref());
-        if active.recovery.recovering || !(rejected || topology_error(error.as_ref())) {
+        if !active.slot.begin_recovery(error.as_ref()) {
             return Err(error);
         }
-        if rejected && active.recovery.switch_from.is_some() {
-            active
-                .recovery
-                .rejected
-                .push(active.monitor.as_ref().unwrap().failed_route());
-        }
         eprintln!("nagi: DRM submission failed, rechecking outputs: {error}");
-        active.recovery.recovering = true;
-        active.elements.clear();
         self.retry_monitor()
     }
 
@@ -662,8 +674,8 @@ impl Nagi {
             return Ok(());
         };
         if self.failure.is_some()
-            || (active.recovery.recovering && active.recovery.retry.is_some())
-            || !active.scanout.as_ref().is_some_and(Scanout::ready)
+            || (active.slot.recovery.recovering && active.retry.is_some())
+            || !active.slot.scanout.as_ref().is_some_and(Scanout::ready)
         {
             return Ok(());
         }
@@ -678,12 +690,13 @@ impl Nagi {
             ),
         };
         let started = std::time::Instant::now();
-        let (output, frame) =
-            active.draw(&mut self.scene, &mut self.screencopy, cursor, position)?;
-        if frame.submitted {
-            active.recovery.recovering = false;
-            active.recovery.switch_from = None;
-        }
+        let (output, frame) = active.slot.draw(
+            &mut active.renderer,
+            &mut self.scene,
+            &mut self.screencopy,
+            cursor,
+            position,
+        )?;
         self.finish_tick(&output, started, frame)
     }
 }
@@ -691,6 +704,38 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuilding_a_scanout_does_not_grant_another_submission_retry() {
+        let mut slot = OutputSlot::default();
+        let busy = io::Error::from(Errno::BUSY);
+        assert!(!slot.begin_recovery(&DrmError::DeviceInactive));
+        assert!(slot.begin_recovery(&busy));
+        slot.retire_scanout();
+        assert!(!slot.begin_recovery(&busy));
+    }
+
+    #[test]
+    fn retiring_a_scanout_abandons_only_its_own_pending_measurement() {
+        let queued = || {
+            let mut stats = Box::new(stats::Stats::new());
+            stats.begin_draw();
+            stats.queue_returned(stats::now(), true);
+            OutputSlot {
+                stats: Some(stats),
+                ..OutputSlot::default()
+            }
+        };
+        let mut retired = queued();
+        let live = queued();
+        retired.retire_scanout();
+        let retired = retired.stats.unwrap().report();
+        let live = live.stats.unwrap().report();
+        assert_eq!(retired["abandoned"], 1);
+        assert_eq!(retired["in_flight"], 0);
+        assert_eq!(live["abandoned"], 0);
+        assert_eq!(live["in_flight"], 1);
+    }
 
     #[test]
     fn probe_retries_do_not_mask_device_or_master_failures() {

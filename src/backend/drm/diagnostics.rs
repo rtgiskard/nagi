@@ -57,7 +57,7 @@ impl Gpu {
 
 impl Active {
     fn output_info(&self) -> Option<Value> {
-        let monitor = self.monitor.as_ref()?;
+        let monitor = self.slot.monitor.as_ref()?;
         let mut info = monitor.snapshot();
         info["link_status"] = json!(self.link_status(monitor));
         Some(info)
@@ -100,7 +100,7 @@ impl Nagi {
                 "cursor_size": [size.w, size.h]},
             "output": output,
             "cursor_requested": format!("{:?}", direct.config.drm.cursor).to_ascii_lowercase(),
-            "scanout": active.scanout.as_ref().map(Scanout::diagnostics),
+            "scanout": active.slot.scanout.as_ref().map(Scanout::diagnostics),
         })
     }
 
@@ -110,6 +110,7 @@ impl Nagi {
             .active
             .as_mut()
             .expect("IPC starts after DRM initialization")
+            .slot
             .stats
     }
 
@@ -131,7 +132,7 @@ impl Nagi {
             .direct()
             .active
             .as_ref()
-            .and_then(|a| a.monitor.as_ref())
+            .and_then(|a| a.slot.monitor.as_ref())
             .map_or(Value::Null, Monitor::snapshot);
         report
     }
