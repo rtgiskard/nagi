@@ -65,6 +65,7 @@ impl Scene {
 
     pub fn set_cursor_tree(&mut self, cursor: Option<(&WlSurface, Point<f64, Logical>)>) {
         let scale = self.scale();
+        let output = self.outputs.active().map(|s| &s.output);
         if let Some(old) = &mut self.cursor {
             if let Some((root, position)) = cursor
                 && &old.surface == root
@@ -72,8 +73,8 @@ impl Scene {
                 old.move_to(position, scale);
                 return;
             }
-            if let Some(state) = &self.output {
-                old.leave(&state.output);
+            if let Some(output) = output {
+                old.leave(output);
             }
         }
         self.cursor = cursor.map(|(surface, position)| Overlay::new(surface.clone(), position));

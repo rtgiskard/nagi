@@ -246,8 +246,8 @@ impl Layers {
 
 impl Scene {
     pub(crate) fn remove_layer(&mut self, root: &WlSurface) -> bool {
-        self.layers
-            .remove(root, self.output.as_ref().map(|s| &s.output))
+        let output = self.outputs.active().map(|s| &s.output);
+        self.layers.remove(root, output)
     }
 
     pub(crate) fn panel_position(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
@@ -271,10 +271,13 @@ impl Scene {
     }
 
     pub(crate) fn arrange_layers(&mut self) -> bool {
-        let Some(state) = &self.output else {
-            return false;
+        let (bounds, scale) = {
+            let Some(state) = self.outputs.active() else {
+                return false;
+            };
+            (state.bounds, state.scale)
         };
-        let exact = state.bounds.size.to_f64().to_logical(state.scale);
+        let exact = bounds.size.to_f64().to_logical(scale);
         if self.layers.0.is_empty() {
             let changed = self.layout.work_area() != Rectangle::from_size(exact);
             self.layout.set_viewport(exact);
@@ -288,7 +291,7 @@ impl Scene {
                     .state
                     .is_some_and(|s| placement::reserves(&s) == exclusive)
                 {
-                    panel.arrange(output, &mut usable, state.scale);
+                    panel.arrange(output, &mut usable, scale);
                 }
             }
         }

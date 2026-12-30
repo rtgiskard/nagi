@@ -57,7 +57,7 @@ impl Scroll {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OutputId(std::sync::Arc<str>);
 
-struct OutputState {
+pub(super) struct OutputState {
     id: OutputId,
     output: Output,
     bounds: Rectangle<i32, Physical>,
@@ -66,11 +66,7 @@ struct OutputState {
 }
 
 impl OutputState {
-    fn configured(output: &Output, previous: Option<Self>) -> Self {
-        let id = match previous {
-            Some(state) if state.output == *output => state.id,
-            _ => OutputId(output.name().into()),
-        };
+    fn configured(output: &Output, id: OutputId) -> Self {
         let mode = output.current_mode().expect("configured output");
         let size = output.current_transform().transform_size(mode.size);
         let period = if mode.refresh > 0 {
@@ -89,14 +85,57 @@ impl OutputState {
 }
 
 #[derive(Default)]
+struct OutputRegistry {
+    states: Vec<OutputState>,
+    active: Option<OutputId>,
+    // While detached, getters retain the last scale and frame period.
+    detached: (f64, Duration),
+}
+
+impl OutputRegistry {
+    fn id(output: &Output) -> OutputId {
+        OutputId(output.name().into())
+    }
+
+    fn active(&self) -> Option<&OutputState> {
+        let id = self.active.as_ref()?;
+        self.states.iter().find(|state| &state.id == id)
+    }
+
+    fn is_active(&self, output: &Output) -> bool {
+        self.active.as_ref() == Some(&Self::id(output))
+    }
+
+    fn attach(&mut self, output: &Output) {
+        let id = Self::id(output);
+        if let Some(state) = self.states.iter_mut().find(|state| state.id == id) {
+            *state = OutputState::configured(output, id.clone());
+        } else {
+            self.states
+                .push(OutputState::configured(output, id.clone()));
+        }
+        self.active = Some(id);
+    }
+
+    fn remove(&mut self, output: &Output) -> Option<OutputState> {
+        let id = Self::id(output);
+        let index = self.states.iter().position(|state| state.id == id)?;
+        let state = self.states.remove(index);
+        if self.active.as_ref() == Some(&id) {
+            self.active = None;
+            self.detached = (state.scale, state.period);
+        }
+        Some(state)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
     pub(crate) layers: layers::Layers,
     input_popup: Option<ime::InputPopup>,
-    output: Option<OutputState>,
-    // While detached, getters retain the last scale and frame period.
-    detached: (f64, Duration),
+    outputs: OutputRegistry,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
     overlap_dirty: bool,
@@ -319,7 +358,7 @@ impl Scene {
 
     pub fn scroll_from(&mut self, view: f64) {
         let offset = view - self.layout.view_x();
-        self.scroll = (offset != 0.0 && self.output.is_some()).then(|| Scroll {
+        self.scroll = (offset != 0.0 && self.active_state().is_some()).then(|| Scroll {
             start: Instant::now(),
             from: offset,
             offset,
@@ -381,7 +420,9 @@ impl Scene {
         }
         let reach = self.reach.get();
         self.reach.set(reach.and_then(|r| r.updated(old, new)));
-        let Some(state) = &self.output else { return };
+        let Some(state) = self.active_state() else {
+            return;
+        };
         // A clean projection already tells us whether the old box was in view.
         // Mapping and unmapping also change layout, not just this one box.
         if !self.projection_dirty {
@@ -416,7 +457,8 @@ impl Scene {
     }
 
     pub fn period(&self) -> Duration {
-        self.output.as_ref().map_or(self.detached.1, |s| s.period)
+        self.active_state()
+            .map_or(self.outputs.detached.1, |s| s.period)
     }
 
     pub fn set_output(&mut self, output: &Output) {
@@ -424,13 +466,18 @@ impl Scene {
             overlay.dirty = true;
         }
         self.scroll = None;
-        self.output = Some(OutputState::configured(output, self.output.take()));
+        self.outputs.attach(output);
         self.layers.output_changed();
         self.arrange_layers();
     }
 
     pub fn scale(&self) -> f64 {
-        self.output.as_ref().map_or(self.detached.0, |s| s.scale)
+        self.active_state()
+            .map_or(self.outputs.detached.0, |s| s.scale)
+    }
+
+    pub(super) fn active_state(&self) -> Option<&OutputState> {
+        self.outputs.active()
     }
 
     pub fn bounds(&self) -> Option<Rectangle<i32, Logical>> {
@@ -443,11 +490,11 @@ impl Scene {
     }
 
     pub fn output(&self) -> Option<&Output> {
-        self.output.as_ref().map(|s| &s.output)
+        self.active_state().map(|s| &s.output)
     }
 
     pub fn physical_size(&self) -> Option<smithay::utils::Size<i32, Physical>> {
-        Some(self.output.as_ref()?.bounds.size)
+        Some(self.active_state()?.bounds.size)
     }
 
     pub fn candidate_ids(&self) -> impl Iterator<Item = WindowId> {
@@ -461,7 +508,7 @@ impl Scene {
     }
 
     pub(crate) fn cover_area(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        let state = self.output.as_ref()?;
+        let state = self.active_state()?;
         Some(if self.windows.fullscreen(id) {
             Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
         } else {
@@ -532,7 +579,7 @@ impl Scene {
         surface: &WlSurface,
         previous: Option<SurfaceMapping>,
     ) -> Option<SurfaceMapping> {
-        let scale = self.output.as_ref()?.scale;
+        let scale = self.active_state()?.scale;
         let root = crate::window::tree_root(surface);
         let Some(id) = self.windows.id_for_surface(&root) else {
             if self
@@ -571,7 +618,7 @@ impl Scene {
     }
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
-        self.output.is_some() && (self.projection_dirty || self.windows.is_candidate(id))
+        self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
     }
 
     pub fn render_candidates(&mut self) -> impl Iterator<Item = Placement<'_>> {
@@ -582,20 +629,20 @@ impl Scene {
                 self.departed.push(item.id);
             }
             let view = self.view_x();
-            let state = self.output.as_ref().expect("configured output");
-            let width = f64::from(state.bounds.size.w) / state.scale;
+            let (scale, bounds) = {
+                let state = self.active_state().expect("configured output");
+                (state.scale, state.bounds)
+            };
+            let width = f64::from(bounds.size.w) / scale;
             for (id, rect) in self
                 .visible(view, view + width)
                 .placements(&self.layout, view)
             {
                 let entry = self.windows.projected_window(id);
-                let candidate =
-                    entry
-                        .geometry
-                        .candidate(id, rect.loc, view, state.scale, state.bounds);
+                let candidate = entry.geometry.candidate(id, rect.loc, view, scale, bounds);
                 if let Some(mut item) = candidate {
                     item.corner_radius =
-                        f64::from(self.windows.render_window(id).1.corner_radius) * state.scale;
+                        f64::from(self.windows.render_window(id).1.corner_radius) * scale;
                     entry.mark_candidate();
                     self.candidates.push(item);
                 }
@@ -617,7 +664,7 @@ impl Scene {
     }
 
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
-        let state = self.output.as_ref()?;
+        let state = self.active_state()?;
         if !state
             .bounds
             .to_f64()
@@ -658,11 +705,12 @@ impl Scene {
         self.sync_input_popup();
         let all = std::mem::take(&mut self.overlap_dirty);
         let local_changes = std::mem::take(&mut self.local_changes);
-        let Some(state) = &self.output else {
+        let Some(state) = self.outputs.active() else {
             return;
         };
         let (output, bounds, scale) = (&state.output, state.bounds, state.scale);
-        self.layers.sync(output, bounds, scale, self.fullscreen());
+        let fullscreen = self.fullscreen();
+        self.layers.sync(output, bounds, scale, fullscreen);
         for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
             overlay.sync(output, bounds, scale);
         }
@@ -712,6 +760,11 @@ impl Scene {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        let active = self.outputs.is_active(output);
+        self.outputs.remove(output);
+        if !active {
+            return;
+        }
         self.leave_input_popup(output);
         self.layers.close(output);
         for overlay in self.overlays_mut() {
@@ -729,9 +782,6 @@ impl Scene {
         self.synced.clear();
         self.candidates.clear();
         self.departed.clear();
-        if let Some(state) = self.output.take() {
-            self.detached = (state.scale, state.period);
-        }
         self.scroll = None;
         self.invalidate_layout();
     }
@@ -770,11 +820,48 @@ mod tests {
     fn output_identity_follows_the_name_across_recreation() {
         let mut scene = Scene::default();
         scene.set_output(&output("DP-1"));
-        let id = scene.output.as_ref().unwrap().id.clone();
+        let id = scene.active_state().unwrap().id.clone();
         scene.set_output(&output("DP-1"));
-        assert_eq!(scene.output.as_ref().unwrap().id, id);
+        assert_eq!(scene.active_state().unwrap().id, id);
+        assert_eq!(scene.outputs.states.len(), 1);
         scene.set_output(&output("DP-2"));
-        assert_ne!(scene.output.as_ref().unwrap().id, id);
+        assert_ne!(scene.active_state().unwrap().id, id);
+        assert_eq!(scene.outputs.states.len(), 2);
+    }
+
+    #[test]
+    fn active_switch_preserves_the_other_output_state() {
+        let mut scene = Scene::default();
+        let first = output("DP-1");
+        let second = output("DP-2");
+        scene.set_output(&first);
+        let first_id = scene.active_state().unwrap().id.clone();
+        let first_period = scene.active_state().unwrap().period;
+        scene.set_output(&second);
+        assert_eq!(
+            scene.active_state().unwrap().id,
+            OutputRegistry::id(&second)
+        );
+        let retained = scene
+            .outputs
+            .states
+            .iter()
+            .find(|state| state.id == first_id)
+            .unwrap();
+        assert_eq!(retained.output, first);
+        assert_eq!(retained.period, first_period);
+    }
+
+    #[test]
+    fn removing_an_inactive_output_keeps_the_active_output() {
+        let mut scene = Scene::default();
+        let first = output("DP-1");
+        let second = output("DP-2");
+        scene.set_output(&first);
+        scene.set_output(&second);
+        scene.remove_output(&first);
+        assert_eq!(scene.output(), Some(&second));
+        assert_eq!(scene.outputs.states.len(), 1);
     }
 
     #[test]

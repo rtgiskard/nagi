@@ -110,7 +110,7 @@ impl Scene {
         let start = mapping.global(rect.loc);
         let end = mapping.global(rect.loc + rect.size.to_point());
         let caret = Rectangle::new(start, (end - start).to_size());
-        let state = self.output.as_ref()?;
+        let state = self.active_state()?;
         let output = state.bounds.size.to_f64().to_logical(state.scale);
         let origin = position(caret, size.to_f64(), output).to_physical_precise_round(state.scale);
         Some((popup.role.wl_surface(), origin))
@@ -132,10 +132,11 @@ impl Scene {
             return;
         }
         let origin = self.input_popup_tree().map(|(_, origin)| origin);
-        let Some(state) = &self.output else {
+        let (outputs, input_popup) = (&self.outputs, &mut self.input_popup);
+        let Some(state) = outputs.active() else {
             return;
         };
-        let popup = self.input_popup.as_mut().unwrap();
+        let popup = input_popup.as_mut().unwrap();
         if let Some(origin) = origin {
             surfaces::sync_tree(
                 popup.role.wl_surface(),
