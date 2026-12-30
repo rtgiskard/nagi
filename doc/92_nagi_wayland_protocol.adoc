@@ -639,6 +639,8 @@ shell stream. It sends workspace groups in layout order; each group contains
 its toplevel rows, ordered tags, explicit nullable tile and target fields,
 selection, and window count. Appearance values, colors, sizes, and geometry use
 Wayland fixed-point values and clients convert them to their terminal format.
+Each v1 color role carries one RGBA value: a solid color or the `from`
+endpoint of a gradient. The single border color describes the inactive border.
 The compositor bounds a snapshot at 4096 combined workspace/toplevel rows and
 sends `failed` instead of a partial result when that bound is exceeded. The
 interface has no JSON or stringly-typed property bag.

@@ -204,15 +204,17 @@ its corners. Clipped areas do not receive pointer hits. Rules can explicitly
 turn clipping off with `clip-to-geometry #false`. Popups remain independent
 of this mask and do not enlarge the window decorations.
 
-Borders, focus rings and shadows are off by default. Use `on` or `off` inside
+Floating windows have a 2-pixel border with a purple-to-green gradient when
+selected and `#404040ac` otherwise. Use `color` for a uniform border in both states.
+Tiled borders, desktop focus rings and shadows are off by default. Use `on` or `off` inside
 each block. Colors are quoted `"#RRGGBB"` or `"#RRGGBBAA"` strings. Lengths
 are in logical pixels and do not change layout or input geometry.
 
 [cols="1,3",options="header"]
 |===
 |Block |Settings
-|`border` |`width` and `color` control the inner border.
-|`focus-ring` |`width`, `active-color` and `urgent-color` style the ring. It replaces the border on focused or urgent windows. Other windows use the border if enabled. `inactive-color` is accepted and reported over IPC but is not drawn.
+|`border` |`width` and `color` or `gradient` control the inner border. Override either state with `active-color`, `active-gradient`, `inactive-color` or `inactive-gradient`.
+|`focus-ring` |`width`, `active-color` or `active-gradient`, and `urgent-color` or `urgent-gradient` style the ring. It replaces the border on focused or urgent windows. Other windows use the border if enabled. `inactive-color` is accepted and reported over IPC but is not drawn.
 |`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
 |===
 
@@ -220,6 +222,43 @@ are in logical pixels and do not change layout or input geometry.
 `windows` to disable it. It advertises server-side
 XDG decorations to clients that support the protocol; it does not add a
 decoration to clients that do not.
+
+[[gradients]]
+=== Gradients
+
+[source,kdl]
+----
+windows {
+    rule {
+        match floating=#true
+        border {
+            active-gradient from="#ff7043ff" to="#00bcd480" angle=90
+            inactive-color "#404040ac"
+        }
+    }
+}
+layout {
+    insert-hint {
+        gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
+    }
+}
+----
+
+`from` and `to` are required. Each endpoint may have its own alpha. Colors
+are interpolated with premultiplied alpha. `angle` is in degrees clockwise
+from up: 90 runs left to right and 180 (the default) runs top to bottom.
+Negative and fractional angles are valid.
+
+`relative-to="window"` (default) spans the window or the insertion marker.
+`relative-to="workspace-view"` aligns the gradient across the workspace
+viewport, including when zoomed out. Clipping does not restart the gradient.
+A gap between workspaces uses the gap marker itself as the reference.
+
+Within a block, a state-specific style overrides the shared border style,
+and a gradient wins over a color for the same state regardless of order.
+A later matching rule can replace a gradient with a solid color. Use
+`selection { color "#ff7043"; }` in `overview` or `insert-hint { color "#ff704380"; }`
+in `layout` for solid indicators.
 
 == Workspaces
 
@@ -251,7 +290,7 @@ layout {
 
 `gaps` separates tiles and leaves the same space at the outer edges. `struts`
 adds extra space inside the area left by panels. Both use logical pixels.
-The defaults are a 16-pixel gap and 8 extra pixels on each edge. When you
+The example above shows the defaults. When you
 specify `struts`, omitted sides are zero. Margins shrink on small outputs to
 leave at least half of each dimension for tiling. Floating and maximized
 windows use the panel-adjusted area without these margins.
@@ -262,19 +301,21 @@ Use `set-column-display toggle` to switch the current column independently.
 
 Width and height presets accept percentages or positive integer pixel sizes.
 `next` and `previous` cycle in the order given, including for floating windows.
-The default steps are one third, one half and two thirds. See the
+See the
 link:10_desktop.adoc#window-sizes[size arguments and limits].
 
-`center-focused-column` defaults to `always`, which centers the focused
-column. `never` scrolls only enough to bring it into view. `on-overflow`
+`center-focused-column` defaults to `never`, scrolling only enough to bring
+the column into view. `always` centers the focused column. `on-overflow`
 centers it when it cannot fit alongside its neighbor in the direction focus
 came from. `always-center-single-column` centers a lone column independently
 of this setting. Oversized columns align left. Press Super+C to center a
 column explicitly.
 
-Focus-column and explicit centering transitions use `animation-duration-ms`
-(default 160, maximum 60000) and `animation-curve` (`linear`, `ease-out`, or
-`ease-in-out`; default `ease-out`). Set the duration to `0` to snap immediately.
+Column scrolling and overview transitions use `animation-duration-ms`
+(default 416, maximum 60000) and `animation-curve` (`spring`, `linear`,
+`ease-out`, or `ease-in-out`). The default critically damped `spring` settles
+without overshoot; workspace changes in overview settle slightly faster
+(372 ms by default). Set the duration to `0` to snap immediately.
 These settings affect presentation only; layout targets and focus state change
 immediately.
 

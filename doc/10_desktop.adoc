@@ -246,8 +246,9 @@ for syntax and add `--json` to requests for machine-readable output.
 
 === Focus and selection
 
-`focused_window` is `null` on an empty workspace or while a layer surface
-holds keyboard focus. Each workspace still reports its own `selected_window_id`.
+`focused_window` is `null` on an empty workspace or while the overview or a
+layer surface holds keyboard focus. Each workspace still reports its own
+`selected_window_id`.
 Only the active workspace, occupied workspaces and the optional leading empty
 workspace are listed.
 
