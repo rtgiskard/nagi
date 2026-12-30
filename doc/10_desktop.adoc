@@ -180,15 +180,15 @@ To open a new empty workspace, select the number immediately after the last
 occupied workspace or press Super+Page Down from the last occupied workspace.
 Nagi does not fill gaps. Leaving an empty workspace removes it.
 
-With `workspaces { empty-above-first; }`, index 1 is always empty. On an
+By default, index 1 is always empty. On an
 empty desktop it is the only workspace. When you open a window there, its
 workspace becomes number 2. Use `focus-workspace up` from 2 to return to
 the empty slot. Reordering skips this slot, but you can move a window or
 column into it to split a workspace or move it ahead of another one.
 
 Use the destination number from *before* a move. For example, with the default
-settings, moving the only window on workspace 1 to workspace 3 removes the
-source. You arrive on the old workspace 3, now numbered 2. Moving the entire
+settings, moving the only window on workspace 2 to workspace 4 removes the
+source. You arrive on the old workspace 4, now numbered 3. Moving the entire
 last workspace to the empty one immediately below it does nothing: the order
 would not change.
 

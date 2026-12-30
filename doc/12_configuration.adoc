@@ -224,8 +224,8 @@ workspaces {
 }
 ----
 
-By default new workspaces open below the last occupied one. Enable
-`empty-above-first` to also keep workspace 1 available above your windows.
+New workspaces open below the last occupied one. Nagi also keeps workspace 1
+available above your windows unless you set `empty-above-first #false`.
 Opening a window there creates a new first workspace and shifts the occupied
 ones down. See link:10_desktop.adoc#workspace-moves[workspace numbering and moves].
 

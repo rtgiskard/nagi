@@ -59,9 +59,17 @@ impl Config {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Workspaces {
     pub empty_above_first: bool,
+}
+
+impl Default for Workspaces {
+    fn default() -> Self {
+        Self {
+            empty_above_first: true,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +102,7 @@ impl Group for Xwayland {
 impl Group for Workspaces {
     fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
-            "empty-above-first" => self.empty_above_first = setting.flag()?,
+            "empty-above-first" => self.empty_above_first = setting.switch()?,
             _ => return Err(setting.unknown()),
         }
         Ok(())

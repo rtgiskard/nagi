@@ -3,7 +3,7 @@
 // a particular display.
 
 workspaces {
-    // empty-above-first
+    // empty-above-first #false
 }
 
 layout {
