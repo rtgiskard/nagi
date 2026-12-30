@@ -21,7 +21,7 @@ use crate::state::Nagi;
 impl Nagi {
     pub(crate) fn send_callbacks(&self, output: &Output) {
         let elapsed = self.start_time.elapsed();
-        for window in self.scene.feedback_windows(false) {
+        for window in self.scene.feedback_windows(output, false) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
         for panel in self.scene.panels(true).chain(self.scene.panels(false)) {
@@ -137,7 +137,7 @@ pub(crate) fn collect_feedback(
             take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags)
         });
     }
-    for window in scene.feedback_windows(true) {
+    for window in scene.feedback_windows(output, true) {
         window.take_presentation_feedback(&mut feedback, primary, flags);
     }
     (feedback, pending.get())

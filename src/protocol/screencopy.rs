@@ -254,6 +254,19 @@ impl Screencopy {
         }
     }
 
+    pub(crate) fn cancel_output(&mut self, output: &Output) {
+        self.0.retain(|request| {
+            let data = request.frame.data::<FrameData>().unwrap();
+            let current = data.info.as_ref().is_some_and(|info| info.current(output));
+            if current {
+                request.frame.failed();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub(crate) fn draw(
         &mut self,
         output: &Output,
@@ -267,9 +280,12 @@ impl Screencopy {
             let frame = &request.frame;
             let data = frame.data::<FrameData>().unwrap();
             let info = data.info.as_ref().unwrap();
-            if !request.buffer.is_alive() || !info.current(output) {
+            if !request.buffer.is_alive() {
                 frame.failed();
                 return false;
+            }
+            if !info.current(output) {
+                return true;
             }
             let mut history = data.history.0.lock().unwrap();
             if request.with_damage {

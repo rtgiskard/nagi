@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, io};
+use std::{cmp::Reverse, collections::HashMap, io};
 
 use smithay::{
     backend::{allocator::format::FormatSet, drm::DrmDevice},
@@ -13,6 +13,7 @@ use smithay::{
 use crate::{
     Result,
     config::outputs::{Mode as RequestedMode, Outputs, Position, Rule},
+    output::OutputId,
     state::Nagi,
 };
 
@@ -81,6 +82,7 @@ impl Link {
 
 #[derive(PartialEq)]
 pub(super) struct Candidate {
+    pub priority: usize,
     pub target: Target,
     pub link: Link,
     pub vrr_capable: bool,
@@ -232,21 +234,85 @@ fn add_route<T: Copy + Eq>(routes: &mut Vec<T>, route: T, current: Option<T>) {
     }
 }
 
+// Prefer free CRTCs, then reroute earlier connectors along an augmenting
+// path. A lower-priority output can never evict a higher-priority one.
+fn match_routes<R: Copy + Eq>(routes: &[Vec<R>]) -> Vec<Option<R>> {
+    fn assign<R: Copy + Eq>(
+        index: usize,
+        routes: &[Vec<R>],
+        selected: &mut [Option<R>],
+        visited: &mut [bool],
+    ) -> bool {
+        if std::mem::replace(&mut visited[index], true) {
+            return false;
+        }
+        for &route in &routes[index] {
+            if !selected.contains(&Some(route)) {
+                selected[index] = Some(route);
+                return true;
+            }
+        }
+        for &route in &routes[index] {
+            let owner = selected.iter().position(|&r| r == Some(route)).unwrap();
+            if assign(owner, routes, selected, visited) {
+                selected[index] = Some(route);
+                return true;
+            }
+        }
+        false
+    }
+    let mut selected = vec![None; routes.len()];
+    let mut visited = vec![false; routes.len()];
+    for index in 0..routes.len() {
+        visited.fill(false);
+        assign(index, routes, &mut selected, &mut visited);
+    }
+    selected
+}
+
+// Setup can invalidate an edge that passed the plane preflight. Rematch
+// without that edge, releasing changed plane claims before acquiring new
+// ones. Staged scanouts are never visible to draw or vblank dispatch.
+pub(super) fn stage_routes<R: Copy + Eq, S>(
+    mut routes: Vec<Vec<R>>,
+    mut setup: impl FnMut(usize, R) -> Result<Option<S>>,
+) -> Result<Vec<Option<S>>> {
+    let mut staged: Vec<Option<(R, S)>> = (0..routes.len()).map(|_| None).collect();
+    'rematch: loop {
+        let selected = match_routes(&routes);
+        for (slot, &route) in staged.iter_mut().zip(&selected) {
+            if slot.as_ref().map(|(r, _)| *r) != route {
+                *slot = None;
+            }
+        }
+        for (index, route) in selected.into_iter().enumerate() {
+            let Some(route) = route else { continue };
+            if staged[index].is_none() {
+                let Some(scanout) = setup(index, route)? else {
+                    routes[index].retain(|&r| r != route);
+                    continue 'rematch;
+                };
+                staged[index] = Some((route, scanout));
+            }
+        }
+        return Ok(staged.into_iter().map(|s| s.map(|(_, v)| v)).collect());
+    }
+}
+
 pub(super) fn candidates(
     device: &DrmDevice,
-    current: Option<&Monitor>,
+    current: &HashMap<OutputId, super::OutputSlot>,
     outputs: &Outputs,
     formats: &FormatSet,
     tolerate_missing: bool,
-) -> Result<Vec<Candidate>> {
+) -> Result<Vec<(Candidate, Vec<crtc::Handle>)>> {
     let resources = device.resource_handles()?;
     let default = Rule::default();
     let mut candidates = Vec::new();
-    let mut routes = Vec::new();
     // Plane discovery reads every plane's properties. Share the result
     // across connectors, never across topology snapshots.
     let mut usable = Vec::new();
-    let mut probe = |handle| -> Result<()> {
+    let mut probe = |handle, candidates: &mut Vec<_>| -> Result<()> {
         let info = device.get_connector(handle, true)?;
         if info.state() != connector::State::Connected || info.modes().is_empty() {
             return Ok(());
@@ -268,12 +334,14 @@ pub(super) fn candidates(
         let Some((mode, fallback)) = pick_mode(info.modes(), rule.mode) else {
             return Ok(());
         };
-        let existing = current.filter(|m| m.target.connector == handle);
-        routes.clear();
+        let existing = current
+            .values()
+            .find(|s| s.monitor.target.connector == handle);
+        let mut routes = Vec::new();
         for &encoder in info.encoders() {
             let mask = device.get_encoder(encoder)?.possible_crtcs();
             for crtc in resources.filter_crtcs(mask) {
-                add_route(&mut routes, crtc, existing.map(|m| m.target.crtc));
+                add_route(&mut routes, crtc, existing.map(|s| s.monitor.target.crtc));
             }
         }
         // Probe all routes before disabling the current scanout. Plane
@@ -288,14 +356,11 @@ pub(super) fn candidates(
                 usable.push((crtc, compatible));
             }
         }
-        let mut viable = routes
-            .iter()
-            .copied()
-            .filter(|id| usable.contains(&(*id, true)));
-        let Some(crtc) = viable.next() else {
+        routes.retain(|id| usable.contains(&(*id, true)));
+        let Some(&crtc) = routes.first() else {
             return Ok(());
         };
-        let mut target = Target {
+        let target = Target {
             connector: handle,
             crtc,
             mode,
@@ -310,55 +375,55 @@ pub(super) fn candidates(
             subpixel: info.subpixel(),
             identity,
         };
-        let key = (priority, existing.is_none());
-        let candidate = |target| {
-            (
-                key,
-                Candidate {
-                    target,
-                    link: props.link,
-                    vrr_capable: props.vrr_capable,
-                },
-            )
-        };
-        for next in viable {
-            candidates.push(candidate(target.clone()));
-            target.crtc = next;
+        let existing = existing.filter(|s| s.monitor.target.same_monitor(&target));
+        let rejected = existing.is_some_and(|s| s.recovery.rejected && s.monitor.target == target);
+        if rejected {
+            // Let a working connector keep its CRTC. Keep the failed edge as
+            // a last resort for the single permitted submission rebuild.
+            routes.rotate_left(1);
         }
-        candidates.push(candidate(target));
+        let key = (rejected, priority, existing.is_none());
+        let candidate = Candidate {
+            priority,
+            target,
+            link: props.link,
+            vrr_capable: props.vrr_capable,
+        };
+        candidates.push((key, (candidate, routes)));
         Ok(())
     };
     for &handle in resources.connectors() {
-        if let Err(error) = probe(handle) {
-            // A disappearing secondary connector must not take a working
-            // desktop down. Never interpret a failed current probe as unplug.
-            if !tolerate_missing
-                || current.is_some_and(|m| m.target.connector == handle)
-                || !super::topology_error(error.as_ref())
-            {
+        if let Err(error) = probe(handle, &mut candidates) {
+            if !tolerate_missing || !super::topology_error(error.as_ref()) {
                 return Err(error);
             }
-            eprintln!("nagi: skipping unavailable connector {handle:?}: {error}");
+            // A second incomplete read is not a confirmed disconnect. Test
+            // the last known route if the connector still exists in KMS.
+            if let Some(slot) = current
+                .values()
+                .find(|s| s.monitor.target.connector == handle)
+            {
+                let monitor = &slot.monitor;
+                let candidate = Candidate {
+                    priority: slot.priority,
+                    target: monitor.target.clone(),
+                    link: Link {
+                        property: monitor.link_property,
+                        bad: false,
+                    },
+                    vrr_capable: monitor.vrr_capable,
+                };
+                let key = (slot.recovery.rejected, slot.priority, false);
+                candidates.push((key, (candidate, vec![monitor.target.crtc])));
+            }
+            eprintln!("nagi: incomplete connector {handle:?}: {error}");
         }
     }
     candidates.sort_by_key(|(priority, _)| *priority);
-    // Select at most one route per connector and CRTC. The first route is
-    // priority ordered, while later routes remain available if a higher
-    // priority connector already consumed the preferred CRTC.
-    let mut selected = Vec::new();
-    let mut connectors = Vec::new();
-    let mut crtcs = Vec::new();
-    for (_, candidate) in candidates {
-        if connectors.contains(&candidate.target.connector)
-            || crtcs.contains(&candidate.target.crtc)
-        {
-            continue;
-        }
-        connectors.push(candidate.target.connector);
-        crtcs.push(candidate.target.crtc);
-        selected.push(candidate);
-    }
-    Ok(selected)
+    Ok(candidates
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect())
 }
 
 pub(super) struct Monitor {
@@ -470,6 +535,51 @@ mod tests {
             add_route(&mut routes, route, Some(2));
         }
         assert_eq!(routes, [2, 3, 1]);
+    }
+
+    #[test]
+    fn constrained_connectors_can_move_an_entire_chain_of_routes() {
+        assert_eq!(
+            match_routes(&[vec![1, 2], vec![2, 3], vec![1], vec![3]]),
+            [Some(2), Some(3), Some(1), None]
+        );
+    }
+
+    #[test]
+    fn rejected_setup_reassigns_the_crtc_without_rebuilding_unaffected_outputs() {
+        let mut attempts = Vec::new();
+        let staged = stage_routes(vec![vec![3], vec![1, 2], vec![1], vec![2]], |i, route| {
+            attempts.push((i, route));
+            Ok((i != 1 || route != 2).then_some(route))
+        })
+        .unwrap();
+        assert_eq!(staged, [Some(3), Some(1), None, Some(2)]);
+        assert_eq!(attempts, [(0, 3), (1, 2), (1, 1), (3, 2)]);
+    }
+
+    #[test]
+    fn failed_connector_releases_its_route_and_preserves_the_healthy_desktop() {
+        let staged = stage_routes(vec![vec![1], vec![2, 3], vec![2]], |i, crtc| {
+            Ok((i != 1).then_some(crtc))
+        })
+        .unwrap();
+        assert_eq!(staged, [Some(1), None, Some(2)]);
+        let fallback =
+            stage_routes(vec![vec![1, 2]], |_, crtc| Ok((crtc != 1).then_some(crtc))).unwrap();
+        assert_eq!(fallback, [Some(2)]);
+    }
+
+    #[test]
+    fn a_failed_probe_cannot_leave_a_partially_staged_scanout_alive() {
+        let resource = std::rc::Rc::new(());
+        let result = stage_routes(vec![vec![1], vec![2]], |_, route| match route {
+            1 => Ok(Some(resource.clone())),
+            _ => Err(io::Error::from(io::ErrorKind::PermissionDenied).into()),
+        });
+        assert!(result.is_err());
+        assert_eq!(std::rc::Rc::strong_count(&resource), 1);
+        let empty = stage_routes::<u8, ()>(Vec::new(), |_, _| unreachable!()).unwrap();
+        assert!(empty.is_empty());
     }
 
     #[test]

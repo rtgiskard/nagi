@@ -9,6 +9,8 @@ use smithay::{
 };
 use std::time::{Duration, Instant};
 
+use crate::output::OutputId;
+
 #[derive(Default)]
 pub(crate) struct FrameClock {
     timer: Option<(Instant, RegistrationToken)>,
@@ -52,30 +54,57 @@ pub(crate) struct FrameOutcome {
 }
 
 impl Nagi {
+    fn uses_output_clocks(&self) -> bool {
+        matches!(self.backend, Some(Backend::Drm(_)))
+    }
+
+    fn output_clock_mut(&mut self, output: &Output) -> &mut FrameClock {
+        if self.uses_output_clocks() {
+            self.output_frame_clocks
+                .entry(OutputId(output.name().into()))
+                .or_default()
+        } else {
+            &mut self.frame_clock
+        }
+    }
+
     pub(crate) fn cancel_frame_timer(&mut self) {
         if let Some((_, token)) = self.frame_clock.timer.take() {
             self.events.remove(token);
         }
         self.frame_clock = FrameClock::default();
+        for clock in self.output_frame_clocks.values_mut() {
+            if let Some((_, token)) = clock.timer.take() {
+                self.events.remove(token);
+            }
+        }
+        self.output_frame_clocks.clear();
     }
 
     fn grant_callbacks(&mut self, output: &Output, now: Instant) {
         self.send_callbacks(output);
-        self.frame_clock.callback_due = None;
-        self.frame_clock.next_callback = Some(now + self.scene.period());
+        let period = self.scene.period_for(output);
+        let clock = self.output_clock_mut(output);
+        clock.callback_due = None;
+        clock.next_callback = Some(now + period);
     }
 
     pub(crate) fn schedule_callbacks(&mut self, output: &Output) -> crate::Result<()> {
-        if self.frame_clock.callback_due.is_some() {
+        let period = self.scene.period_for(output);
+        let clock = self.output_clock_mut(output);
+        if clock.callback_due.is_some() {
             return Ok(());
         }
-        self.frame_clock
-            .wait_for_callback(Instant::now(), self.scene.period());
+        clock.wait_for_callback(Instant::now(), period);
         self.schedule_tick(output)
     }
 
     pub(crate) fn scanout_settled(&self) -> bool {
-        self.frame_clock.settled
+        if self.uses_output_clocks() {
+            self.output_frame_clocks.values().all(|clock| clock.settled)
+        } else {
+            self.frame_clock.settled
+        }
     }
 
     pub(crate) fn finish_tick(
@@ -87,17 +116,26 @@ impl Nagi {
         // A redraw without damage is still a sample of the latest layout.
         self.subscriptions.flush_drag();
         let now = Instant::now();
-        if !frame.callbacks_pending {
-            self.frame_clock.callback_due = None;
-        } else if frame.submitted && self.frame_clock.next_callback.is_none_or(|due| now >= due) {
+        let period = self.scene.period_for(output);
+        let grant = {
+            let clock = self.output_clock_mut(output);
+            if !frame.callbacks_pending {
+                clock.callback_due = None;
+                false
+            } else if frame.submitted && clock.next_callback.is_none_or(|due| now >= due) {
+                true
+            } else {
+                clock.wait_for_callback(now, period);
+                false
+            }
+        };
+        if grant {
             self.grant_callbacks(output, now);
-        } else {
-            self.frame_clock.wait_for_callback(now, self.scene.period());
         }
         let scrolling = self.scene.scrolling();
         let flip = frame.submitted && matches!(self.backend, Some(Backend::Drm(_)));
-        self.frame_clock
-            .sample_animation(started, self.scene.period(), scrolling, flip);
+        self.output_clock_mut(output)
+            .sample_animation(started, period, scrolling, flip);
         if scrolling && flip {
             self.request_redraw();
         }
@@ -105,39 +143,78 @@ impl Nagi {
     }
 
     fn schedule_tick(&mut self, output: &Output) -> crate::Result<()> {
-        let deadline = self.frame_clock.deadline();
-        if self.frame_clock.timer.as_ref().map(|(due, _)| *due) == deadline {
+        let output_id = OutputId(output.name().into());
+        let use_output_clock = self.uses_output_clocks();
+        let deadline = self.output_clock_mut(output).deadline();
+        let current_timer = self
+            .output_clock_mut(output)
+            .timer
+            .as_ref()
+            .map(|(due, _)| *due);
+        if current_timer == deadline {
             return Ok(());
         }
-        if let Some((_, token)) = self.frame_clock.timer.take() {
+        if let Some((_, token)) = self.output_clock_mut(output).timer.take() {
             self.events.remove(token);
         }
         let Some(deadline) = deadline else {
             return Ok(());
         };
         let output = output.clone();
+        let timer_output = output.clone();
         let token =
             self.events
                 .insert_source(Timer::from_deadline(deadline), move |_, _, state| {
                     let now = Instant::now();
-                    if state.frame_clock.callback_due.is_some_and(|due| now >= due) {
-                        state.grant_callbacks(&output, now);
+                    let (callback_due, redraw_due) = {
+                        let clock = if use_output_clock {
+                            state.output_frame_clocks.get(&output_id)
+                        } else {
+                            Some(&state.frame_clock)
+                        };
+                        (
+                            clock.is_some_and(|clock| {
+                                clock.callback_due.is_some_and(|due| now >= due)
+                            }),
+                            clock.is_some_and(|clock| {
+                                clock.redraw_due.is_some_and(|due| now >= due)
+                            }),
+                        )
+                    };
+                    if callback_due {
+                        state.grant_callbacks(&timer_output, now);
                     }
-                    if state.frame_clock.redraw_due.is_some_and(|due| now >= due) {
-                        state.frame_clock.redraw_due = None;
+                    if redraw_due {
+                        let clock = if use_output_clock {
+                            state.output_frame_clocks.get_mut(&output_id)
+                        } else {
+                            Some(&mut state.frame_clock)
+                        };
+                        if let Some(clock) = clock {
+                            clock.redraw_due = None;
+                        }
                         if state.scene.scrolling() {
                             state.request_redraw();
                         }
                     }
-                    if let Some(due) = state.frame_clock.deadline() {
-                        state.frame_clock.timer.as_mut().unwrap().0 = due;
-                        TimeoutAction::ToInstant(due)
+                    let clock = if use_output_clock {
+                        state.output_frame_clocks.get_mut(&output_id)
                     } else {
-                        state.frame_clock.timer = None;
+                        Some(&mut state.frame_clock)
+                    };
+                    if let Some(clock) = clock {
+                        if let Some(due) = clock.deadline() {
+                            clock.timer.as_mut().unwrap().0 = due;
+                            TimeoutAction::ToInstant(due)
+                        } else {
+                            clock.timer = None;
+                            TimeoutAction::Drop
+                        }
+                    } else {
                         TimeoutAction::Drop
                     }
                 })?;
-        self.frame_clock.timer = Some((deadline, token));
+        self.output_clock_mut(&output).timer = Some((deadline, token));
         Ok(())
     }
 }

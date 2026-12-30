@@ -25,6 +25,8 @@ pub struct Nagi {
     pub events: LoopHandle<'static, Self>,
     pub(crate) subscriptions: crate::ipc::Subscriptions,
     pub frame_clock: crate::backend::FrameClock,
+    pub(crate) output_frame_clocks:
+        std::collections::HashMap<crate::output::OutputId, crate::backend::FrameClock>,
     pub backend: Option<Backend>,
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
@@ -107,6 +109,7 @@ impl Nagi {
             events: event_loop.handle(),
             subscriptions: Default::default(),
             frame_clock: Default::default(),
+            output_frame_clocks: Default::default(),
             backend: None,
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),

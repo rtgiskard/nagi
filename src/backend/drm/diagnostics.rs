@@ -10,7 +10,7 @@ use smithay::{
     reexports::drm::{Device as _, control::Device as _},
 };
 
-use super::{Active, Backend, Monitor, Nagi, Scanout, Session, stats::Stats};
+use super::{Active, Backend, Monitor, Nagi, OutputSlot, Scanout, Session, stats::Stats};
 
 // Capture driver strings once, while the renderer is being initialized. A
 // diagnostic request must not make a GL context current or probe connectors.
@@ -57,7 +57,7 @@ impl Gpu {
 
 impl Active {
     fn output_info(&self) -> Option<Value> {
-        let monitor = self.primary_slot()?.monitor.as_ref()?;
+        let monitor = &self.primary_slot()?.monitor;
         let mut info = monitor.snapshot();
         info["link_status"] = json!(self.link_status(monitor));
         Some(info)
@@ -66,11 +66,11 @@ impl Active {
     fn output_infos(&self) -> Vec<Value> {
         self.slots
             .values()
-            .filter_map(|slot| {
-                let monitor = slot.monitor.as_ref()?;
+            .map(|slot| {
+                let monitor = &slot.monitor;
                 let mut info = monitor.snapshot();
                 info["link_status"] = json!(self.link_status(monitor));
-                Some(info)
+                info
             })
             .collect()
     }
@@ -116,37 +116,66 @@ impl Nagi {
         })
     }
 
-    fn stats_slot(&mut self) -> &mut Option<Box<Stats>> {
-        &mut self
+    pub(crate) fn start_stats(&mut self) {
+        if let Some(slot) = self
             .direct()
             .active
             .as_mut()
-            .expect("IPC starts after DRM initialization")
-            .primary_slot_mut()
-            .expect("primary output")
-            .stats
-    }
-
-    pub(crate) fn start_stats(&mut self) {
-        *self.stats_slot() = Some(Box::new(Stats::new()));
+            .and_then(Active::primary_slot_mut)
+        {
+            slot.stats = Some(Box::new(Stats::new()));
+        }
     }
 
     pub(crate) fn cancel_stats(&mut self) {
-        *self.stats_slot() = None;
+        if let Some(active) = self.direct().active.as_mut() {
+            take_measurement(active.slots.values_mut());
+        }
     }
 
     pub(crate) fn finish_stats(&mut self) -> Value {
-        let mut report = self
-            .stats_slot()
-            .take()
-            .expect("active measurement")
-            .report();
-        report["output_at_end"] = self
+        let Some((monitor, stats)) = self
             .direct()
             .active
-            .as_ref()
-            .and_then(|a| a.primary_slot().and_then(|slot| slot.monitor.as_ref()))
-            .map_or(Value::Null, Monitor::snapshot);
+            .as_mut()
+            .and_then(|a| take_measurement(a.slots.values_mut()))
+        else {
+            return json!({"error": "measured DRM output is unavailable"});
+        };
+        let mut report = stats.report();
+        report["output_at_end"] = monitor.snapshot();
         report
+    }
+}
+
+// IPC permits one measurement. The slot owns it across primary changes;
+// retirement ends it even if a new monitor reuses the same connector name.
+fn take_measurement<'a, M: 'a>(
+    mut slots: impl Iterator<Item = &'a mut OutputSlot<M>>,
+) -> Option<(&'a M, Box<Stats>)> {
+    slots.find_map(|slot| slot.stats.take().map(|stats| (&slot.monitor, stats)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_follow_the_measured_monitor_not_the_new_primary() {
+        let mut slots = [
+            OutputSlot {
+                monitor: "new primary",
+                ..Default::default()
+            },
+            OutputSlot {
+                monitor: "original",
+                stats: Some(Box::new(Stats::new())),
+                ..Default::default()
+            },
+        ];
+        let (monitor, _) = take_measurement(slots.iter_mut()).unwrap();
+        assert_eq!(*monitor, "original");
+        assert!(take_measurement(slots.iter_mut()).is_none());
+        assert!(take_measurement(slots[..0].iter_mut()).is_none());
     }
 }

@@ -310,7 +310,7 @@ impl Nagi {
     }
 
     pub(super) fn leave_surface_tree(&self, surface: &WlSurface) {
-        if let Some(output) = self.scene.output() {
+        for output in self.scene.outputs() {
             with_surfaces_surface_tree(surface, |child, _| output.leave(child));
         }
     }

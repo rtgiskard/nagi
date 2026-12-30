@@ -20,6 +20,7 @@ use smithay::{
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
     input::pointer::CursorImageStatus,
+    output::Output,
     reexports::{
         calloop::{
             EventLoop, LoopHandle, RegistrationToken,
@@ -85,6 +86,7 @@ enum Probe {
 struct Recovery {
     // A failed submission permits one rebuild, not a redraw/retry loop.
     recovering: bool,
+    rejected: bool,
 }
 
 fn topology_error(mut error: &(dyn std::error::Error + 'static)) -> bool {
@@ -121,15 +123,27 @@ fn test_failed(error: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-// The published monitor survives a pause or a KMS rebuild. Its scanout and
-// queued frame do not. Keep the slot across route changes and unplug/replug.
+fn route_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    output::incompatible(error) || test_failed(error)
+}
+
+// A published monitor survives pause and KMS reset. A staged scanout is
+// never inserted here until its matching monitor has been published.
 #[derive(Default)]
-struct OutputSlot {
-    monitor: Option<Monitor>,
+struct OutputSlot<M = Monitor> {
+    monitor: M,
+    priority: usize,
     scanout: Option<Scanout>,
     recovery: Recovery,
     elements: Vec<crate::render::FrameElement>,
     stats: Option<Box<stats::Stats>>,
+}
+
+struct StagedOutput {
+    id: OutputId,
+    candidate: monitor::Candidate,
+    output: Output,
+    scanout: Scanout,
 }
 
 struct Active {
@@ -308,15 +322,15 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         .direct()
         .active
         .as_ref()
-        .is_some_and(|a| a.slots.values().all(|slot| slot.monitor.is_none()))
+        .is_some_and(|a| a.slots.is_empty())
     {
         return Err("no enabled, usable output on the primary DRM card".into());
     }
-    state.draw_scanout().map_err(|(_, error)| error)?;
+    state.draw_direct()?;
     crate::ipc::listen(state)
 }
 
-impl OutputSlot {
+impl<M> OutputSlot<M> {
     fn retire_scanout(&mut self) {
         self.scanout = None;
         self.elements.clear();
@@ -326,11 +340,14 @@ impl OutputSlot {
     }
 
     fn begin_recovery(&mut self, error: &(dyn std::error::Error + 'static)) -> bool {
-        let rejected = output::incompatible(error) || test_failed(error);
+        let rejected = route_error(error);
         if self.recovery.recovering || !(rejected || topology_error(error)) {
             return false;
         }
-        self.recovery.recovering = true;
+        self.recovery = Recovery {
+            recovering: true,
+            rejected,
+        };
         self.elements.clear();
         true
     }
@@ -342,8 +359,7 @@ impl Active {
     }
 
     fn primary_slot_mut(&mut self) -> Option<&mut OutputSlot> {
-        let id = self.primary.clone()?;
-        self.slots.get_mut(&id)
+        self.slots.get_mut(self.primary.as_ref()?)
     }
 }
 
@@ -355,7 +371,7 @@ impl Direct {
     }
 
     fn primary_monitor(&self) -> Option<&Monitor> {
-        self.active.as_ref()?.primary_slot()?.monitor.as_ref()
+        Some(&self.active.as_ref()?.primary_slot()?.monitor)
     }
 
     pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {
@@ -502,7 +518,7 @@ impl Nagi {
         let formats = output::renderer_formats(&active.renderer)?;
         let candidates = monitor::candidates(
             &active.device,
-            None,
+            &active.slots,
             &direct.config.outputs,
             &formats,
             probe == Probe::Retry,
@@ -518,129 +534,222 @@ impl Nagi {
             }
             Err(error) => return Err(error),
         };
-        if candidates.is_empty() && probe == Probe::Hotplug && !active.slots.is_empty() {
+        // A successful empty snapshot is a disconnect, not a failed probe.
+        // Ignore unrelated udev notifications without dropping queued flips.
+        if matches!(probe, Probe::Hotplug | Probe::Retry)
+            && candidates.len() == active.slots.len()
+            && candidates.iter().all(|(candidate, _)| {
+                active.slots.values().any(|slot| {
+                    slot.scanout.is_some()
+                        && !slot.recovery.recovering
+                        && !candidate.link.bad
+                        && slot.monitor.target == candidate.target
+                        && slot.monitor.link_property == candidate.link.property
+                        && slot.monitor.vrr_capable == candidate.vrr_capable
+                })
+            })
+        {
             return Ok(());
         }
-        self.direct().reset()?;
-        let (mut old, slots, primary, pending) = {
-            let direct = self.direct();
+        let (mut candidates, routes): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
+        let mut incomplete = None;
+        let mut last_rejection = None;
+        let staged = direct.reset().and_then(|()| {
             let active = direct.active.as_mut().expect("active DRM session");
-            let mut old = std::mem::take(&mut active.slots);
-            let mut slots = HashMap::new();
-            let mut primary = None;
-            let mut pending = Vec::new();
-            for candidate in candidates {
-                let key = OutputId(candidate.target.name.clone().into());
-                let mut slot = old.remove(&key).unwrap_or_default();
-                let output = slot
-                    .monitor
-                    .as_ref()
-                    .filter(|monitor| monitor.target.same_monitor(&candidate.target))
-                    .map_or_else(
-                        || candidate.target.output(),
-                        |monitor| monitor.output.clone(),
-                    );
-                let existing = slot
-                    .monitor
-                    .as_mut()
-                    .filter(|monitor| monitor.target.same_monitor(&candidate.target));
-                let mut setup = || {
-                    candidate
-                        .link
-                        .repair(&active.device, candidate.target.connector)?;
-                    Scanout::new(
-                        &candidate.target,
-                        &output,
-                        &mut active.device,
-                        active.gbm.clone(),
-                        &formats,
-                        direct.config.drm.cursor,
-                    )
-                };
-                match setup() {
-                    Ok(scanout) => {
-                        slot.scanout = Some(scanout);
-                        if let Some(monitor) = existing {
-                            monitor.update(candidate);
-                        } else {
-                            pending.push((key.clone(), candidate, output));
-                        }
-                        if primary.is_none() {
-                            primary = Some(key.clone());
-                        }
-                        slots.insert(key, slot);
+            monitor::stage_routes(routes, |index, crtc| {
+                let candidate = &mut candidates[index];
+                candidate.target.crtc = crtc;
+                let target = &candidate.target;
+                let id = OutputId(target.name.as_str().into());
+                let output = active
+                    .slots
+                    .get(&id)
+                    .filter(|slot| slot.monitor.target.same_monitor(target))
+                    .map_or_else(|| target.output(), |slot| slot.monitor.output.clone());
+                let setup = candidate
+                    .link
+                    .repair(&active.device, target.connector)
+                    .map_err(Into::into)
+                    .and_then(|()| {
+                        Scanout::new(
+                            target,
+                            &output,
+                            &mut active.device,
+                            active.gbm.clone(),
+                            &formats,
+                            direct.config.drm.cursor,
+                        )
+                    });
+                match setup {
+                    Ok(scanout) => Ok(Some((id, output, scanout))),
+                    Err(error) if route_error(error.as_ref()) => {
+                        eprintln!("nagi: skipping {} on {crtc:?}: {error}", target.name);
+                        last_rejection = Some(error);
+                        Ok(None)
                     }
-                    Err(error) if output::incompatible(error.as_ref()) => {
-                        eprintln!(
-                            "nagi: skipping {} on {:?}: {error}",
-                            candidate.target.name, candidate.target.crtc
-                        );
-                        old.insert(key, slot);
+                    Err(error) if topology_error(error.as_ref()) => {
+                        eprintln!("nagi: lost {} during setup: {error}", target.name);
+                        incomplete = Some(error);
+                        Ok(None)
                     }
-                    Err(error) if probe != Probe::Startup && topology_error(error.as_ref()) => {
-                        eprintln!("nagi: lost {} during setup: {error}", candidate.target.name);
-                        old.extend(slots);
-                        active.slots = old;
-                        if probe != Probe::Retry {
-                            return self.retry_monitor();
-                        }
-                        return Err(error);
+                    Err(error) => Err(error),
+                }
+            })
+        });
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                // A card failure after reset leaves no live scanout. Do not
+                // restore the old map or publish a partially tested desktop.
+                self.commit_outputs(std::iter::empty());
+                if matches!(probe, Probe::Hotplug | Probe::Resume) && topology_error(error.as_ref())
+                {
+                    eprintln!("nagi: incomplete DRM reset: {error}");
+                    return self.retry_monitor();
+                }
+                return Err(error);
+            }
+        };
+        self.commit_outputs(
+            candidates
+                .into_iter()
+                .zip(staged)
+                .filter_map(|(candidate, slot)| {
+                    let (id, output, scanout) = slot?;
+                    Some(StagedOutput {
+                        id,
+                        candidate,
+                        output,
+                        scanout,
+                    })
+                }),
+        );
+        if let Some(error) = incomplete {
+            if matches!(probe, Probe::Hotplug | Probe::Resume) {
+                return self.retry_monitor();
+            }
+            if !self.direct().has_scanout() {
+                return Err(error);
+            }
+        }
+        if probe == Probe::Startup
+            && !self.direct().has_scanout()
+            && let Some(error) = last_rejection
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn retire_monitor(&mut self, monitor: Monitor) {
+        self.remove_output(&monitor.output);
+        self.display_handle
+            .disable_global::<Self>(monitor.global.clone());
+        let global = monitor.global.clone();
+        if let Err(error) = self.direct().events.insert_source(
+            Timer::from_duration(Duration::from_secs(5)),
+            move |_, _, state| {
+                state.display_handle.remove_global::<Self>(global.clone());
+                TimeoutAction::Drop
+            },
+        ) {
+            eprintln!("nagi: cannot defer DRM global removal: {error}");
+            self.display_handle.remove_global::<Self>(monitor.global);
+        }
+    }
+
+    fn commit_outputs(&mut self, staged: impl Iterator<Item = StagedOutput>) {
+        let previous = self.scene.output().cloned();
+        let active = self.direct().active.as_mut().expect("active DRM session");
+        let mut old = std::mem::take(&mut active.slots);
+        let mut slots = HashMap::with_capacity(staged.size_hint().1.unwrap_or_default());
+        let mut primary = None;
+        let mut primary_changed = false;
+        for StagedOutput {
+            id,
+            candidate,
+            output,
+            scanout,
+        } in staged
+        {
+            let priority = candidate.priority;
+            let slot = match old.remove(&id) {
+                Some(mut slot) if slot.monitor.output == output => {
+                    let changed = slot.monitor.update(candidate);
+                    primary_changed |= changed && primary.is_none();
+                    slot.scanout = Some(scanout);
+                    slot.priority = priority;
+                    slot
+                }
+                replaced => {
+                    if let Some(slot) = replaced {
+                        self.retire_monitor(slot.monitor);
                     }
-                    Err(error) => {
-                        old.extend(slots);
-                        active.slots = old;
-                        return Err(error);
+                    OutputSlot {
+                        monitor: Monitor::publish(candidate, output, self),
+                        priority,
+                        scanout: Some(scanout),
+                        recovery: Recovery::default(),
+                        elements: Vec::new(),
+                        stats: None,
                     }
                 }
+            };
+            if primary.is_none() {
+                primary_changed |= previous.as_ref() != Some(&slot.monitor.output);
+                primary = Some(id.clone());
             }
-            (old, slots, primary, pending)
-        };
-        for slot in old.values_mut() {
-            if let Some(monitor) = slot.monitor.take() {
-                self.remove_output(&monitor.output);
-                self.display_handle
-                    .disable_global::<Self>(monitor.global.clone());
-                let global = monitor.global.clone();
-                self.direct().events.insert_source(
-                    Timer::from_duration(Duration::from_secs(5)),
-                    move |_, _, state| {
-                        state.display_handle.remove_global::<Self>(global.clone());
-                        TimeoutAction::Drop
-                    },
-                )?;
-            }
+            slots.insert(id, slot);
         }
-        let direct = self.direct();
-        let active = direct.active.as_mut().expect("active DRM session");
+        for slot in old.into_values() {
+            self.retire_monitor(slot.monitor);
+        }
+        let active = self.direct().active.as_mut().expect("active DRM session");
         active.slots = slots;
-        active.primary = primary.clone();
-        for (id, candidate, output) in pending {
-            let monitor = Monitor::publish(candidate, output, self);
-            self.direct()
-                .active
-                .as_mut()
-                .expect("active DRM session")
-                .slots
-                .get_mut(&id)
-                .expect("published output slot")
-                .monitor = Some(monitor);
+        active.primary = primary;
+        let output = active
+            .primary_slot()
+            .map(|slot| slot.monitor.output.clone());
+        if primary_changed || output.is_none() && previous.is_some() {
+            self.cancel_absolute_input();
+            if let Some(output) = output {
+                self.set_output(&output);
+            }
         }
-        let outputs = self
-            .direct()
-            .active
-            .as_ref()
-            .expect("active DRM session")
-            .slots
-            .iter()
-            .filter_map(|(id, slot)| {
-                slot.monitor
-                    .as_ref()
-                    .map(|monitor| (id.clone(), monitor.output.clone()))
-            })
-            .collect::<Vec<_>>();
-        for (id, output) in outputs {
-            self.scene
-                .attach_output(&output, Some(&id) == primary.as_ref());
+        let Some(Backend::Drm(direct)) = &self.backend else {
+            unreachable!()
+        };
+        let active = direct.active.as_ref().expect("active DRM session");
+        for (id, slot) in &active.slots {
+            if Some(id) != active.primary.as_ref() {
+                self.scene.attach_output(&slot.monitor.output, false);
+            }
+        }
+        self.sync_pointer_output();
+    }
+
+    fn retire_failed_output(&mut self, id: &OutputId) -> Result<()> {
+        let active = self.direct().active.as_mut().expect("active DRM session");
+        let mut slot = active.slots.remove(id).expect("failed DRM output slot");
+        slot.retire_scanout();
+        let primary = active.primary.as_ref() == Some(id);
+        if primary {
+            active.primary = active
+                .slots
+                .iter()
+                .min_by(|(a, left), (b, right)| {
+                    left.priority
+                        .cmp(&right.priority)
+                        .then_with(|| a.0.cmp(&b.0))
+                })
+                .map(|(id, _)| id.clone());
+        }
+        self.retire_monitor(slot.monitor);
+        if primary {
+            self.cancel_absolute_input();
+            if let Some(output) = self.direct().primary_monitor().map(|m| m.output.clone()) {
+                self.set_output(&output);
+            }
         }
         self.sync_pointer_output();
         Ok(())
@@ -665,9 +774,20 @@ impl Nagi {
         let Err((id, error)) = self.draw_scanout() else {
             return Ok(());
         };
-        let active = self.direct().active.as_mut().expect("active DRM session");
-        let slot = active.slots.get_mut(&id).expect("failed DRM output slot");
-        if !slot.begin_recovery(error.as_ref()) {
+        let multiple = self
+            .direct()
+            .active
+            .as_ref()
+            .is_some_and(|active| active.slots.len() > 1);
+        let recovering = {
+            let active = self.direct().active.as_mut().expect("active DRM session");
+            let slot = active.slots.get_mut(&id).expect("failed DRM output slot");
+            slot.begin_recovery(error.as_ref())
+        };
+        if !recovering {
+            if multiple && route_error(error.as_ref()) {
+                return self.retire_failed_output(&id);
+            }
             return Err(error);
         }
         eprintln!("nagi: DRM submission failed on {id:?}, rechecking outputs: {error}");
@@ -693,6 +813,7 @@ impl Nagi {
             ),
         };
         let mut drawn = Vec::new();
+        let mut failed_slot = None;
         for (id, slot) in &mut active.slots {
             if failed
                 || (slot.recovery.recovering && active.retry.is_some())
@@ -701,20 +822,26 @@ impl Nagi {
                 continue;
             }
             let started = std::time::Instant::now();
-            let (output, frame) = slot
-                .draw(
-                    &mut active.renderer,
-                    &mut self.scene,
-                    &mut self.screencopy,
-                    cursor,
-                    position,
-                )
-                .map_err(|error| (id.clone(), error))?;
-            drawn.push((id.clone(), output, started, frame));
+            match slot.draw(
+                &mut active.renderer,
+                &mut self.scene,
+                &mut self.screencopy,
+                cursor,
+                position,
+            ) {
+                Ok((output, frame)) => drawn.push((id.clone(), output, started, frame)),
+                Err(error) => {
+                    failed_slot = Some((id.clone(), error));
+                    break;
+                }
+            }
         }
         for (id, output, started, frame) in drawn {
             self.finish_tick(&output, started, frame)
                 .map_err(|error| (id, error))?;
+        }
+        if let Some(failed) = failed_slot {
+            return Err(failed);
         }
         Ok(())
     }
@@ -726,12 +853,28 @@ mod tests {
 
     #[test]
     fn rebuilding_a_scanout_does_not_grant_another_submission_retry() {
-        let mut slot = OutputSlot::default();
+        let mut slot = OutputSlot::<()>::default();
         let busy = io::Error::from(Errno::BUSY);
         assert!(!slot.begin_recovery(&DrmError::DeviceInactive));
         assert!(slot.begin_recovery(&busy));
         slot.retire_scanout();
         assert!(!slot.begin_recovery(&busy));
+    }
+
+    #[test]
+    fn submission_recovery_only_demotes_rejected_routes() {
+        let mut rejected = OutputSlot::<()>::default();
+        let mut stale = OutputSlot::<()>::default();
+        let crtc = std::num::NonZeroU32::MIN.into();
+        let failure = DrmError::TestFailed(crtc);
+        assert!(rejected.begin_recovery(&failure));
+        assert!(stale.begin_recovery(&io::Error::from(Errno::STALE)));
+        assert!(rejected.recovery.rejected);
+        assert!(!stale.recovery.rejected);
+        assert!(!rejected.begin_recovery(&failure));
+        assert!(route_error(&failure));
+        assert!(!route_error(&DrmError::DrmMasterFailed));
+        assert!(!route_error(&io::Error::from(Errno::IO)));
     }
 
     #[test]
@@ -742,7 +885,7 @@ mod tests {
             stats.queue_returned(stats::now(), true);
             OutputSlot {
                 stats: Some(stats),
-                ..OutputSlot::default()
+                ..OutputSlot::<()>::default()
             }
         };
         let mut retired = queued();

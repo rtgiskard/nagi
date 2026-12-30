@@ -11,7 +11,9 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEventMetadata, DrmEventTime, VrrSupport,
-            compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
+            compositor::{
+                DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement, RenderFrameError,
+            },
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
         },
         renderer::{
@@ -130,10 +132,25 @@ type SetupError = FrameError<
     smithay::backend::drm::exporter::gbm::Error,
 >;
 
+#[derive(Debug)]
+struct CursorUnavailable(String);
+
+impl std::fmt::Display for CursorUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CursorUnavailable {}
+
 pub(super) fn incompatible(error: &(dyn std::error::Error + 'static)) -> bool {
+    if error.is::<CursorUnavailable>() {
+        return true;
+    }
     let drm = match error.downcast_ref::<SetupError>() {
         Some(
-            FrameError::NoSupportedPlaneFormat
+            FrameError::PrimaryPlaneClaimFailed
+            | FrameError::NoSupportedPlaneFormat
             | FrameError::NoSupportedRendererFormat
             | FrameError::NoFramebuffer,
         ) => return true,
@@ -243,10 +260,10 @@ impl Scanout {
             CursorMode::Software => CursorMode::Software,
             mode if !surface.is_legacy() && !surface.planes().cursor.is_empty() => mode,
             CursorMode::Hardware => {
-                return Err(format!(
+                return Err(CursorUnavailable(format!(
                     "{}: drm.cursor requires a hardware cursor plane, but none is available",
                     target.name
-                )
+                ))
                 .into());
             }
             CursorMode::Auto => CursorMode::Software,
@@ -420,7 +437,13 @@ impl Scanout {
         let start = stats.as_ref().map(|_| now());
         let frame = self
             .compositor
-            .render_frame(renderer, elements, background, flags)?;
+            .render_frame(renderer, elements, background, flags)
+            .map_err(|error| -> Box<dyn std::error::Error> {
+                match error {
+                    RenderFrameError::PrepareFrame(error) => error.into(),
+                    RenderFrameError::RenderFrame(error) => error.into(),
+                }
+            })?;
         if let (Some(s), Some(start)) = (stats.as_deref_mut(), start) {
             s.attempts += 1;
             s.render.record(now() - start);
@@ -437,10 +460,11 @@ impl Scanout {
             CursorPath::Hardware
         } else if self.cursor_mode == CursorMode::Hardware {
             if elements[..cursor_count].iter().any(visible) {
-                return Err(
+                return Err(CursorUnavailable(
                     "drm.cursor requires hardware, but the visible cursor cannot use the cursor plane"
                         .into(),
-                );
+                )
+                .into());
             }
             CursorPath::Absent
         } else if cursor_count == 1
@@ -550,15 +574,15 @@ impl OutputSlot {
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> Result<(Output, FrameOutcome)> {
-        let monitor = self.monitor.as_ref().expect("active output");
-        let output = &monitor.output;
+        let output = &self.monitor.output;
+        let primary = scene.is_primary_output(output);
         let mut stats = self.stats.as_deref_mut();
         if let Some(s) = stats.as_deref_mut() {
             s.begin_draw();
         }
         let scanout = self.scanout.as_mut().expect("active scanout");
-        let defer = scanout.defer_cursor;
-        if !defer {
+        let defer = primary && scanout.defer_cursor;
+        if primary && !defer {
             cursor.prepare(
                 renderer,
                 position,
@@ -589,22 +613,22 @@ impl OutputSlot {
         )?;
         let submitted = planes.is_some();
         if submitted {
-            self.recovery.recovering = false;
+            self.recovery = super::Recovery::default();
         } else if let Some(s) = stats {
             s.no_damage += 1;
         }
         self.elements.clear();
         scanout.defer_cursor = false;
-        scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
+        scanout.dirty = primary && defer && !matches!(cursor.image, CursorImageStatus::Hidden);
 
         // Consume one-shot feedback only for the final plane configuration.
-        let image = if defer {
+        let image = if !primary || defer {
             &CursorImageStatus::Hidden
         } else {
             &cursor.image
         };
         let (mut feedback, callbacks_pending) = collect_feedback(scene, output, &states, image);
-        if !defer {
+        if primary && !defer {
             let visible = cursor.finish_frame(output, &states, &mut feedback);
             if visible
                 && let Some(planes) = &mut planes
@@ -721,6 +745,7 @@ mod tests {
 
     #[test]
     fn output_fallback_stops_on_device_and_permission_errors() {
+        assert!(incompatible(&SetupError::PrimaryPlaneClaimFailed));
         assert!(incompatible(&SetupError::NoSupportedPlaneFormat));
         assert!(incompatible(&SetupError::NoSupportedRendererFormat));
         assert!(!incompatible(&SetupError::Allocator(Errno::ACCESS.into())));

@@ -490,11 +490,15 @@ impl Scene {
         for overlay in self.overlays_mut() {
             overlay.dirty = true;
         }
+        let id = OutputRegistry::id(output);
+        let changed_primary = primary && self.outputs.active.as_ref() != Some(&id);
         self.outputs.attach(output, primary);
-        self.frames
-            .entry(OutputRegistry::id(output))
-            .or_default()
-            .dirty = true;
+        self.frames.entry(id.clone()).or_default().dirty = true;
+        // A primary-only workspace policy must not strand mapped windows in
+        // the previous active stack when the primary output changes.
+        if changed_primary && self.outputs.active.is_some() {
+            self.layout.detach_active_output();
+        }
         // Layer reservations and layout geometry remain primary-output only;
         // per-output layer state is a separate migration from composition.
         if primary {
@@ -530,6 +534,14 @@ impl Scene {
 
     pub fn output(&self) -> Option<&Output> {
         self.active_state().map(|s| &s.output)
+    }
+
+    pub(crate) fn outputs(&self) -> impl Iterator<Item = &Output> {
+        self.outputs.states.iter().map(|state| &state.output)
+    }
+
+    pub(crate) fn is_primary_output(&self, output: &Output) -> bool {
+        self.outputs.is_active(output)
     }
 
     pub fn physical_size(&self) -> Option<smithay::utils::Size<i32, Physical>> {
@@ -582,16 +594,33 @@ impl Scene {
         )
     }
 
-    pub fn feedback_windows(&self, include_departed: bool) -> impl Iterator<Item = &Window> {
+    pub fn feedback_windows(
+        &self,
+        output: &Output,
+        include_departed: bool,
+    ) -> impl Iterator<Item = &Window> {
+        let id = OutputRegistry::id(output);
+        let frame = self.frames.get(&id);
+        let candidates = frame
+            .into_iter()
+            .flat_map(|frame| frame.candidates.iter().map(|item| item.id));
         let departed = if include_departed {
-            self.active_frame()
-                .map_or(&[][..], |frame| frame.departed.as_slice())
+            frame.map_or(&[][..], |frame| frame.departed.as_slice())
         } else {
             &[]
         };
-        self.candidate_ids()
+        candidates
             .chain(departed.iter().copied())
             .map(|id| self.windows.get(id))
+    }
+
+    pub(crate) fn period_for(&self, output: &Output) -> Duration {
+        let id = OutputRegistry::id(output);
+        self.outputs
+            .states
+            .iter()
+            .find(|state| state.id == id)
+            .map_or_else(|| self.period(), |state| state.period)
     }
 
     fn visible(&self, min: f64, max: f64) -> Visible {
@@ -710,7 +739,12 @@ impl Scene {
     }
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
-        self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
+        self.active_state().is_some()
+            && (self.projection_dirty
+                || self
+                    .frames
+                    .values()
+                    .any(|frame| frame.candidates.iter().any(|candidate| candidate.id == id)))
     }
 
     pub(crate) fn render_candidates_for(
@@ -727,11 +761,16 @@ impl Scene {
         let (scale, bounds) = (state.scale, state.bounds);
         let rebuild = self.frames.get(&id).is_none_or(|frame| frame.dirty);
         if rebuild {
-            let primary = self.outputs.is_active(output);
             let old = std::mem::take(&mut self.frames.entry(id.clone()).or_default().candidates);
             let mut departed = old.iter().map(|item| item.id).collect::<Vec<_>>();
             for item in old {
-                if primary {
+                let still_visible = self.frames.values().any(|frame| {
+                    frame
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.id == item.id)
+                });
+                if !still_visible {
                     self.windows.clear_candidate(item.id);
                 }
             }
@@ -749,9 +788,7 @@ impl Scene {
                 {
                     item.corner_radius =
                         f64::from(self.windows.render_window(window_id).1.corner_radius) * scale;
-                    if primary {
-                        entry.mark_candidate();
-                    }
+                    entry.mark_candidate();
                     candidates.push(item);
                 }
             }
@@ -764,7 +801,7 @@ impl Scene {
             frame.departed = departed;
             frame.candidates = candidates;
             frame.dirty = false;
-            if primary {
+            if self.outputs.is_active(output) {
                 self.projection_dirty = false;
             }
         }
@@ -840,6 +877,7 @@ impl Scene {
         for output in outputs {
             self.sync_output_for(&output, all, local_changes);
         }
+        self.windows.clear_overlap_dirty();
     }
 
     fn sync_output_for(&mut self, output: &Output, all: bool, local_changes: bool) {
@@ -865,16 +903,17 @@ impl Scene {
         }
         let view = self.view_x();
         let visible = self.visible_for(view, view + f64::from(bounds.size.w) / scale, state);
-        let (epoch, previous) = {
+        let (epoch, previous, force_sync) = {
             let frame = self.frames.entry(id.clone()).or_default();
+            let force_sync = all || local_changes || frame.synced.is_empty();
             frame.epoch = !frame.epoch;
-            (frame.epoch, std::mem::take(&mut frame.synced))
+            (frame.epoch, std::mem::take(&mut frame.synced), force_sync)
         };
         let mut synced = Vec::new();
         for (window_id, rect) in visible.placements(&self.layout, view) {
             let entry = self.windows.projected_window(window_id);
             synced.push(window_id);
-            if !entry.sync_overlap(epoch, all) {
+            if !entry.sync_overlap(&id, epoch, force_sync) {
                 continue;
             }
             let root = entry.geometry.root(rect.loc, view);
@@ -887,7 +926,7 @@ impl Scene {
             );
         }
         for window_id in previous {
-            if let Some(window) = self.windows.departed_candidate(window_id, epoch) {
+            if let Some(window) = self.windows.departed_candidate(window_id, &id, epoch) {
                 window.with_surfaces(|surface, _| output.leave(surface));
             }
         }
@@ -923,8 +962,14 @@ impl Scene {
         }
         let id = OutputRegistry::id(output);
         if let Some(frame) = self.frames.remove(&id) {
-            if active {
-                for item in &frame.candidates {
+            for item in &frame.candidates {
+                let still_visible = self.frames.values().any(|other| {
+                    other
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.id == item.id)
+                });
+                if !still_visible {
                     self.windows.clear_candidate(item.id);
                 }
             }
@@ -1013,6 +1058,19 @@ mod tests {
             .unwrap();
         assert_eq!(retained.output, first);
         assert_eq!(retained.period, first_period);
+    }
+
+    #[test]
+    fn primary_switch_keeps_mapped_layout_in_reachable_stack() {
+        let mut scene = Scene::default();
+        let first = output("DP-1");
+        let second = output("DP-2");
+        let window = WindowId::from_raw(1);
+        scene.set_output(&first);
+        scene.layout.insert_window(window, Default::default());
+        scene.set_output(&second);
+        assert_eq!(scene.layout.focused_window(), Some(window));
+        assert!(scene.layout.geometry(window).is_some());
     }
 
     #[test]

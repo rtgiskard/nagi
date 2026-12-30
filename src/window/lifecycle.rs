@@ -390,6 +390,7 @@ impl Nagi {
         self.finish_window_drag();
         self.cancel_frame_timer();
         self.release_popup(SERIAL_COUNTER.next_serial());
+        self.screencopy.cancel_output(output);
         self.scene.remove_output(output);
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.subscriptions.changed();

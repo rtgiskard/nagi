@@ -8,7 +8,9 @@ pub(crate) use lifecycle::WindowCommit;
 pub(crate) use mode::Mode;
 pub(crate) use tags::{Tag, TagAction};
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap};
+
+use crate::output::OutputId;
 
 use smithay::{
     backend::renderer::utils::CommitCounter,
@@ -100,7 +102,7 @@ struct WindowState {
     geometry: Option<WindowGeometry>,
     overlap_dirty: std::cell::Cell<bool>,
     render_candidate: std::cell::Cell<bool>,
-    last_output_epoch: std::cell::Cell<bool>,
+    last_output_epoch: RefCell<HashMap<OutputId, bool>>,
     resize: Option<Resize>,
     measured_size: Option<Size<i32, Logical>>,
 }
@@ -127,9 +129,12 @@ impl ProjectedWindow<'_> {
         self.state.render_candidate.set(true);
     }
 
-    pub fn sync_overlap(&self, epoch: bool, all: bool) -> bool {
-        self.state.last_output_epoch.set(epoch);
-        self.state.overlap_dirty.take() || all
+    pub fn sync_overlap(&self, output: &OutputId, epoch: bool, force: bool) -> bool {
+        self.state
+            .last_output_epoch
+            .borrow_mut()
+            .insert(output.clone(), epoch);
+        self.state.overlap_dirty.get() || force
     }
 }
 
@@ -291,17 +296,25 @@ impl WindowRegistry {
         }
     }
 
-    pub(crate) fn departed_candidate(&self, id: WindowId, epoch: bool) -> Option<&Window> {
+    pub(crate) fn departed_candidate(
+        &self,
+        id: WindowId,
+        output: &OutputId,
+        epoch: bool,
+    ) -> Option<&Window> {
         let state = &self.windows[&id];
-        (state.last_output_epoch.get() != epoch).then_some(&state.window)
+        (state.last_output_epoch.borrow().get(output).copied() != Some(epoch))
+            .then_some(&state.window)
+    }
+
+    pub(crate) fn clear_overlap_dirty(&self) {
+        for state in self.windows.values() {
+            state.overlap_dirty.set(false);
+        }
     }
 
     pub(crate) fn mapped(&self, id: WindowId) -> bool {
         matches!(self.windows[&id].mapping, Mapping::Mapped)
-    }
-
-    pub(crate) fn is_candidate(&self, id: WindowId) -> bool {
-        self.windows[&id].render_candidate.get()
     }
 
     pub(crate) fn clear_candidate(&self, id: WindowId) {

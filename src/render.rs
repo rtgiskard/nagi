@@ -70,24 +70,26 @@ pub(crate) fn append_scene(
     let scale = scene
         .scale_for(output)
         .unwrap_or_else(|| output.current_scale().fractional_scale());
-    if let Some(icon) = scene.drag_icon() {
-        append_tree(
-            renderer,
-            elements,
-            &icon.surface,
-            icon.origin(scale),
-            scale,
-            1.0,
-        );
-    }
-    if let Some((root, origin)) = scene.input_popup_tree() {
-        append_tree(renderer, elements, root, origin, scale, 1.0);
-    }
-    for panel in scene.panels(true) {
-        panel.trees(scale, |root, origin| {
+    if scene.is_primary_output(output) {
+        if let Some(icon) = scene.drag_icon() {
+            append_tree(
+                renderer,
+                elements,
+                &icon.surface,
+                icon.origin(scale),
+                scale,
+                1.0,
+            );
+        }
+        if let Some((root, origin)) = scene.input_popup_tree() {
             append_tree(renderer, elements, root, origin, scale, 1.0);
-            None::<()>
-        });
+        }
+        for panel in scene.panels(true) {
+            panel.trees(scale, |root, origin| {
+                append_tree(renderer, elements, root, origin, scale, 1.0);
+                None::<()>
+            });
+        }
     }
     for item in scene.render_candidates_for(output) {
         let opacity = item.policy.opacity;
