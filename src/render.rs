@@ -162,10 +162,12 @@ pub(crate) fn append_scene(
             None::<()>
         });
     }
-    for panel in scene.panels(false) {
-        panel.trees(scale, |root, origin| {
-            append_tree(renderer, elements, root, origin, scale, 1.0);
-            None::<()>
-        });
+    if scene.is_primary_output(output) {
+        for panel in scene.panels(false) {
+            panel.trees(scale, |root, origin| {
+                append_tree(renderer, elements, root, origin, scale, 1.0);
+                None::<()>
+            });
+        }
     }
 }

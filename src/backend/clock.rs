@@ -68,6 +68,19 @@ impl Nagi {
         }
     }
 
+    pub(crate) fn cancel_output_frame_timer(&mut self, output: &Output) {
+        if !self.uses_output_clocks() {
+            self.cancel_frame_timer();
+            return;
+        }
+        let id = OutputId(output.name().into());
+        if let Some(mut clock) = self.output_frame_clocks.remove(&id)
+            && let Some((_, token)) = clock.timer.take()
+        {
+            self.events.remove(token);
+        }
+    }
+
     pub(crate) fn cancel_frame_timer(&mut self) {
         if let Some((_, token)) = self.frame_clock.timer.take() {
             self.events.remove(token);

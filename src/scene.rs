@@ -441,7 +441,11 @@ impl Scene {
         };
         // A clean projection already tells us whether the old box was in view.
         // Mapping and unmapping also change layout, not just this one box.
-        if !self.projection_dirty {
+        if self.outputs.states.len() > 1 {
+            // A geometry change can enter a secondary output even when it is
+            // outside the primary view; rebuild every output projection.
+            self.projection_dirty = true;
+        } else if !self.projection_dirty {
             self.projection_dirty = was_candidate
                 || match (old, new) {
                     (Some(_), Some(geometry)) => self.enters_view(id, geometry, state),
@@ -492,6 +496,14 @@ impl Scene {
         }
         let id = OutputRegistry::id(output);
         let changed_primary = primary && self.outputs.active.as_ref() != Some(&id);
+        let previous_primary = changed_primary.then(|| self.output().cloned()).flatten();
+        if let Some(previous) = &previous_primary {
+            self.layers.leave_output(previous);
+            self.leave_input_popup(previous);
+            for overlay in self.overlays_mut() {
+                overlay.leave(previous);
+            }
+        }
         self.outputs.attach(output, primary);
         self.frames.entry(id.clone()).or_default().dirty = true;
         // A primary-only workspace policy must not strand mapped windows in

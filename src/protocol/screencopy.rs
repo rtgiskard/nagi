@@ -55,6 +55,10 @@ struct Info {
 }
 
 impl Info {
+    fn belongs_to(&self, output: &Output) -> bool {
+        self.output.upgrade().as_ref() == Some(output)
+    }
+
     fn current(&self, output: &Output) -> bool {
         self.output.upgrade().as_ref() == Some(output)
             && output
@@ -257,8 +261,11 @@ impl Screencopy {
     pub(crate) fn cancel_output(&mut self, output: &Output) {
         self.0.retain(|request| {
             let data = request.frame.data::<FrameData>().unwrap();
-            let current = data.info.as_ref().is_some_and(|info| info.current(output));
-            if current {
+            let belongs = data
+                .info
+                .as_ref()
+                .is_some_and(|info| info.belongs_to(output));
+            if belongs {
                 request.frame.failed();
                 false
             } else {
@@ -284,8 +291,12 @@ impl Screencopy {
                 frame.failed();
                 return false;
             }
-            if !info.current(output) {
+            if !info.belongs_to(output) {
                 return true;
+            }
+            if !info.current(output) {
+                frame.failed();
+                return false;
             }
             let mut history = data.history.0.lock().unwrap();
             if request.with_damage {

@@ -356,7 +356,9 @@ impl Nagi {
             }
         }
         self.resize_layout(None);
+        self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.invalidate_scene();
+        self.request_redraw();
     }
 
     pub(crate) fn resize_window(&mut self, id: WindowId) {
@@ -388,7 +390,7 @@ impl Nagi {
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
         self.finish_window_drag();
-        self.cancel_frame_timer();
+        self.cancel_output_frame_timer(output);
         self.release_popup(SERIAL_COUNTER.next_serial());
         self.screencopy.cancel_output(output);
         self.scene.remove_output(output);

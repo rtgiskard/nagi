@@ -203,6 +203,14 @@ impl Layers {
         }
     }
 
+    pub(crate) fn leave_output(&self, output: &Output) {
+        for panel in &self.0 {
+            if panel.visible {
+                panel.leave(output);
+            }
+        }
+    }
+
     pub(crate) fn mapped(&self) -> impl Iterator<Item = &Panel> {
         self.0.iter().filter(|p| p.actual.is_some())
     }

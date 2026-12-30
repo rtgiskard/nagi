@@ -291,6 +291,7 @@ impl LayoutState {
         self.active_output
             .as_ref()
             .and_then(|id| self.stacks.get(id))
+            .or(self.detached_stack.as_ref())
             .unwrap_or(&self.default_stack)
     }
 
@@ -298,7 +299,9 @@ impl LayoutState {
         if let Some(id) = self.active_output.clone() {
             return self.stacks.get_mut(&id).expect("bound output stack");
         }
-        &mut self.default_stack
+        self.detached_stack
+            .as_mut()
+            .unwrap_or(&mut self.default_stack)
     }
 
     fn workspace(&self) -> &Workspace {

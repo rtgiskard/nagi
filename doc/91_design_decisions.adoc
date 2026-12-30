@@ -9,8 +9,8 @@ and the link:12_configuration.adoc[configuration reference].
 
 == Current implementation boundary
 
-Nagi drives one output, either nested in Winit or directly on the primary
-DRM card. Both paths use Smithay and GLES for Wayland SHM and dma-buf content.
+Nagi drives one nested Winit output or multiple outputs on the primary DRM
+card. Both paths use Smithay and GLES for Wayland SHM and dma-buf content.
 An xdg-shell toplevel joins the layout when it maps a buffer, not when the
 client creates it. Unmapping removes it and restores focus even if the client
 stays connected.
@@ -24,7 +24,7 @@ link:10_desktop.adoc#_inspecting_the_desktop[desktop queries and subscriptions],
 link:10_desktop.adoc#desktop-layers[Layer Shell clients] and
 link:10_desktop.adoc#screencopy[cursor-free screen capture]. Direct sessions
 also expose link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
-Multiple simultaneous outputs and user-supplied shaders are not supported.
+User-supplied shaders are not supported.
 
 == Project direction
 
@@ -503,13 +503,13 @@ thread or process structure.
 [[DEC-016]]
 === DEC-016: Keep output and configuration composition deterministic
 
-Status: retained direction. Multiple active outputs and configuration includes
-are not implemented.
+Status: retained direction. Independent workspace views and configuration
+includes are not implemented.
 
-Today, switching the active display preserves the workspace stack. With
-multiple outputs, each should own its workspaces and view. Restoration after
-hotplug should follow a defined identity and fallback policy rather than
-incidental connection order.
+DRM tracks scanout and frame timing per output. The workspace stack follows
+the primary output rather than belonging to each connector. If outputs gain
+independent views, restoration after hotplug should follow a defined identity
+and fallback policy rather than incidental connection order.
 
 Nagi reads one configuration file and rejects duplicate top-level blocks.
 Order matters within a block: the first matching output rule wins, while
