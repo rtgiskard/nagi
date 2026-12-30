@@ -37,7 +37,8 @@ Super+Left and Super+Right. Close the outer window to exit Nagi.
 == Documentation
 
 * link:doc/10_desktop.adoc[Using Nagi] — sessions, shortcuts, window actions and IPC
-* link:doc/12_configuration.adoc[Configuration] — KDL examples, window rules, input and outputs
+* link:doc/12_configuration.adoc[Configuration] — KDL reference, examples, window rules, input and outputs
+* link:resources/config/example.kdl[Copyable example configuration]
 * link:doc/28_development.adoc[Development] — building, testing, diagnostics and benchmarks
 * link:doc/91_design_decisions.adoc[Project direction and design decisions]
 

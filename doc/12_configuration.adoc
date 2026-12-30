@@ -18,6 +18,11 @@ The file uses https://kdl.dev/[KDL v2]. Each top-level block may appear only
 once. The examples below can be combined in one file. Quote strings that
 start with a digit, including display modes and rotations such as `"90"`.
 
+A complete conservative example is available at
+link:../resources/config/example.kdl[`resources/config/example.kdl`]. Copy it to
+`~/.config/nagi/config.kdl`, then adjust startup commands and output rules for
+your system before running `nagi validate`.
+
 == Session startup
 
 Use `environment` for variables shared by session children and `startup`

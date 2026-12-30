@@ -1,0 +1,81 @@
+// Copy to ~/.config/nagi/config.kdl and adjust the machine-specific blocks.
+// The file is intentionally conservative: it does not start programs or name
+// a particular display.
+
+workspaces {
+    // empty-above-first
+}
+
+layout {
+    gaps 8
+    struts top=0 bottom=0 left=0 right=0
+    center-focused-column always
+    default-column-display normal
+    preset-column-widths "28%" "40%" "50%" "70%" "100%"
+    preset-window-heights "28%" "50%" "70%" "100%"
+}
+
+keybinds {
+    Super+T spawn "foot"
+    Super+Q close-window
+    Super+C center-column
+    Super+Left focus-column left
+    Super+Right focus-column right
+    Super+Up focus-window up
+    Super+Down focus-window down
+}
+
+windows {
+    prefer-no-csd
+
+    // Example: round and clip a selected application.
+    // rule {
+    //     match app-id="^firefox$"
+    //     corner-radius 8
+    //     clip-to-geometry
+    // }
+
+    // Example: style floating windows.
+    // rule {
+    //     match floating=#true
+    //     border { on; width 4; color "#ffc87fff"; }
+    //     shadow {
+    //         on
+    //         softness 24
+    //         spread 0
+    //         offset x=0 y=6
+    //         color "#00000080"
+    //     }
+    // }
+}
+
+input {
+    keyboard {
+        repeat-delay 200
+        repeat-rate 25
+    }
+}
+
+cursor {
+    size 24
+}
+
+// Add startup programs only after checking their names and arguments:
+// startup {
+//     spawn "foot" "--title" "Nagi terminal"
+// }
+
+// X11 compatibility is enabled automatically when the build and dependencies
+// are available. Use one of these mutually exclusive overrides if needed:
+// xwayland { off; } // Disable X11 compatibility for this session.
+// xwayland { on; }  // Require the feature and warn when dependencies are absent.
+
+// Output rules are hardware-specific. Add them only when needed:
+// outputs {
+//     output eDP-1 { scale 2; }
+//     output DP-1 {
+//         mode "2560x1440@144"
+//         scale 1.25
+//         position x=0 y=0
+//     }
+// }
