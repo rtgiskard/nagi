@@ -24,6 +24,20 @@ fn premultiplied(color: crate::config::windows::WindowColor, opacity: f32) -> Co
     Color32F::new(r * alpha, g * alpha, b * alpha, alpha)
 }
 
+fn focus_ring_color(
+    policy: &crate::config::windows::WindowPolicy,
+    focused: bool,
+    urgent: bool,
+) -> crate::config::windows::WindowColor {
+    if urgent {
+        policy.focus_ring_urgent_color
+    } else if focused {
+        policy.focus_ring_active_color
+    } else {
+        policy.focus_ring_inactive_color
+    }
+}
+
 pub(crate) use surface::init_crop_shader;
 
 render_elements! {
@@ -139,12 +153,8 @@ pub(crate) fn append_scene(
                         premultiplied(item.policy.border_color, opacity),
                     )));
                 }
-                if item.policy.focus_ring && item.focused {
-                    let color = if item.urgent {
-                        item.policy.focus_ring_urgent_color
-                    } else {
-                        item.policy.focus_ring_active_color
-                    };
+                if item.policy.focus_ring {
+                    let color = focus_ring_color(&item.policy, item.focused, item.urgent);
                     elements.push(FrameElement::Border(round::Border::new(
                         first.id().clone(),
                         item.decoration_commit,
@@ -169,5 +179,33 @@ pub(crate) fn append_scene(
                 None::<()>
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::focus_ring_color;
+    use crate::config::windows::{WindowColor, WindowPolicy};
+
+    #[test]
+    fn focus_ring_uses_active_inactive_and_urgent_colors() {
+        let policy = WindowPolicy {
+            focus_ring_active_color: WindowColor([0.1, 0.2, 0.3, 1.0]),
+            focus_ring_inactive_color: WindowColor([0.4, 0.5, 0.6, 1.0]),
+            focus_ring_urgent_color: WindowColor([0.7, 0.8, 0.9, 1.0]),
+            ..WindowPolicy::default()
+        };
+        assert_eq!(
+            focus_ring_color(&policy, true, false),
+            policy.focus_ring_active_color
+        );
+        assert_eq!(
+            focus_ring_color(&policy, false, false),
+            policy.focus_ring_inactive_color
+        );
+        assert_eq!(
+            focus_ring_color(&policy, false, true),
+            policy.focus_ring_urgent_color
+        );
     }
 }

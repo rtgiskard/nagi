@@ -502,8 +502,8 @@ thread or process structure.
 [[DEC-016]]
 === DEC-016: Keep output and configuration composition deterministic
 
-Status: retained direction. Independent workspace views and configuration
-includes are not implemented.
+Status: retained direction. Independent workspace views are not implemented;
+configuration intentionally remains one file without includes.
 
 DRM tracks scanout and frame timing per output. The workspace stack follows
 the primary output rather than belonging to each connector. If outputs gain
@@ -512,6 +512,6 @@ and fallback policy rather than incidental connection order.
 
 Nagi reads one configuration file and rejects duplicate top-level blocks.
 Order matters within a block: the first matching output rule wins, while
-matching window rules contribute properties in declaration order. Any future
-include mechanism should preserve these distinctions and define expansion
-order rather than silently merging duplicate sections.
+matching window rules contribute properties in declaration order. Keeping one
+file avoids a second composition and expansion model; split configuration is
+not part of the project scope.

@@ -324,9 +324,12 @@ outputs {
 }
 ----
 
-Nagi drives *one desktop output at a time* on the primary GPU. In the example,
-DP-1 is tried first. If no compatible scanout path is available, Nagi tries
-eDP-1. Unlisted desktop outputs are eligible after listed ones. Use
+Nagi can scan out several outputs on the primary GPU, but they share one
+workspace view. The primary output owns layout, input coordinates and panels;
+secondary outputs render the same workspace projection without independent
+workspace selection. In the example, DP-1 is tried first. If no compatible
+scanout path is available, Nagi tries eDP-1. Unlisted desktop outputs are
+eligible after listed ones. Use
 `output HDMI-A-1 { off; }` to exclude a connector. `off` must stand alone.
 Startup needs one usable output. A device error or an ambiguous KMS test
 failure at startup is not treated as an incompatible display.
