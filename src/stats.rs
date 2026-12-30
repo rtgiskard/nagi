@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::Serialize;
 
 pub(crate) fn percentile(samples: &[u64], percent: usize) -> u64 {
     let rank = samples.len().saturating_mul(percent).div_ceil(100).max(1);
@@ -24,6 +24,23 @@ impl Default for Samples {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct Summary {
+    pub count: usize,
+    pub dropped: u64,
+    #[serde(flatten)]
+    pub distribution: Option<Distribution>,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Distribution {
+    pub min: u64,
+    pub p50: u64,
+    pub p95: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
 impl Samples {
     pub(crate) fn count(&self) -> u64 {
         self.micros.len() as u64 + self.dropped
@@ -36,16 +53,20 @@ impl Samples {
         }
     }
 
-    pub(crate) fn report(&mut self) -> Value {
+    pub(crate) fn report(&mut self) -> Summary {
         let samples = &mut self.micros;
-        if samples.is_empty() {
-            return json!({"count": 0, "dropped": self.dropped});
-        }
         samples.sort_unstable();
-        json!({"count": samples.len(), "dropped": self.dropped,
-            "min": samples[0], "p50": percentile(samples, 50),
-            "p95": percentile(samples, 95), "p99": percentile(samples, 99),
-            "max": samples.last()})
+        Summary {
+            count: samples.len(),
+            dropped: self.dropped,
+            distribution: (!samples.is_empty()).then(|| Distribution {
+                min: samples[0],
+                p50: percentile(samples, 50),
+                p95: percentile(samples, 95),
+                p99: percentile(samples, 99),
+                max: samples[samples.len() - 1],
+            }),
+        }
     }
 }
 
@@ -60,7 +81,7 @@ mod tests {
             samples.record(Duration::from_micros(n as u64));
         }
         samples.record(Duration::ZERO);
-        let report = samples.report();
+        let report = serde_json::json!(samples.report());
         assert_eq!(report["min"], 1);
         assert_eq!(report["p50"], LIMIT / 2);
         assert_eq!(report["dropped"], 1);

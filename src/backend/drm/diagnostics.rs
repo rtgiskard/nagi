@@ -1,16 +1,38 @@
-use std::{ffi::CStr, path::PathBuf};
+use std::{ffi::CStr, path::PathBuf, time::Duration};
 
-use serde_json::{Value, json};
 use smithay::{
     backend::{
         drm::DrmDevice,
         egl::{EGLDevice, ffi::egl},
         renderer::gles::{GlesRenderer, ffi},
+        session::Session,
     },
-    reexports::drm::{Device as _, control::Device as _},
+    reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        drm::{Device as _, control::Device as _},
+    },
 };
 
-use super::{Active, Backend, Monitor, Nagi, OutputSlot, Scanout, Session, stats::Stats};
+use super::{Active, Backend, Monitor, Nagi, OutputSlot, stats::Stats};
+use crate::{
+    config,
+    protocol::nagi_shell::nagi_diagnostics_v1::{
+        CursorMode, Failure, Kms, LinkStatus, NagiDiagnosticsV1,
+    },
+};
+
+impl From<config::CursorMode> for CursorMode {
+    fn from(mode: config::CursorMode) -> Self {
+        match mode {
+            config::CursorMode::Auto => Self::Auto,
+            config::CursorMode::Hardware => Self::Hardware,
+            config::CursorMode::Software => Self::Software,
+        }
+    }
+}
 
 // Capture driver strings once, while the renderer is being initialized. A
 // diagnostic request must not make a GL context current or probe connectors.
@@ -56,67 +78,102 @@ impl Gpu {
 }
 
 impl Active {
-    fn output_info(&self) -> Option<Value> {
-        let monitor = &self.primary_slot()?.monitor;
-        let mut info = monitor.snapshot();
-        info["link_status"] = json!(self.link_status(monitor));
-        Some(info)
-    }
-
-    fn output_infos(&self) -> Vec<Value> {
-        self.slots
-            .values()
-            .map(|slot| {
-                let monitor = &slot.monitor;
-                let mut info = monitor.snapshot();
-                info["link_status"] = json!(self.link_status(monitor));
-                info
-            })
-            .collect()
-    }
-
-    fn link_status(&self, monitor: &Monitor) -> Option<&'static str> {
+    fn link_status(&self, monitor: &Monitor) -> Option<LinkStatus> {
         if !self.device.is_active() {
             return None;
         }
         let property = monitor.link_property?;
         let values = self.device.get_properties(monitor.target.connector).ok()?;
         match values.into_iter().find(|(p, _)| *p == property)?.1 {
-            0 => Some("good"),
-            1 => Some("bad"),
+            0 => Some(LinkStatus::Good),
+            1 => Some(LinkStatus::Bad),
             _ => None,
         }
     }
 }
 
 impl Nagi {
-    pub(crate) fn drm_query(&self, outputs: bool) -> Value {
-        let Some(Backend::Drm(direct)) = &self.backend else {
-            unreachable!()
-        };
-        let active = direct
-            .active
-            .as_ref()
-            .expect("IPC starts after DRM initialization");
-        let output = active.output_info();
-        if outputs {
-            return json!({"outputs": Value::Array(active.output_infos())});
-        }
-        let gpu = &active.gpu;
-        let size = active.device.cursor_size();
-        json!({
-            "seat": direct.card.session.seat(), "active": active.device.is_active(),
-            "gpu": {"card": gpu.card, "render_node": gpu.render_node,
-                "driver": gpu.driver, "egl_vendor": gpu.vendor, "gles_renderer": gpu.renderer,
-                "kms": if active.device.is_atomic() {"atomic"} else {"legacy"},
-                "cursor_size": [size.w, size.h]},
-            "output": output,
-            "cursor_requested": format!("{:?}", direct.config.drm.cursor).to_ascii_lowercase(),
-            "scanout": active.primary_slot().and_then(|slot| slot.scanout.as_ref()).map(Scanout::diagnostics),
-        })
+    pub(crate) fn stats_pending(&mut self) -> bool {
+        self.direct().stats_pending
     }
 
-    pub(crate) fn start_stats(&mut self) {
+    pub(crate) fn publish_drm(&self, resource: &NagiDiagnosticsV1, cookie: u32, outputs: bool) {
+        let Some(Backend::Drm(direct)) = &self.backend else {
+            unreachable!("diagnostics is advertised only on DRM")
+        };
+        let Some(active) = &direct.active else {
+            return resource.failed(cookie, Failure::Unavailable);
+        };
+        let publish = |monitor: &Monitor| {
+            let link = active.link_status(monitor).unwrap_or(LinkStatus::Unknown);
+            monitor.publish_info(resource, link);
+        };
+        if outputs {
+            for slot in active.slots.values() {
+                publish(&slot.monitor);
+            }
+        } else {
+            let gpu = &active.gpu;
+            let size = active.device.cursor_size();
+            resource.gpu(
+                direct.card.session.seat(),
+                active.device.is_active().into(),
+                gpu.card.to_string_lossy().into_owned(),
+                gpu.render_node
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                gpu.driver.clone(),
+                gpu.vendor.clone(),
+                gpu.renderer.clone(),
+                if active.device.is_atomic() {
+                    Kms::Atomic
+                } else {
+                    Kms::Legacy
+                },
+                size.w,
+                size.h,
+                direct.config.drm.cursor.into(),
+            );
+            if let Some(slot) = active.primary_slot() {
+                publish(&slot.monitor);
+                if let Some(scanout) = &slot.scanout {
+                    scanout.publish_info(resource);
+                }
+            }
+        }
+        resource.done(cookie);
+    }
+
+    // Reserve the one recorder across warmup, even before a monitor is chosen.
+    // Each diagnostics object owns and unregisters its timer on cancellation.
+    pub(crate) fn schedule_stats(
+        &mut self,
+        warmup: Duration,
+        duration: Duration,
+        mut finish: impl FnMut(&mut Self) + 'static,
+    ) -> crate::Result<RegistrationToken> {
+        let mut warming = !warmup.is_zero();
+        let delay = if warming { warmup } else { duration };
+        let timer =
+            self.events
+                .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                    if warming {
+                        warming = false;
+                        state.start_stats();
+                        return TimeoutAction::ToDuration(duration);
+                    }
+                    state.direct().stats_pending = false;
+                    finish(state);
+                    TimeoutAction::Drop
+                })?;
+        self.direct().stats_pending = true;
+        if warmup.is_zero() {
+            self.start_stats();
+        }
+        Ok(timer)
+    }
+
+    fn start_stats(&mut self) {
         if let Some(slot) = self
             .direct()
             .active
@@ -128,28 +185,29 @@ impl Nagi {
     }
 
     pub(crate) fn cancel_stats(&mut self) {
+        self.direct().stats_pending = false;
         if let Some(active) = self.direct().active.as_mut() {
             take_measurement(active.slots.values_mut());
         }
     }
 
-    pub(crate) fn finish_stats(&mut self) -> Value {
+    pub(crate) fn publish_stats(&mut self, resource: &NagiDiagnosticsV1, cookie: u32) {
         let Some((monitor, stats)) = self
             .direct()
             .active
             .as_mut()
             .and_then(|a| take_measurement(a.slots.values_mut()))
         else {
-            return json!({"error": "measured DRM output is unavailable"});
+            return resource.failed(cookie, Failure::Unavailable);
         };
-        let mut report = stats.report();
-        report["output_at_end"] = monitor.snapshot();
-        report
+        stats.publish(resource);
+        monitor.publish_info(resource, LinkStatus::Unknown);
+        resource.done(cookie);
     }
 }
 
-// IPC permits one measurement. The slot owns it across primary changes;
-// retirement ends it even if a new monitor reuses the same connector name.
+// The diagnostics measurement owns its slot across primary changes; retirement
+// ends it even if a new monitor reuses the same connector name.
 fn take_measurement<'a, M: 'a>(
     mut slots: impl Iterator<Item = &'a mut OutputSlot<M>>,
 ) -> Option<(&'a M, Box<Stats>)> {

@@ -168,6 +168,7 @@ pub struct Direct {
     config: BackendConfig,
     // Drop scanout and restore KMS before returning the lease to libseat.
     active: Option<Active>,
+    stats_pending: bool,
     card: Card,
 }
 
@@ -234,6 +235,7 @@ pub(super) fn init(
         devices: devices::Devices::default(),
         config,
         active: None,
+        stats_pending: false,
         card,
     })));
     initialize_direct(state)
@@ -327,7 +329,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         return Err("no enabled, usable output on the primary DRM card".into());
     }
     state.draw_direct()?;
-    crate::ipc::listen(state)
+    Ok(())
 }
 
 impl<M> OutputSlot<M> {

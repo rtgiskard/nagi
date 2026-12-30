@@ -150,7 +150,6 @@ impl Group for BTreeMap<String, String> {
             "WAYLAND_DISPLAY"
                 | "WAYLAND_SOCKET"
                 | "DISPLAY"
-                | "NAGI_SOCKET"
                 | "XDG_RUNTIME_DIR"
                 | "XDG_ACTIVATION_TOKEN"
                 | "DESKTOP_STARTUP_ID"
@@ -388,7 +387,6 @@ mod tests {
             "WAYLAND_DISPLAY",
             "WAYLAND_SOCKET",
             "DISPLAY",
-            "NAGI_SOCKET",
             "XDG_RUNTIME_DIR",
             "XDG_ACTIVATION_TOKEN",
             "DESKTOP_STARTUP_ID",

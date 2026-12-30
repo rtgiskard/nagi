@@ -1,5 +1,11 @@
-use crate::stats::Samples;
-use serde_json::{Value, json};
+use crate::{
+    protocol::nagi_shell::nagi_diagnostics_v1::{
+        self as wire, Counter, NagiDiagnosticsV1, PlaneSet, Series,
+    },
+    stats::Samples,
+};
+#[cfg(test)]
+use serde_json::json;
 use smithay::utils::{Clock, Monotonic};
 use std::time::Duration;
 
@@ -23,21 +29,25 @@ pub(super) struct Planes {
 }
 
 impl Planes {
-    pub fn snapshot(self) -> Value {
-        let cursor = match self.cursor {
-            CursorPath::Hardware => "hardware",
-            CursorPath::Software => "software",
-            CursorPath::Absent => "absent",
-        };
-        json!({
-            "primary": if self.swapchain.is_some() {"composited"} else {"direct"},
-            "buffer_format": self.swapchain.map(|f| format!("{:?}",f.code)),
-            "modifier": self.swapchain.map(|f| match f.modifier {
-                smithay::backend::allocator::Modifier::Invalid => "implicit".to_owned(),
-                modifier => format!("{:#x}", u64::from(modifier)),
-            }),
-            "cursor": cursor,
-            "overlays":self.overlays})
+    fn modifier(self) -> Option<String> {
+        self.swapchain.map(|f| match f.modifier {
+            smithay::backend::allocator::Modifier::Invalid => "implicit".to_owned(),
+            modifier => format!("{:#x}", u64::from(modifier)),
+        })
+    }
+
+    pub(super) fn publish(self, resource: &NagiDiagnosticsV1, set: PlaneSet) {
+        resource.planes(
+            set,
+            self.swapchain.map(|f| format!("{:?}", f.code)),
+            self.modifier(),
+            match self.cursor {
+                CursorPath::Hardware => wire::CursorPath::Hardware,
+                CursorPath::Software => wire::CursorPath::Software,
+                CursorPath::Absent => wire::CursorPath::Absent,
+            },
+            self.overlays as u32,
+        );
     }
 }
 
@@ -170,7 +180,76 @@ impl Stats {
         }
     }
 
-    pub fn report(mut self) -> Value {
+    pub(super) fn publish(mut self, resource: &NagiDiagnosticsV1) {
+        for (kind, value) in [
+            (
+                Counter::DurationUs,
+                (now() - self.started).as_micros() as u64,
+            ),
+            (Counter::Draws, self.draws),
+            (Counter::RenderAttempts, self.attempts),
+            (Counter::NoDamage, self.no_damage),
+            (Counter::Queued, self.queued),
+            (Counter::Presented, self.presented),
+            (Counter::Abandoned, self.abandoned),
+            (Counter::InFlight, self.pending.is_some().into()),
+            (Counter::ScanoutResets, self.resets),
+            (Counter::Captures, self.captures as u64),
+            (Counter::SyncWaits, self.wait.count()),
+            (Counter::CursorFallbacks, self.retries_cursor),
+            (Counter::VrrFallbacks, self.retries_vrr),
+            (Counter::MissingTimestamps, self.missing_time),
+            (Counter::NonmonotonicTimestamps, self.nonmonotonic),
+            (Counter::FlipBeforeQueueReturn, self.before_queue_return),
+            (Counter::SequenceDelta, self.sequence_delta),
+            (Counter::PrimaryDirect, self.direct),
+            (Counter::PrimaryComposited, self.presented - self.direct),
+            (Counter::CursorHardware, self.hardware),
+            (Counter::CursorSoftware, self.software),
+            (
+                Counter::CursorAbsent,
+                self.presented - self.hardware - self.software,
+            ),
+            (Counter::OverlayFrames, self.overlays),
+        ] {
+            resource.metric(kind, (value >> 32) as u32, value as u32);
+        }
+        for (kind, samples) in [
+            (Series::Prepare, &mut self.prepare),
+            (Series::Capture, &mut self.capture),
+            (Series::Render, &mut self.render),
+            (Series::SyncWait, &mut self.wait),
+            (Series::Queue, &mut self.queue),
+            (Series::DrawToQueue, &mut self.draw_to_queue),
+            (Series::QueueToFlip, &mut self.queue_to_flip),
+            (Series::QueueToEvent, &mut self.queue_to_event),
+            (Series::FlipDispatch, &mut self.dispatch),
+            (Series::EventLead, &mut self.event_lead),
+            (Series::PresentationInterval, &mut self.interval),
+        ] {
+            let summary = samples.report();
+            let d = summary.distribution.unwrap_or_default();
+            resource.timing(
+                kind,
+                summary.count as u32,
+                (summary.dropped >> 32) as u32,
+                summary.dropped as u32,
+                (d.min >> 32) as u32,
+                d.min as u32,
+                (d.p50 >> 32) as u32,
+                d.p50 as u32,
+                (d.p95 >> 32) as u32,
+                d.p95 as u32,
+                (d.p99 >> 32) as u32,
+                d.p99 as u32,
+                (d.max >> 32) as u32,
+                d.max as u32,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub fn report(mut self) -> serde_json::Value {
         let elapsed = now() - self.started;
         json!({
             "duration_ms": elapsed.as_micros() as f64 / 1000.,

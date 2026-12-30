@@ -127,7 +127,6 @@ impl Nagi {
         frame: FrameOutcome,
     ) -> crate::Result<()> {
         // A redraw without damage is still a sample of the latest layout.
-        self.subscriptions.flush_drag();
         // Inspection-backed event streams use the shell done barrier as their
         // redraw sample trigger, including geometry-only changes.
         self.nagi_shell.changed();

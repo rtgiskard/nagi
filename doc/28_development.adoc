@@ -113,8 +113,9 @@ image in a standalone buffer to verify that interior interpolation matches.
 [[drm-diagnostics]]
 == Inspecting a running DRM session
 
-Use the link:10_desktop.adoc#_inspecting_the_desktop[IPC socket of the direct session].
-These commands neither start a session nor take control of a seat.
+Run these commands with `WAYLAND_DISPLAY` set to the direct session's display.
+They use the typed `nagi_diagnostics_v1` interface and neither start a session
+nor take control of a seat.
 
 [source,sh]
 ----

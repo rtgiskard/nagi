@@ -1,87 +1,6 @@
-use crate::{ipc::DesktopQuery, layout::WindowView, state::Nagi};
-use serde::{Serialize, Serializer};
+use crate::{layout::WindowView, state::Nagi};
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 
-// Queries and streams use the same borrowed views. Encode each row directly
-// into the bounded response rather than building a second desktop in JSON.
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Catalog<'a> {
-    Windows(Windows<'a>),
-    Workspaces(Workspaces<'a>),
-    FocusedWindow(Option<Window<'a>>),
-    #[serde(untagged)]
-    Snapshot {
-        windows: Windows<'a>,
-        workspaces: Workspaces<'a>,
-    },
-}
-
-struct Windows<'a>(&'a Nagi);
-struct Workspaces<'a>(&'a Nagi);
-struct Window<'a>(&'a Nagi, WindowView);
-
-impl Nagi {
-    pub(crate) fn desktop_snapshot(&self) -> impl Serialize + '_ {
-        Catalog::Snapshot {
-            windows: Windows(self),
-            workspaces: Workspaces(self),
-        }
-    }
-
-    pub(crate) fn desktop_query(&self, query: DesktopQuery) -> impl Serialize + '_ {
-        match query {
-            DesktopQuery::Windows => Catalog::Windows(Windows(self)),
-            DesktopQuery::Workspaces => Catalog::Workspaces(Workspaces(self)),
-            DesktopQuery::FocusedWindow => Catalog::FocusedWindow(
-                self.focused_window()
-                    .and_then(|_| self.scene.layout.focused_view())
-                    .map(|entry| Window(self, entry)),
-            ),
-        }
-    }
-}
-
-impl Serialize for Workspaces<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Row {
-            active: bool,
-            index: usize,
-            selected_window_id: Option<u64>,
-            window_count: usize,
-        }
-
-        serializer.collect_seq(self.0.scene.layout.workspaces().map(|ws| Row {
-            active: ws.active,
-            index: ws.index,
-            selected_window_id: ws.selected().map(|id| id.0),
-            window_count: ws.len(),
-        }))
-    }
-}
-
-impl Serialize for Windows<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(None)?;
-        for ws in self.0.scene.layout.workspaces() {
-            for entry in ws.windows() {
-                seq.serialize_element(&Window(self.0, entry))?;
-            }
-        }
-        seq.end()
-    }
-}
-
-impl Serialize for Window<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0
-            .with_window_row(&self.1, |row| row.serialize(serializer))
-    }
-}
-
-#[derive(Serialize)]
 pub(crate) struct WindowRow<'a> {
     pub app_id: Option<&'a str>,
     pub column: Option<usize>,
@@ -113,7 +32,6 @@ pub(crate) struct WindowRow<'a> {
     pub target: Option<[f64; 4]>,
     pub title: Option<&'a str>,
     pub urgent: bool,
-    pub workspace: usize,
 }
 
 impl Nagi {
@@ -169,7 +87,6 @@ impl Nagi {
                 target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
                 title: role.title.as_deref(),
                 urgent: state.urgent_since.is_some(),
-                workspace: entry.workspace,
             })
         })
     }

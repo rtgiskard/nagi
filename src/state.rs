@@ -26,7 +26,6 @@ pub struct Nagi {
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
     pub events: LoopHandle<'static, Self>,
-    pub(crate) subscriptions: crate::ipc::Subscriptions,
     pub(crate) nagi_shell: crate::protocol::nagi_shell::Shell,
     pub frame_clock: crate::backend::FrameClock,
     pub(crate) output_frame_clocks:
@@ -69,7 +68,6 @@ pub struct Nagi {
 
 impl Nagi {
     pub(crate) fn desktop_changed(&mut self) {
-        self.subscriptions.changed();
         self.nagi_shell.changed();
     }
 
@@ -126,7 +124,6 @@ impl Nagi {
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
             events: event_loop.handle(),
-            subscriptions: Default::default(),
             nagi_shell: Default::default(),
             frame_clock: Default::default(),
             output_frame_clocks: Default::default(),

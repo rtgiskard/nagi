@@ -14,6 +14,7 @@ use crate::{
     Result,
     config::outputs::{Mode as RequestedMode, Outputs, Position, Rule},
     output::OutputId,
+    protocol::nagi_shell::nagi_diagnostics_v1::{LinkStatus, NagiDiagnosticsV1},
     state::Nagi,
 };
 
@@ -461,24 +462,38 @@ impl Target {
 }
 
 impl Monitor {
-    pub(super) fn snapshot(&self) -> serde_json::Value {
+    pub(super) fn publish_info(&self, resource: &NagiDiagnosticsV1, link: LinkStatus) {
         let t = &self.target;
-        let mode = Mode::from(t.mode);
-        let size = t
-            .transform
-            .transform_size(mode.size)
-            .to_f64()
-            .to_logical(t.scale);
-        serde_json::json!({
-            "name": t.name, "identity": t.identity.as_ref().map(|id| &id.name),
-            "connector_id": u32::from(t.connector), "crtc": u32::from(t.crtc),
-            "requested_mode": t.requested.map(|m| serde_json::json!({"size": m.size, "refresh_mhz": m.refresh_mhz})),
-            "mode_fallback": t.fallback, "size": t.mode.size(), "refresh_mhz": mode.refresh,
-            "physical_mm": t.size, "logical_size": [size.w, size.h],
-            "position": [t.position.x, t.position.y], "scale": t.scale,
-            "transform": format!("{:?}", t.transform), "vrr_requested": t.variable_refresh_rate,
-        })
+        resource.output(
+            t.name.clone(),
+            t.identity.as_ref().map(|id| id.name.clone()),
+            t.connector.into(),
+            t.crtc.into(),
+            t.fallback.into(),
+            t.variable_refresh_rate.into(),
+            link,
+        );
+        let (width, height) = t.mode.size();
+        resource.geometry(
+            width.into(),
+            height.into(),
+            Mode::from(t.mode).refresh,
+            t.size.0,
+            t.size.1,
+            t.position.x,
+            t.position.y,
+            (t.scale * 120.).round() as u32,
+            t.transform.into(),
+        );
+        if let Some(mode) = t.requested {
+            resource.requested_mode(
+                mode.size.0.into(),
+                mode.size.1.into(),
+                mode.refresh_mhz.unwrap_or(0),
+            );
+        }
     }
+
     pub(super) fn update(&mut self, candidate: Candidate) -> bool {
         let old = Mode::from(self.target.mode);
         self.target = candidate.target;

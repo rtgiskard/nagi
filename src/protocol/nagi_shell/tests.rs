@@ -123,6 +123,7 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 assert!(flags.contains(shell::Capability::Workspaces | shell::Capability::Focus));
                 assert!(flags.contains(shell::Capability::Control));
                 assert!(flags.contains(shell::Capability::Inspection));
+                assert!(!flags.contains(shell::Capability::Diagnostics));
                 assert!(!flags.contains(shell::Capability::Overview));
                 Event::Capabilities
             }

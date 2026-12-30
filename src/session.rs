@@ -1,7 +1,7 @@
 #[cfg(feature = "xwayland")]
 pub(crate) mod xwayland;
 
-use crate::{Nagi, Result, backend, config, finish_dispatch, ipc, session_env, stop};
+use crate::{Nagi, Result, backend, config, finish_dispatch, session_env, stop};
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     low_level::{pipe, unregister},
@@ -54,9 +54,6 @@ pub(crate) fn run(
     #[cfg(feature = "xwayland")]
     let xwayland = xwayland::available(state, config.xwayland);
     backend::init(events, state, false, config.backend)?;
-    if !state.direct_session() {
-        ipc::listen(state)?;
-    }
     let mut session = Session::new(state, startup, command)?;
     #[cfg(feature = "xwayland")]
     if xwayland {

@@ -10,7 +10,6 @@ pub(crate) struct WorkspaceView<'a> {
 
 pub(crate) struct WindowView {
     pub id: WindowId,
-    pub workspace: usize,
     pub tile: Option<(usize, usize)>,
     pub column_display: Option<super::ColumnDisplay>,
     pub target: Option<Rectangle<f64, Logical>>,
@@ -41,6 +40,7 @@ impl LayoutState {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn focused_view(&self) -> Option<WindowView> {
         let ws = &self.workspace();
         let column = ws.focused_column;
@@ -85,7 +85,6 @@ impl WorkspaceView<'_> {
         });
         WindowView {
             id: col.tiles[row].id,
-            workspace: self.index,
             tile: Some((column + 1, row + 1)),
             column_display: Some(col.display),
             target,
@@ -95,7 +94,6 @@ impl WorkspaceView<'_> {
     fn floating(&self, item: &super::Floating) -> WindowView {
         WindowView {
             id: item.tile.id,
-            workspace: self.index,
             tile: None,
             column_display: None,
             target: self.active.then_some(item.rect),
@@ -158,7 +156,6 @@ mod tests {
         let focus = l.focused_view().unwrap();
         assert_eq!(focus.id, id(2));
         assert_eq!(focus.tile, None);
-        assert_eq!(focus.workspace, 2);
         assert_eq!(focus.target.unwrap().loc.x, 316.);
         for (n, ws) in (1..=3).zip(l.workspaces()) {
             assert_eq!(ws.selected(), Some(id(n)));
@@ -168,7 +165,6 @@ mod tests {
             assert_eq!(item.target.is_some(), n == 2);
         }
         l.remove_window(id(1));
-        assert_eq!(l.focused_view().unwrap().workspace, 1);
         assert_eq!(l.workspaces().last().unwrap().selected(), Some(id(3)));
     }
 }

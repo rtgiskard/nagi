@@ -326,7 +326,6 @@ mod tests {
                 .eq([1, 3, 4].map(|n| Some(id(n))))
         );
         assert!(l.focus_hidden_window(id(4)));
-        assert_eq!(l.focused_view().unwrap().workspace, 3);
         assert!(l.switch_workspace(Up, Focus));
         assert_eq!(l.focused_window(), Some(id(3)));
         assert!(l.switch_workspace(Down, Focus));
@@ -474,7 +473,6 @@ mod tests {
         assert!(!l.switch_workspace(Up, Focus));
         assert_eq!(l.workspaces().count(), 1);
         l.insert_window(id(1), Limits::default());
-        assert_eq!(l.focused_view().unwrap().workspace, 2);
         assert!(!l.switch_workspace(index(1), Window));
         l.insert_window(id(2), Limits::default());
         assert!(l.switch_workspace(Up, Column));
@@ -489,13 +487,10 @@ mod tests {
         assert!(l.switch_workspace(index(1), Focus));
         assert!(!l.switch_workspace(Up, Focus));
         assert!(l.focus_hidden_window(id(1)));
-        assert_eq!(l.focused_view().unwrap().workspace, 3);
         assert!(l.switch_workspace(index(1), Window));
-        assert_eq!(l.focused_view().unwrap().workspace, 2);
         assert!(l.switch_workspace(index(3), Focus));
         assert_eq!(l.focused_window(), Some(id(2)));
         l.remove_window(id(1));
-        assert_eq!(l.focused_view().unwrap().workspace, 2);
         l.remove_window(id(2));
         assert_eq!(l.workspaces().count(), 1);
         assert!(!l.switch_workspace(Up, Focus));
@@ -578,7 +573,7 @@ mod tests {
         assert!(!l.switch_workspace(index(5), Focus));
         assert!(l.switch_workspace(index(4), Focus));
         let focus = l.focused_view().unwrap();
-        assert_eq!((focus.id, focus.workspace), (id(4), 3));
+        assert_eq!(focus.id, id(4));
         assert!(
             l.workspaces()
                 .map(|ws| ws.selected())

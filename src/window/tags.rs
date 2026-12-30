@@ -96,7 +96,7 @@ impl Nagi {
         }
         let policy_changed = self.scene.windows.rules.depends_on_tags()
             && self.scene.windows.refresh_policy(id, floating);
-        self.subscriptions.changed();
+        self.desktop_changed();
         if policy_changed {
             self.invalidate_scene();
             self.request_redraw();

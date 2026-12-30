@@ -128,14 +128,12 @@ fn finish_dispatch(state: &mut Nagi) {
     if let Err(error) = state.display_handle.flush_clients() {
         state.fail(error.into());
     }
-    state.publish_desktop();
 }
 
 fn session_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_SOCKET")
-        .env_remove("NAGI_SOCKET")
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID")
         .env("WAYLAND_DISPLAY", &state.socket_name)

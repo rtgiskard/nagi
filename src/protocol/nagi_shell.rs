@@ -42,9 +42,11 @@ where
     display.create_global::<D, NagiShellV1, _>(1, ())
 }
 
+mod diagnostics;
 mod inspect;
 
 use nagi_control_v1::{self as control, NagiControlV1, Status};
+use nagi_diagnostics_v1::NagiDiagnosticsV1;
 use nagi_inspect_v1::NagiInspectV1;
 use nagi_shell_v1::Capability;
 use nagi_toplevel_v1::State as ToplevelState;
@@ -67,6 +69,7 @@ fn capabilities() -> Capability {
 #[derive(Default)]
 pub(crate) struct Shell {
     subscriptions: Vec<Subscription>,
+    measurement: Option<diagnostics::Measurement>,
     pending: bool,
 }
 
@@ -85,6 +88,7 @@ struct Subscription {
     shell: NagiShellV1,
     control: Option<NagiControlV1>,
     inspection: Option<NagiInspectV1>,
+    diagnostics: Option<NagiDiagnosticsV1>,
     inspection_serial: u32,
     serial: u32,
     focus: Option<WindowId>,
@@ -326,6 +330,9 @@ impl Subscription {
         if let Some(inspection) = self.inspection.take() {
             inspection.removed();
         }
+        if let Some(diagnostics) = self.diagnostics.take() {
+            diagnostics.removed();
+        }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             item.removed();
         }
@@ -343,6 +350,9 @@ impl Subscription {
         }
         if let Some(inspection) = self.inspection {
             let _ = handle.destroy_object::<Nagi>(&inspection.id());
+        }
+        if let Some(diagnostics) = self.diagnostics {
+            let _ = handle.destroy_object::<Nagi>(&diagnostics.id());
         }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
@@ -387,11 +397,14 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             shell.post_error(0u32, "shell subscription limit reached");
             return;
         }
-        shell.capabilities(capabilities());
+        let mut flags = capabilities();
+        flags.set(Capability::Diagnostics, state.direct_session());
+        shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
             control: None,
             inspection: None,
+            diagnostics: None,
             inspection_serial: 0,
             serial: 0,
             focus: None,
@@ -418,6 +431,23 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            nagi_shell_v1::Request::Diagnostics { diagnostics } => {
+                let diagnostics = data_init.init(diagnostics, ());
+                if !state.direct_session() {
+                    shell.post_error(0u32, "diagnostics capability not advertised");
+                    return;
+                }
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if sub.diagnostics.is_some() {
+                    shell.post_error(0u32, "diagnostics object already exists");
+                } else {
+                    sub.diagnostics = Some(diagnostics);
+                }
+            }
             nagi_shell_v1::Request::Inspect { inspection } => {
                 let inspection = data_init.init(inspection, ());
                 let subscriptions = &mut state.nagi_shell.subscriptions;
@@ -457,11 +487,13 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
             }
             nagi_shell_v1::Request::Destroy => {
                 if let Some(sub) = state.nagi_shell.remove(shell) {
+                    diagnostics::cancel(state, sub.diagnostics.as_ref());
                     sub.cancel(display);
                 }
             }
             nagi_shell_v1::Request::Stop => {
                 if let Some(sub) = state.nagi_shell.remove(shell) {
+                    diagnostics::cancel(state, sub.diagnostics.as_ref());
                     sub.finish();
                 }
             }
@@ -472,7 +504,9 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
     }
 
     fn destroyed(state: &mut Self, _: ClientId, shell: &NagiShellV1, _: &()) {
-        state.nagi_shell.remove(shell);
+        if let Some(sub) = state.nagi_shell.remove(shell) {
+            diagnostics::cancel(state, sub.diagnostics.as_ref());
+        }
     }
 }
 

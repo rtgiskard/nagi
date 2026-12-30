@@ -45,14 +45,14 @@ startup {
 Each variable takes one literal string, without shell expansion. It overrides
 an inherited value for startup programs, the input method, `--command` and
 shortcut launches, not for Nagi itself or benchmarks. Do not set `DISPLAY`,
-`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `NAGI_SOCKET`,
-`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
+`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `XDG_ACTIVATION_TOKEN`,
+`DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
 here. Use the `cursor` block for cursor settings.
 
 Nagi starts the input method first, then each `spawn` in file order, then
 `--command` if supplied. Each line runs once, even if repeated. The Wayland
-and IPC sockets are ready, but Nagi does not wait for one application to
-become ready before starting the next. A failed `spawn` is reported without
+socket is ready, but Nagi does not wait for one application to become ready
+before starting the next. A failed `spawn` is reported without
 skipping later entries. If Nagi cannot launch `--command`, startup fails.
 Benchmarks do not run startup commands.
 

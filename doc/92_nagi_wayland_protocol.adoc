@@ -8,9 +8,9 @@ the `nagi msg` client. It is a design contract for the unified Wayland IPC.
 == Design status and decision
 
 Status: implementation in progress; the shell root, workspace/toplevel stream,
-workspace selection, nullable metadata, typed control dispatch, typed
-inspection snapshots, and CLI query/event-stream client are implemented.
-DRM/statistics and unsupported action commands still use the legacy path.
+workspace selection, nullable metadata, typed control and diagnostics
+dispatch, typed inspection snapshots, and the complete CLI client path are
+implemented. The old Unix compatibility transport has been removed.
 
 Nagi should expose one new compositor-specific desktop-integration protocol:
 
@@ -299,6 +299,10 @@ instead of being wrapped in a Nagi output object.
 
 |`nagi_inspect_v1`
 |One-shot typed full catalog snapshot created from the root when advertised
+
+|`nagi_diagnostics_v1`
+|Direct-session typed output and presentation diagnostics created from the root
+  when advertised
 |===
 
 Wayland resource identity is the runtime identity. An object is not recreated
@@ -776,17 +780,15 @@ The implementation sequence is:
 . Implement the `nagi_shell_v1` root, workspace and toplevel objects, lifecycle,
   and `done` semantics in Nagi.
 . Add the Wayland client path to `nagi msg` and cover query, event-stream, and
-  action confirmation. This path is implemented for typed inspection and
-  control; DRM/statistics and unsupported actions remain legacy until typed
-  interfaces exist.
+  action confirmation. This path is implemented for typed inspection, control, and direct-session
+  diagnostics. The legacy Unix transport is no longer part of the interface.
 . Add native desktop-shell clients using the same protocol.
 . Add later typed control requests only after their action and result semantics
   are stable.
 
 All migrated clients and CLI commands use this single Wayland protocol. The CLI
 may keep human-readable and `--json` presentation formats, but those formats
-are not wire formats. Explicit `NAGI_SOCKET` remains a compatibility escape
-hatch for commands not yet represented by the protocol.
+are not wire formats.
 
 == Verification requirements
 

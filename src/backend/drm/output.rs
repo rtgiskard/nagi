@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use serde_json::json;
 use smithay::{
     backend::{
         allocator::{
@@ -40,7 +39,13 @@ use super::{
     stats::{CursorPath, Planes, Stats, now},
 };
 use crate::{
-    Result, backend::FrameOutcome, config::CursorMode, protocol::presentation::collect_feedback,
+    Result,
+    backend::FrameOutcome,
+    config::CursorMode,
+    protocol::{
+        nagi_shell::nagi_diagnostics_v1::{NagiDiagnosticsV1, PlaneSet, Support},
+        presentation::collect_feedback,
+    },
     render,
 };
 
@@ -351,21 +356,31 @@ impl Scanout {
         self.dirty && self.pending.is_none()
     }
 
-    pub(crate) fn diagnostics(&self) -> serde_json::Value {
-        json!({
-            "pending": self.pending.is_some(),
-            "dirty": self.dirty,
-            "queued_planes": self.pending.as_ref().map(|(_,p)|p.snapshot()),
-            "presented_planes": self.last.map(|(p,_)|p.snapshot()),
-            "sequence": self.last.and_then(|(_,s)|s),
-            "swapchain_format": format!("{:?}",self.compositor.format()),
-            "cursor_mode": format!("{:?}", self.cursor_mode).to_ascii_lowercase(),
-            "cursor_fallback":self.cursor_failure,
-            "vrr_supported":self.vrr_support.map(|s|!matches!(s,VrrSupport::NotSupported)),
-            "vrr_fallback":self.vrr_failure,
-            "vrr_configured": self.compositor.vrr_enabled(),
-            "defer_cursor": self.defer_cursor,
-        })
+    pub(super) fn publish_info(&self, resource: &NagiDiagnosticsV1) {
+        let sequence = self.last.and_then(|(_, s)| s);
+        resource.scanout(
+            self.pending.is_some().into(),
+            self.dirty.into(),
+            sequence.is_some().into(),
+            sequence.unwrap_or(0),
+            format!("{:?}", self.compositor.format()),
+            self.cursor_mode.into(),
+            self.cursor_failure.map(str::to_owned),
+            match self.vrr_support {
+                None => Support::Unknown,
+                Some(VrrSupport::NotSupported) => Support::Unsupported,
+                Some(_) => Support::Supported,
+            },
+            self.vrr_failure.map(str::to_owned),
+            self.compositor.vrr_enabled().into(),
+            self.defer_cursor.into(),
+        );
+        if let Some((_, planes)) = &self.pending {
+            planes.publish(resource, PlaneSet::Queued);
+        }
+        if let Some((planes, _)) = self.last {
+            planes.publish(resource, PlaneSet::Presented);
+        }
     }
 
     fn submit(

@@ -78,6 +78,9 @@ impl<T: 'static> Client<T> {
         };
         client.wait(&mut queue, |client| client.changed)?;
         if !client.capabilities.contains(capability) {
+            if capability == Capability::Diagnostics {
+                return Err("DRM session required".into());
+            }
             return Err(format!("nagi_shell_v1 does not advertise {capability:?}").into());
         }
         Ok((client, queue))
@@ -94,7 +97,16 @@ impl<T: 'static> Client<T> {
         queue: &mut EventQueue<Self>,
         ready: impl Fn(&Self) -> bool,
     ) -> Result<()> {
-        let deadline = Instant::now() + TIMEOUT;
+        self.wait_for(queue, Duration::ZERO, ready)
+    }
+
+    pub(super) fn wait_for(
+        &mut self,
+        queue: &mut EventQueue<Self>,
+        measurement: Duration,
+        ready: impl Fn(&Self) -> bool,
+    ) -> Result<()> {
+        let deadline = Instant::now() + TIMEOUT + measurement;
         loop {
             queue.dispatch_pending(self)?;
             queue.flush()?;

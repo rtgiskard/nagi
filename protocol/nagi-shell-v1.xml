@@ -19,6 +19,7 @@
       <entry name="overview" value="0x80"/>
       <entry name="control" value="0x100"/>
       <entry name="inspection" value="0x200"/>
+      <entry name="diagnostics" value="0x400" summary="direct DRM session diagnostics"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -64,6 +65,13 @@
         Stopping or destroying the root also ends the inspection.
       </description>
       <arg name="inspection" type="new_id" interface="nagi_inspect_v1"/>
+    </request>
+    <request name="diagnostics">
+      <description summary="create a diagnostics object when diagnostics is advertised">
+        Only one may be live per subscription. Stopping or destroying the
+        root ends diagnostics and cancels any measurement on this object.
+      </description>
+      <arg name="diagnostics" type="new_id" interface="nagi_diagnostics_v1"/>
     </request>
   </interface>
 
@@ -408,6 +416,210 @@
       <description summary="the root subscription has stopped"/>
     </event>
     <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="nagi_diagnostics_v1" version="1">
+    <description summary="direct session output snapshots and presentation statistics">
+      Each request uses a client cookie unique among outstanding requests.
+      Replies are contiguous batches ending in done(cookie), or a single
+      failed(cookie, reason). Queries can complete during a measurement.
+      Boolean values are 0 or 1. Pairs of hi and lo words encode unsigned
+      64-bit integers, most significant word first.
+    </description>
+    <enum name="failure">
+      <entry name="unavailable" value="0" summary="card or measured output unavailable"/>
+      <entry name="invalid_interval" value="1"/>
+      <entry name="busy" value="2"/>
+      <entry name="scheduling" value="3"/>
+    </enum>
+    <enum name="kms">
+      <entry name="legacy" value="0"/>
+      <entry name="atomic" value="1"/>
+    </enum>
+    <enum name="cursor_mode">
+      <entry name="auto" value="0"/>
+      <entry name="hardware" value="1"/>
+      <entry name="software" value="2"/>
+    </enum>
+    <enum name="link_status">
+      <entry name="unknown" value="0"/>
+      <entry name="good" value="1"/>
+      <entry name="bad" value="2"/>
+    </enum>
+    <enum name="support">
+      <entry name="unknown" value="0"/>
+      <entry name="unsupported" value="1"/>
+      <entry name="supported" value="2"/>
+    </enum>
+    <enum name="plane_set">
+      <entry name="queued" value="0"/>
+      <entry name="presented" value="1"/>
+    </enum>
+    <enum name="cursor_path">
+      <entry name="absent" value="0"/>
+      <entry name="hardware" value="1"/>
+      <entry name="software" value="2"/>
+    </enum>
+    <enum name="counter">
+      <entry name="duration_us" value="0"/>
+      <entry name="draws" value="1"/>
+      <entry name="render_attempts" value="2"/>
+      <entry name="no_damage" value="3"/>
+      <entry name="queued" value="4"/>
+      <entry name="presented" value="5"/>
+      <entry name="abandoned" value="6"/>
+      <entry name="in_flight" value="7"/>
+      <entry name="scanout_resets" value="8"/>
+      <entry name="captures" value="9"/>
+      <entry name="sync_waits" value="10"/>
+      <entry name="cursor_fallbacks" value="11"/>
+      <entry name="vrr_fallbacks" value="12"/>
+      <entry name="missing_timestamps" value="13"/>
+      <entry name="nonmonotonic_timestamps" value="14"/>
+      <entry name="flip_before_queue_return" value="15"/>
+      <entry name="sequence_delta" value="16"/>
+      <entry name="primary_direct" value="17"/>
+      <entry name="primary_composited" value="18"/>
+      <entry name="cursor_hardware" value="19"/>
+      <entry name="cursor_software" value="20"/>
+      <entry name="cursor_absent" value="21"/>
+      <entry name="overlay_frames" value="22"/>
+    </enum>
+    <enum name="series">
+      <entry name="prepare" value="0"/>
+      <entry name="capture" value="1"/>
+      <entry name="render" value="2"/>
+      <entry name="sync_wait" value="3"/>
+      <entry name="queue" value="4"/>
+      <entry name="draw_to_queue" value="5"/>
+      <entry name="queue_to_flip" value="6"/>
+      <entry name="queue_to_event" value="7"/>
+      <entry name="flip_dispatch" value="8"/>
+      <entry name="event_lead" value="9"/>
+      <entry name="presentation_interval" value="10"/>
+    </enum>
+    <request name="query_outputs">
+      <description summary="one output record per published DRM connector, possibly none"/>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <request name="query_drm">
+      <description summary="gpu, optional primary output record and optional scanout">
+        No output or scanout event means that field is null. A scanout is
+        followed by at most one planes event per set; absent sets are null.
+      </description>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <request name="stats">
+      <description summary="measure the primary output selected after warmup">
+        One measurement globally, including warmup. Reply with one metric per
+        counter, one timing per series, and the measured output at completion.
+        Retirement of that output fails the request rather than retargeting.
+      </description>
+      <arg name="cookie" type="uint"/>
+      <arg name="warmup_ms" type="uint" summary="0 to 60000 inclusive"/>
+      <arg name="duration_ms" type="uint" summary="1 to 60000 inclusive"/>
+    </request>
+    <request name="destroy" type="destructor">
+      <description summary="cancel any outstanding measurement and discard this object"/>
+    </request>
+    <event name="gpu">
+      <arg name="seat" type="string"/>
+      <arg name="active" type="uint"/>
+      <arg name="card" type="string"/>
+      <arg name="render_node" type="string" allow-null="true"/>
+      <arg name="driver" type="string" allow-null="true"/>
+      <arg name="egl_vendor" type="string" allow-null="true"/>
+      <arg name="gles_renderer" type="string" allow-null="true"/>
+      <arg name="kms" type="uint" enum="kms"/>
+      <arg name="cursor_width" type="uint"/>
+      <arg name="cursor_height" type="uint"/>
+      <arg name="cursor_requested" type="uint" enum="cursor_mode"/>
+    </event>
+    <event name="output">
+      <description summary="begin an output record">
+        Followed by geometry and optionally requested_mode (absent means
+        automatic). Link status is unknown for stats, which does not probe it.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="identity" type="string" allow-null="true"/>
+      <arg name="connector_id" type="uint"/>
+      <arg name="crtc" type="uint"/>
+      <arg name="mode_fallback" type="uint"/>
+      <arg name="vrr_requested" type="uint"/>
+      <arg name="link" type="uint" enum="link_status"/>
+    </event>
+    <event name="geometry">
+      <description summary="mode, physical extent, logical position and scale">
+        Logical size is the transformed mode size divided by scale. Scale is
+        in 120ths to preserve fractional scales exactly, without 24.8 rounding.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="refresh_mhz" type="int"/>
+      <arg name="width_mm" type="uint"/>
+      <arg name="height_mm" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="scale_120" type="uint"/>
+      <arg name="transform" type="uint" enum="wl_output.transform"/>
+    </event>
+    <event name="requested_mode">
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="refresh_mhz" type="int" summary="zero if unspecified"/>
+    </event>
+    <event name="scanout">
+      <arg name="pending" type="uint"/>
+      <arg name="dirty" type="uint"/>
+      <arg name="has_sequence" type="uint" summary="zero if sequence is null"/>
+      <arg name="sequence" type="uint"/>
+      <arg name="swapchain_format" type="string"/>
+      <arg name="cursor_mode" type="uint" enum="cursor_mode"/>
+      <arg name="cursor_fallback" type="string" allow-null="true"/>
+      <arg name="vrr_supported" type="uint" enum="support"/>
+      <arg name="vrr_fallback" type="string" allow-null="true"/>
+      <arg name="vrr_configured" type="uint"/>
+      <arg name="defer_cursor" type="uint"/>
+    </event>
+    <event name="planes">
+      <arg name="set" type="uint" enum="plane_set"/>
+      <arg name="buffer_format" type="string" allow-null="true" summary="composited primary format, null for direct scanout"/>
+      <arg name="modifier" type="string" allow-null="true" summary="implicit or hexadecimal, null for direct scanout"/>
+      <arg name="cursor" type="uint" enum="cursor_path"/>
+      <arg name="overlays" type="uint"/>
+    </event>
+    <event name="metric">
+      <arg name="kind" type="uint" enum="counter"/>
+      <arg name="value_hi" type="uint"/>
+      <arg name="value_lo" type="uint"/>
+    </event>
+    <event name="timing">
+      <description summary="distribution in microseconds; ignore extrema and percentiles when count is zero"/>
+      <arg name="kind" type="uint" enum="series"/>
+      <arg name="count" type="uint"/>
+      <arg name="dropped_hi" type="uint"/>
+      <arg name="dropped_lo" type="uint"/>
+      <arg name="min_hi" type="uint"/>
+      <arg name="min_lo" type="uint"/>
+      <arg name="p50_hi" type="uint"/>
+      <arg name="p50_lo" type="uint"/>
+      <arg name="p95_hi" type="uint"/>
+      <arg name="p95_lo" type="uint"/>
+      <arg name="p99_hi" type="uint"/>
+      <arg name="p99_lo" type="uint"/>
+      <arg name="max_hi" type="uint"/>
+      <arg name="max_lo" type="uint"/>
+    </event>
+    <event name="done">
+      <arg name="cookie" type="uint"/>
+    </event>
+    <event name="failed">
+      <arg name="cookie" type="uint"/>
+      <arg name="reason" type="uint" enum="failure"/>
+    </event>
+    <event name="removed" type="destructor">
+      <description summary="root subscription stopped"/>
+    </event>
   </interface>
 
   <interface name="nagi_overview_v1" version="1">
