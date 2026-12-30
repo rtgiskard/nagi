@@ -6,15 +6,24 @@ workspaces {
     // empty-above-first #false
 }
 
+overview {
+    // zoom 0.7
+    // By default the selection uses the window's active focus-ring paint.
+    // selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+}
+
 layout {
-    gaps 8
-    struts top=0 bottom=0 left=0 right=0
-    center-focused-column always
-    animation-duration-ms 160
-    animation-curve "ease-out"
+    gaps 2
+    struts top=2 bottom=4 left=8 right=8
+    center-focused-column never
+    animation-duration-ms 416
+    animation-curve "spring"
     default-column-display normal
     preset-column-widths "28%" "40%" "50%" "70%" "100%"
     preset-window-heights "28%" "50%" "70%" "100%"
+    // insert-hint {
+    //     gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
+    // }
 }
 
 keybinds {
@@ -36,7 +45,12 @@ windows {
     // Example: style floating windows.
     // rule {
     //     match floating=#true
-    //     border { on; width 4; color "#ffc87fff"; }
+    //     border {
+    //         on
+    //         width 4
+    //         active-gradient from="#ff7043ff" to="#00bcd480" angle=90
+    //         inactive-color "#404040ac"
+    //     }
     //     shadow {
     //         on
     //         softness 24

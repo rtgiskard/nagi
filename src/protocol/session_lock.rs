@@ -218,6 +218,7 @@ impl SessionLockHandler for Nagi {
             return;
         }
         self.session_lock.pending = Some(confirmation);
+        self.dismiss_overview();
         self.session_lock.cleared.clear();
         self.screencopy.cancel();
         self.session_lock_blocked_input();

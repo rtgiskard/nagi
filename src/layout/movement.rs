@@ -108,7 +108,7 @@ mod tests {
     use crate::window::WindowId;
 
     fn layout(count: u64) -> LayoutState {
-        let mut layout = LayoutState::default();
+        let mut layout = LayoutState::centered_fixture();
         layout.set_viewport((1200., 800.).into());
         for n in 1..=count {
             layout.insert_window(WindowId::from_raw(n), Limits::default());

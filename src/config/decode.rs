@@ -336,11 +336,7 @@ impl<'a> Setting<'a> {
     }
 
     fn checked_number(self, entry: &KdlEntry, range: &RangeInclusive<f64>) -> Result<f64> {
-        let value = match entry.value() {
-            KdlValue::Integer(n) => *n as f64,
-            KdlValue::Float(n) => *n,
-            _ => return Err(error(entry.span(), "expected a number")),
-        };
+        let value = number(entry)?;
         if !range.contains(&value) {
             return Err(error(
                 entry.span(),
@@ -398,6 +394,14 @@ impl<'a> Setting<'a> {
             apply(key.value(), key.span(), entry)?;
         }
         Ok(())
+    }
+}
+
+pub(super) fn number(entry: &KdlEntry) -> Result<f64> {
+    match entry.value() {
+        KdlValue::Integer(n) => Ok(*n as f64),
+        KdlValue::Float(n) if n.is_finite() => Ok(*n),
+        _ => Err(error(entry.span(), "expected a finite number")),
     }
 }
 

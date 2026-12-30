@@ -375,7 +375,11 @@ mod tests {
     use crate::window::WindowId;
 
     fn stack(count: u64) -> LayoutState {
-        let mut layout = LayoutState::default();
+        use crate::layout::Width::Proportion;
+        let mut layout = LayoutState::centered_fixture();
+        let thirds = &[Proportion(1. / 3.), Proportion(0.5), Proportion(2. / 3.)];
+        layout.options.preset_column_widths = std::borrow::Cow::Borrowed(thirds);
+        layout.options.preset_window_heights = std::borrow::Cow::Borrowed(thirds);
         layout.set_viewport((1232., 800.).into());
         for n in 1..=count {
             layout.insert_window(WindowId::from_raw(n), Limits::default());

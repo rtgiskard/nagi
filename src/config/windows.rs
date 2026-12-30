@@ -6,6 +6,7 @@ use regex_automata::{
 };
 
 use super::decode::{Decoder, Setting, duplicate, error, string};
+use super::paint::Paint;
 use crate::window::Tag;
 
 #[derive(Debug, PartialEq)]
@@ -56,7 +57,8 @@ impl std::str::FromStr for WindowColor {
 pub(crate) struct Border {
     pub enabled: bool,
     pub width: f32,
-    pub color: WindowColor,
+    pub active: Paint,
+    pub inactive: Paint,
 }
 
 impl Default for Border {
@@ -64,28 +66,31 @@ impl Default for Border {
         Self {
             enabled: false,
             width: 2.0,
-            color: WindowColor([0.8, 0.8, 0.85, 1.0]),
+            active: super::paint::DEFAULTS.active,
+            inactive: Paint::Solid(INACTIVE),
         }
     }
 }
+
+const INACTIVE: WindowColor = WindowColor([64. / 255., 64. / 255., 64. / 255., 172. / 255.]);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FocusRing {
     pub enabled: bool,
     pub width: f32,
-    pub active_color: WindowColor,
+    pub active: Paint,
     pub inactive_color: WindowColor,
-    pub urgent_color: WindowColor,
+    pub urgent: Paint,
 }
 
 impl Default for FocusRing {
     fn default() -> Self {
         Self {
             enabled: false,
-            width: 2.0,
-            active_color: WindowColor([0.45, 0.7, 1.0, 1.0]),
-            inactive_color: WindowColor([0.32, 0.34, 0.4, 1.0]),
-            urgent_color: WindowColor([1.0, 0.36, 0.32, 1.0]),
+            width: 1.0,
+            active: super::paint::DEFAULTS.active,
+            inactive_color: INACTIVE,
+            urgent: Paint::Solid(WindowColor([1.0, 0.36, 0.32, 1.0])),
         }
     }
 }
@@ -207,14 +212,17 @@ impl Windows {
 struct BorderRule {
     enabled: Option<bool>,
     width: Option<f32>,
-    color: Option<WindowColor>,
+    base: Option<Paint>,
+    active: Option<Paint>,
+    inactive: Option<Paint>,
 }
 
 impl BorderRule {
     fn apply(&self, border: &mut Border) {
         border.enabled = self.enabled.unwrap_or(border.enabled);
         border.width = self.width.unwrap_or(border.width);
-        border.color = self.color.unwrap_or(border.color);
+        border.active = self.active.or(self.base).unwrap_or(border.active);
+        border.inactive = self.inactive.or(self.base).unwrap_or(border.inactive);
     }
 }
 
@@ -222,18 +230,18 @@ impl BorderRule {
 struct FocusRingRule {
     enabled: Option<bool>,
     width: Option<f32>,
-    active_color: Option<WindowColor>,
+    active: Option<Paint>,
     inactive_color: Option<WindowColor>,
-    urgent_color: Option<WindowColor>,
+    urgent: Option<Paint>,
 }
 
 impl FocusRingRule {
     fn apply(&self, ring: &mut FocusRing) {
         ring.enabled = self.enabled.unwrap_or(ring.enabled);
         ring.width = self.width.unwrap_or(ring.width);
-        ring.active_color = self.active_color.unwrap_or(ring.active_color);
+        ring.active = self.active.unwrap_or(ring.active);
         ring.inactive_color = self.inactive_color.unwrap_or(ring.inactive_color);
-        ring.urgent_color = self.urgent_color.unwrap_or(ring.urgent_color);
+        ring.urgent = self.urgent.unwrap_or(ring.urgent);
     }
 }
 
@@ -328,63 +336,69 @@ impl Rule {
         if nodes.is_empty() {
             return Err(setting.invalid("expected a decoration setting"));
         }
+        let mut toggle = None;
+        let mut enabled = |item: Setting<'_>| {
+            if let Some(first) = toggle.replace(item.span()) {
+                return Err(duplicate(
+                    first,
+                    item.span(),
+                    "conflicting settings `on` and `off`".into(),
+                ));
+            }
+            item.flag()?;
+            Ok(Some(item.name() == "on"))
+        };
+        let length = |item: Setting<'_>| item.number(0.0..=1000.0).map(|v| Some(v as f32));
         match setting.name() {
             "border" => {
-                self.border.get_or_insert_with(BorderRule::default);
+                let border = self.border.insert(BorderRule::default());
+                decoder.visit(nodes, |_, item| {
+                    match item.name() {
+                        "on" | "off" => border.enabled = enabled(item)?,
+                        "width" => border.width = length(item)?,
+                        "color" => Paint::fallback(&mut border.base, item)?,
+                        "gradient" => border.base = Some(Paint::gradient(item)?),
+                        "active-color" => Paint::fallback(&mut border.active, item)?,
+                        "active-gradient" => border.active = Some(Paint::gradient(item)?),
+                        "inactive-color" => Paint::fallback(&mut border.inactive, item)?,
+                        "inactive-gradient" => border.inactive = Some(Paint::gradient(item)?),
+                        _ => return Err(item.unknown()),
+                    }
+                    Ok(())
+                });
             }
             "focus-ring" => {
-                self.focus_ring.get_or_insert_with(FocusRingRule::default);
+                let ring = self.focus_ring.insert(FocusRingRule::default());
+                decoder.visit(nodes, |_, item| {
+                    match item.name() {
+                        "on" | "off" => ring.enabled = enabled(item)?,
+                        "width" => ring.width = length(item)?,
+                        "active-color" => Paint::fallback(&mut ring.active, item)?,
+                        "active-gradient" => ring.active = Some(Paint::gradient(item)?),
+                        "inactive-color" => ring.inactive_color = Some(item.parse()?),
+                        "urgent-color" => Paint::fallback(&mut ring.urgent, item)?,
+                        "urgent-gradient" => ring.urgent = Some(Paint::gradient(item)?),
+                        _ => return Err(item.unknown()),
+                    }
+                    Ok(())
+                });
             }
             "shadow" => {
-                self.shadow.get_or_insert_with(ShadowRule::default);
+                let shadow = self.shadow.insert(ShadowRule::default());
+                decoder.visit(nodes, |_, item| {
+                    match item.name() {
+                        "on" | "off" => shadow.enabled = enabled(item)?,
+                        "softness" => shadow.softness = length(item)?,
+                        "spread" => shadow.spread = length(item)?,
+                        "offset" => shadow.offset = Some(shadow_offset(item)?),
+                        "color" => shadow.color = Some(item.parse()?),
+                        _ => return Err(item.unknown()),
+                    }
+                    Ok(())
+                });
             }
             _ => return Err(setting.unknown()),
         }
-        let mut toggle = None;
-        decoder.visit(nodes, |_, item| {
-            let length = || item.number(0.0..=1000.0).map(|value| value as f32);
-            match (setting.name(), item.name()) {
-                (_, "on" | "off") => {
-                    if let Some(first) = toggle.replace(item.span()) {
-                        return Err(duplicate(
-                            first,
-                            item.span(),
-                            "conflicting settings `on` and `off`".into(),
-                        ));
-                    }
-                    item.flag()?;
-                    let value = Some(item.name() == "on");
-                    match setting.name() {
-                        "border" => self.border.as_mut().unwrap().enabled = value,
-                        "focus-ring" => self.focus_ring.as_mut().unwrap().enabled = value,
-                        "shadow" => self.shadow.as_mut().unwrap().enabled = value,
-                        _ => unreachable!(),
-                    }
-                }
-                ("border", "width") => self.border.as_mut().unwrap().width = Some(length()?),
-                ("border", "color") => self.border.as_mut().unwrap().color = Some(item.parse()?),
-                ("focus-ring", "width") => {
-                    self.focus_ring.as_mut().unwrap().width = Some(length()?)
-                }
-                ("focus-ring", "active-color") => {
-                    self.focus_ring.as_mut().unwrap().active_color = Some(item.parse()?)
-                }
-                ("focus-ring", "inactive-color") => {
-                    self.focus_ring.as_mut().unwrap().inactive_color = Some(item.parse()?)
-                }
-                ("focus-ring", "urgent-color") => {
-                    self.focus_ring.as_mut().unwrap().urgent_color = Some(item.parse()?)
-                }
-                ("shadow", "softness") => self.shadow.as_mut().unwrap().softness = Some(length()?),
-                ("shadow", "spread") => self.shadow.as_mut().unwrap().spread = Some(length()?),
-                ("shadow", "offset") => {
-                    self.shadow.as_mut().unwrap().offset = Some(shadow_offset(item)?)
-                }
-                ("shadow", "color") => self.shadow.as_mut().unwrap().color = Some(item.parse()?),
-                _ => return Err(item.unknown()),
-            }
-            Ok(())
-        });
         Ok(())
     }
 }
@@ -397,11 +411,7 @@ fn shadow_offset(setting: Setting<'_>) -> Result<[f32; 2]> {
             "y" => &mut y,
             _ => return Err(error(span, "expected an offset property x or y")),
         };
-        let value = match entry.value() {
-            kdl::KdlValue::Integer(n) => *n as f64,
-            kdl::KdlValue::Float(n) => *n,
-            _ => return Err(error(entry.span(), "expected a number")),
-        };
+        let value = super::decode::number(entry)?;
         if !(-1000.0..=1000.0).contains(&value) {
             return Err(error(
                 entry.span(),
@@ -525,7 +535,7 @@ impl Pattern {
 
 #[cfg(test)]
 mod tests {
-    use super::{Border, FocusRing, Shadow, WindowColor, WindowMatch, WindowPolicy};
+    use super::{Border, FocusRing, Paint, Shadow, WindowColor, WindowMatch, WindowPolicy};
     use crate::config::Config;
 
     #[test]
@@ -738,7 +748,8 @@ mod tests {
         });
         assert!(floating.border.enabled && !floating.focus_ring.enabled);
         assert_eq!(floating.border.width, 2.0);
-        assert_eq!(floating.border.color.0, [0.8, 0.8, 0.85, 1.0]);
+        assert_eq!(floating.border.active, tiled.border.active);
+        assert_eq!(floating.border.inactive, tiled.border.inactive);
     }
 
     #[test]
@@ -774,14 +785,15 @@ mod tests {
                 border: Border {
                     enabled: true,
                     width: 3.0,
-                    color: WindowColor([0.0, 1.0, 0.0, alpha])
+                    active: Paint::Solid(WindowColor([0.0, 1.0, 0.0, alpha])),
+                    inactive: Paint::Solid(WindowColor([0.0, 1.0, 0.0, alpha])),
                 },
                 focus_ring: FocusRing {
                     enabled: true,
                     width: 4.5,
-                    active_color: WindowColor([17.0 / 255.0, 34.0 / 255.0, 0.2, 1.0]),
+                    active: Paint::Solid(WindowColor([17.0 / 255.0, 34.0 / 255.0, 0.2, 1.0])),
                     inactive_color: WindowColor([170.0 / 255.0, 187.0 / 255.0, 0.8, 1.0]),
-                    urgent_color: WindowColor([1.0, 0.0, 0.0, 1.0]),
+                    urgent: Paint::Solid(WindowColor([1.0, 0.0, 0.0, 1.0])),
                 },
                 ..WindowPolicy::default()
             }
@@ -800,7 +812,7 @@ mod tests {
                 },
                 focus_ring: FocusRing {
                     enabled: false,
-                    active_color: WindowColor([0.0, 0.0, 1.0, 1.0]),
+                    active: Paint::Solid(WindowColor([0.0, 0.0, 1.0, 1.0])),
                     ..tiled.focus_ring
                 },
                 ..tiled
@@ -993,7 +1005,6 @@ mod tests {
             r##"rule { border { color "112233"; } }"##,
             r##"rule { border { color "#+11223"; } }"##,
             r##"rule { border { color "#12345"; } }"##,
-            r##"rule { border { active-color "#112233"; } }"##,
             r##"rule { focus-ring { color "#112233"; } }"##,
             r##"rule { focus-ring { inactive-color "#112233gg"; } }"##,
             r##"rule { focus-ring { active-color "#1122330"; } }"##,

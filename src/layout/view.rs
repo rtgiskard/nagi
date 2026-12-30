@@ -127,7 +127,7 @@ mod tests {
     use crate::{layout::FocusDirection, window::WindowId};
 
     fn pair(mode: CenterFocusedColumn) -> LayoutState {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         l.options.center_focused_column = mode;
         l.set_viewport((1200., 800.).into());
         for n in [1, 2] {

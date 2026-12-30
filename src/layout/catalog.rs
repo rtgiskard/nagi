@@ -4,8 +4,8 @@ pub(crate) struct WorkspaceView<'a> {
     pub id: WorkspaceId,
     pub index: usize,
     pub active: bool,
-    workspace: &'a Workspace,
-    layout: &'a LayoutState,
+    pub(super) workspace: &'a Workspace,
+    pub(super) layout: &'a LayoutState,
 }
 
 pub(crate) struct WindowView {
@@ -156,7 +156,7 @@ mod tests {
         let focus = l.focused_view().unwrap();
         assert_eq!(focus.id, id(2));
         assert_eq!(focus.tile, None);
-        assert_eq!(focus.target.unwrap().loc.x, 316.);
+        assert_eq!(focus.target.unwrap(), l.geometry(id(2)).unwrap());
         for (n, ws) in (1..=3).zip(l.workspaces()) {
             assert_eq!(ws.selected(), Some(id(n)));
             assert_eq!(ws.index, n as usize);

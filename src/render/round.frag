@@ -18,6 +18,8 @@ uniform sampler2D tex;
 #else
 uniform vec2 size;
 uniform vec4 fill;
+uniform vec4 end_color;
+uniform vec3 gradient;
 uniform float stroke;
 #endif
 #ifdef DEBUG_FLAGS
@@ -44,7 +46,8 @@ void main() {
 #endif
 #else
     vec2 position = v_coords * size;
-    vec4 color = fill;
+    float t = clamp(dot(gradient, vec3(position, 1.0)), 0.0, 1.0);
+    vec4 color = mix(fill, end_color, t);
 #endif
     vec2 p = position - shape.xy;
     float mask = coverage(p, shape.zw, radius);

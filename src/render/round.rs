@@ -15,6 +15,7 @@ use smithay::{
 };
 
 use super::surface::sample_bounds;
+use crate::config::paint::{Paint, RelativeTo};
 
 type Area = Rectangle<i32, Physical>;
 type Source = Rectangle<f64, Buffer>;
@@ -42,6 +43,8 @@ pub(crate) fn init_round_shaders(renderer: &mut GlesRenderer) -> Result<(), Gles
             UniformName::new("shape", UniformType::_4f),
             UniformName::new("radius", UniformType::_1f),
             UniformName::new("fill", UniformType::_4f),
+            UniformName::new("end_color", UniformType::_4f),
+            UniformName::new("gradient", UniformType::_3f),
             UniformName::new("stroke", UniformType::_1f),
         ],
     )?;
@@ -100,7 +103,7 @@ impl Shape {
         frame: &mut GlesFrame<'_, '_>,
         dst: Area,
         damage: &[Area],
-        color: Color32F,
+        fill: &Fill,
         stroke: f32,
     ) -> Result<(), GlesError> {
         let size = buffer_size(dst);
@@ -115,7 +118,9 @@ impl Shape {
             &[
                 Uniform::new("shape", self.bounds()),
                 Uniform::new("radius", self.radius),
-                Uniform::new("fill", color.components()),
+                Uniform::new("fill", fill.from.components()),
+                Uniform::new("end_color", fill.to.components()),
+                Uniform::new("gradient", fill.gradient),
                 Uniform::new("stroke", stroke),
             ],
         )
@@ -129,6 +134,8 @@ fn buffer_size(dst: Area) -> Size<i32, Buffer> {
 pub(crate) struct RoundedSurface {
     surface: WaylandSurfaceRenderElement<GlesRenderer>,
     shape: Shape,
+    scale: Scale<f64>,
+    band: Option<Area>,
 }
 
 impl RoundedSurface {
@@ -139,11 +146,24 @@ impl RoundedSurface {
         mut clip: Area,
         radius: f32,
         scale: f64,
+        band: Option<Area>,
     ) -> Self {
-        clip.loc -= surface.geometry(scale.into()).loc;
+        // Smithay otherwise sizes the surface at the output scale again when
+        // querying geometry, damage and opaque regions after tree traversal.
+        let scale = scale.into();
+        let rect = surface.geometry(scale);
+        clip.loc -= rect.loc;
+        let band = band
+            .filter(|band| !band.contains_rect(rect))
+            .map(|mut band| {
+                band.loc -= rect.loc;
+                band
+            });
         Self {
             surface,
             shape: Shape::new(clip, radius),
+            scale,
+            band,
         }
     }
 }
@@ -157,8 +177,8 @@ impl Element for RoundedSurface {
         self.surface.current_commit()
     }
 
-    fn geometry(&self, scale: Scale<f64>) -> Area {
-        self.surface.geometry(scale)
+    fn geometry(&self, _scale: Scale<f64>) -> Area {
+        self.surface.geometry(self.scale)
     }
 
     fn src(&self) -> Source {
@@ -171,16 +191,20 @@ impl Element for RoundedSurface {
 
     fn damage_since(
         &self,
-        scale: Scale<f64>,
+        _scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.surface.damage_since(scale, commit)
+        self.surface.damage_since(self.scale, commit)
     }
 
-    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        let opaque = self.surface.opaque_regions(scale);
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        let opaque = self.surface.opaque_regions(self.scale);
         self.shape
             .opaque_strips()
+            .filter_map(|strip| match self.band {
+                Some(band) => strip.intersection(band),
+                None => Some(strip),
+            })
             .flat_map(|strip| opaque.iter().filter_map(move |r| r.intersection(strip)))
             .take(16) // Smithay's inline OpaqueRegions capacity; omitting opacity is safe.
             .collect()
@@ -206,6 +230,18 @@ impl RenderElement<GlesRenderer> for RoundedSurface {
         opaque_regions: &[Area],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        // Keep texture coordinates and the corner mask relative to the full
+        // surface. Only restrict rasterization at workspace boundaries.
+        let clipped: DamageSet<i32, Physical>;
+        let damage = if let Some(band) = self.band {
+            clipped = damage.iter().filter_map(|r| r.intersection(band)).collect();
+            if clipped.is_empty() {
+                return Ok(());
+            }
+            &clipped[..]
+        } else {
+            damage
+        };
         match self.surface.texture() {
             WaylandSurfaceTexture::Texture(texture) => {
                 let bounds = sample_bounds(src, texture.size(), texture.is_y_inverted());
@@ -228,40 +264,106 @@ impl RenderElement<GlesRenderer> for RoundedSurface {
             }
             WaylandSurfaceTexture::SolidColor(color) => {
                 self.shape
-                    .draw_solid(frame, dst, damage, *color * self.alpha(), 0.0)
+                    .draw_solid(frame, dst, damage, &Fill::solid(*color * self.alpha()), 0.0)
             }
         }
     }
 }
 
+struct Fill {
+    from: Color32F,
+    to: Color32F,
+    gradient: [f32; 3],
+}
+
+impl Fill {
+    fn solid(color: Color32F) -> Self {
+        Self {
+            from: color,
+            to: color,
+            gradient: [0.; 3],
+        }
+    }
+
+    fn new(paint: Paint, opacity: f32, rect: Area, viewport: Area, visible: Area) -> Option<Self> {
+        use super::premultiplied;
+        if opacity == 0. {
+            return None;
+        }
+        Some(match paint {
+            Paint::Solid(color) if color.0[3] == 0. => return None,
+            Paint::Solid(color) => Self::solid(premultiplied(color, opacity)),
+            Paint::Linear { from, to, .. } if from.0[3] == 0. && to.0[3] == 0. => return None,
+            Paint::Linear {
+                from,
+                to,
+                axis: [x, y],
+                relative_to,
+            } => {
+                let reference = match relative_to {
+                    RelativeTo::Window => rect,
+                    RelativeTo::WorkspaceView => viewport,
+                };
+                // Project the reference rectangle onto the gradient axis. The
+                // shader receives coordinates local to the visible element.
+                let w = reference.size.w as f32;
+                let h = reference.size.h as f32;
+                let span = (x.abs() * w + y.abs() * h).max(1.);
+                let offset = visible.loc - reference.loc;
+                let bias = 0.5
+                    + (x * (offset.x as f32 - w * 0.5) + y * (offset.y as f32 - h * 0.5)) / span;
+                Self {
+                    from: premultiplied(from, opacity),
+                    to: premultiplied(to, opacity),
+                    gradient: [x / span, y / span, bias],
+                }
+            }
+        })
+    }
+}
+
 pub(crate) struct Border {
     id: Id,
-    commit: CommitCounter,
     outer: Area,
     shape: Shape,
     width: f32,
-    color: Color32F,
+    fill: Fill,
 }
 
 impl Border {
-    // Keep the id for the lifetime of the window. Advance the decoration commit
-    // when the stroke or clip changes independently of the surface commit.
     pub(super) fn new(
-        id: Id,
-        commit: CommitCounter,
-        outer: Area,
+        id: &Id,
+        rect: Area,
+        viewport: Area,
+        band: Option<Area>,
         radius: f32,
-        width: f32,
-        color: Color32F,
-    ) -> Self {
-        Self {
-            id,
-            commit,
+        stroke: super::Stroke,
+        opacity: f32,
+    ) -> Option<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let outer = match band {
+            Some(band) => rect.intersection(band)?,
+            None => rect,
+        };
+        let shape = Shape::new(Area::new(rect.loc - outer.loc, rect.size), radius);
+        let fill = Fill::new(stroke.paint, opacity, rect, viewport, outer)?;
+        // Smithay tracks destination geometry. Identify the remaining local
+        // shader inputs, not the scene epoch or the client's buffer commits.
+        let mut key = DefaultHasher::new();
+        shape.bounds().map(f32::to_bits).hash(&mut key);
+        [shape.radius, stroke.width]
+            .map(f32::to_bits)
+            .hash(&mut key);
+        fill.gradient.map(f32::to_bits).hash(&mut key);
+        fill.from.components().map(f32::to_bits).hash(&mut key);
+        fill.to.components().map(f32::to_bits).hash(&mut key);
+        Some(Self {
+            id: id.namespaced(key.finish() as usize),
             outer,
-            shape: Shape::new(Area::from_size(outer.size), radius),
-            width,
-            color,
-        }
+            shape,
+            width: stroke.width,
+            fill,
+        })
     }
 }
 
@@ -271,7 +373,7 @@ impl Element for Border {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.commit
+        CommitCounter::default()
     }
 
     fn geometry(&self, _scale: Scale<f64>) -> Area {
@@ -283,7 +385,7 @@ impl Element for Border {
     }
 
     fn alpha(&self) -> f32 {
-        self.color.a()
+        self.fill.from.a().max(self.fill.to.a())
     }
 }
 
@@ -297,17 +399,87 @@ impl RenderElement<GlesRenderer> for Border {
         _opaque_regions: &[Area],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        if self.width <= 0.0 {
-            return Ok(());
-        }
         self.shape
-            .draw_solid(frame, dst, damage, self.color, self.width)
+            .draw_solid(frame, dst, damage, &self.fill, self.width)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_gradients_keep_their_reference_and_endpoint_alpha() {
+        use crate::config::windows::WindowColor;
+        let rect = Area::new((50, 40).into(), (100, 80).into());
+        let viewport = Area::from_size((200, 160).into());
+        let clip = Area::new((75, 60).into(), (60, 40).into());
+        for (relative, expected) in [
+            (RelativeTo::Window, 0.25),
+            (RelativeTo::WorkspaceView, 0.375),
+        ] {
+            let paint = Paint::linear(
+                WindowColor([1., 0., 0., 0.]),
+                WindowColor([0., 0., 1., 0.5]),
+                90.,
+                relative,
+            );
+            let border = Border::new(
+                &Id::new(),
+                rect,
+                viewport,
+                Some(clip),
+                0.,
+                crate::render::Stroke { width: 1., paint },
+                0.5,
+            )
+            .unwrap();
+            assert_eq!(border.fill.from.components(), [0.; 4]);
+            assert_eq!(border.fill.to.components(), [0., 0., 0.25, 0.25]);
+            assert!((border.fill.gradient[2] - expected).abs() < 1e-6);
+            assert_eq!(border.alpha(), 0.25);
+        }
+    }
+
+    #[test]
+    fn damage_follows_visible_paint_not_unrelated_motion() {
+        use crate::{config::windows::WindowColor, render::Stroke};
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        let id = Id::new();
+        let rect = Area::new((40, 20).into(), (100, 80).into());
+        let make = |x, alpha, width| {
+            let paint = Paint::linear(
+                WindowColor([1., 0., 0., 0.]),
+                WindowColor([0., 1., 0., alpha]),
+                90.,
+                RelativeTo::WorkspaceView,
+            );
+            Border::new(
+                &id,
+                rect,
+                Area::new((x, 0).into(), (200, 160).into()),
+                None,
+                4.,
+                Stroke { width, paint },
+                1.,
+            )
+        };
+        assert!(make(0, 0., 1.).is_none());
+        for width in [0., 2.] {
+            let mut tracker = OutputDamageTracker::new((200, 160), 1., Transform::Normal);
+            let mut damaged = |x| {
+                tracker
+                    .damage_output(1, &[make(x, 1., width).unwrap()])
+                    .unwrap()
+                    .0
+                    .is_some()
+            };
+            assert!(damaged(0));
+            assert!(!damaged(0));
+            assert!(damaged(10));
+            assert!(!damaged(10));
+        }
+    }
 
     #[test]
     fn oversized_radius_preserves_half_pixel_centers_on_offset_clips() {

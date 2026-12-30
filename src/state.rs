@@ -133,7 +133,11 @@ impl Nagi {
             screencopy: Default::default(),
             session_lock_state,
             session_lock: Default::default(),
-            scene: Scene::default(),
+            scene: {
+                let mut scene = Scene::default();
+                scene.overview.options = config.overview;
+                scene
+            },
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),
             popup_grab: None,

@@ -8,6 +8,7 @@ mod input;
 mod ipc;
 mod layout;
 mod output;
+mod overview;
 mod protocol;
 mod render;
 mod scene;

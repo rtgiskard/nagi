@@ -269,9 +269,11 @@ impl Scene {
         )
     }
     pub(crate) fn fullscreen(&self) -> bool {
-        self.layout
-            .focused_window()
-            .is_some_and(|id| self.windows.fullscreen(id))
+        !self.overview.visible()
+            && self
+                .layout
+                .focused_window()
+                .is_some_and(|id| self.windows.fullscreen(id))
     }
 
     pub(crate) fn panels(&self, above: bool) -> impl Iterator<Item = &Panel> {

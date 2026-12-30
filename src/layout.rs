@@ -5,6 +5,8 @@ mod interactive;
 pub(crate) use interactive::{Drag, Edges};
 mod layers;
 mod movement;
+mod overview;
+pub(crate) use overview::DropTarget;
 mod sizing;
 mod view;
 mod workspaces;
@@ -233,6 +235,9 @@ struct Workspace {
     columns: Vec<Column>,
     focused_column: usize,
     screen_x: f64,
+    // Only stale hidden workspaces need a separate projection. Compute it once
+    // if actually shown, and use it for activation or discard on invalidation.
+    deferred: Option<std::sync::OnceLock<Box<Workspace>>>,
 }
 
 impl Workspace {
@@ -534,6 +539,9 @@ impl LayoutState {
         let stack = self.stack_mut();
         stack.work_area = area;
         stack.area = computed_area;
+        for ws in stack.above.iter_mut().chain(&mut stack.below) {
+            ws.deferred = Some(Default::default());
+        }
         self.reflow_workspace();
         true
     }
@@ -807,12 +815,30 @@ impl LayoutState {
 }
 
 #[cfg(test)]
+impl LayoutState {
+    // Fixed inputs for pixel-exact geometry tests, independent of desktop preferences.
+    pub(crate) fn centered_fixture() -> Self {
+        use crate::config::layout::{CenterFocusedColumn, Struts};
+        let mut layout = Self::default();
+        layout.options.gaps = 16;
+        layout.options.struts = Struts {
+            top: 8,
+            bottom: 8,
+            left: 8,
+            right: 8,
+        };
+        layout.options.center_focused_column = CenterFocusedColumn::Always;
+        layout
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{FocusDirection, LayoutState};
     use crate::{output::OutputId, window::WindowId};
 
     fn layout() -> LayoutState {
-        let mut layout = LayoutState::default();
+        let mut layout = LayoutState::centered_fixture();
         layout.set_viewport((1200.0, 800.0).into());
         for id in 1..=3 {
             layout.insert_window(WindowId::from_raw(id), Default::default());
@@ -836,7 +862,7 @@ mod tests {
 
     #[test]
     fn asymmetric_margins_follow_the_usable_area_but_do_not_shrink_maximization() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         l.options.gaps = 2;
         l.options.struts = crate::config::layout::Struts {
             top: 2,
@@ -862,7 +888,7 @@ mod tests {
 
     #[test]
     fn extreme_insets_leave_space_for_tiles_and_zero_gaps_share_edges() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         l.options.gaps = u16::MAX;
         l.set_viewport((80., 60.).into());
         l.insert_window(WindowId::from_raw(1), Default::default());

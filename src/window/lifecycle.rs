@@ -279,6 +279,11 @@ impl Nagi {
                 }
                 self.invalidate_scene();
                 self.request_redraw();
+            } else if self.scene.overview.visible() {
+                // A hidden workspace has no normal target, but new constraints
+                // can move its neighbors into or out of the preview.
+                self.invalidate_placement();
+                self.request_redraw();
             }
         } else if mapped && input_changed {
             self.window_input_changed(id);
@@ -343,6 +348,9 @@ impl Nagi {
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
+        if !self.scene.is_primary_output(output) {
+            self.dismiss_overview();
+        }
         self.finish_window_drag();
         let previous = self.scene.bounds().map(|_| self.scene.scale());
         self.scene.set_output(output);
@@ -385,6 +393,9 @@ impl Nagi {
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
+        if self.scene.is_primary_output(output) {
+            self.dismiss_overview();
+        }
         self.finish_window_drag();
         self.cancel_output_frame_timer(output);
         self.release_popup(SERIAL_COUNTER.next_serial());
@@ -433,8 +444,19 @@ impl Nagi {
         select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
     ) -> bool {
         let previous = self.scene.layout.focused_window();
+        let before = self
+            .scene
+            .overview
+            .open()
+            .then(|| self.scene.layout.active_workspace_index());
         if !select(&mut self.scene.layout) {
             return false;
+        }
+        if let Some(before) = before {
+            let layout = &self.scene.layout;
+            self.scene
+                .overview
+                .switch(before, layout.active_workspace_index(), &layout.options);
         }
         // A rejected index must leave an active drag intact. A successful
         // transfer can invalidate the drag even when its window keeps focus.
@@ -494,6 +516,8 @@ impl Nagi {
 
     fn unmap_window(&mut self, id: WindowId) {
         self.forget_window_drag(id);
+        self.forget_overview_window(id);
+        self.scene.overview.pan.clear();
         let state = self.scene.windows.windows.get_mut(&id).unwrap();
         state.urgent_since = None;
         state.last_focus = None;

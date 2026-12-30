@@ -76,22 +76,27 @@ impl Shadow {
         outer: Area,
         radius: f32,
         mut style: ShadowStyle,
-    ) -> Self {
+        band: Option<Area>,
+    ) -> Option<Self> {
         // Even a hard edge needs one pixel of antialiasing.
         style.softness = style.softness.max(0.5);
         let bounds = style.bounds(outer);
+        let bounds = match band {
+            Some(band) => bounds.intersection(band)?,
+            None => bounds,
+        };
         let w = outer.size.w as f32 * 0.5;
         let h = outer.size.h as f32 * 0.5;
         let x = (outer.loc.x - bounds.loc.x) as f32 + w;
         let y = (outer.loc.y - bounds.loc.y) as f32 + h;
-        Self {
+        Some(Self {
             id,
             commit,
             bounds,
             shape: [x, y, w, h],
             radius: radius.max(0.0).min(w.min(h)),
             style,
-        }
+        })
     }
 }
 

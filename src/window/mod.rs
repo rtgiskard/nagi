@@ -210,9 +210,6 @@ impl WindowRegistry {
             return false;
         }
         state.urgent_since = Some(std::time::Instant::now());
-        if state.policy.focus_ring.enabled {
-            state.decoration_commit.increment();
-        }
         true
     }
 
@@ -243,9 +240,6 @@ impl WindowRegistry {
                     state.urgent_since = None;
                     self.focus_order += 1;
                     state.last_focus = std::num::NonZeroU64::new(self.focus_order);
-                }
-                if state.policy.focus_ring.enabled {
-                    state.decoration_commit.increment();
                 }
                 state.window.set_activated(active);
                 state.toplevel().send_pending_configure();
@@ -291,14 +285,14 @@ impl WindowRegistry {
         id: WindowId,
     ) -> (
         &Window,
-        crate::config::windows::WindowPolicy,
+        &crate::config::windows::WindowPolicy,
         CommitCounter,
         bool,
     ) {
         let state = &self.windows[&id];
         (
             &state.window,
-            state.policy,
+            &state.policy,
             state.decoration_commit,
             state.urgent_since.is_some(),
         )

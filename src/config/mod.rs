@@ -4,6 +4,7 @@ pub(crate) mod input;
 mod keybinds;
 pub(crate) mod layout;
 pub(crate) mod outputs;
+pub(crate) mod paint;
 pub(crate) mod windows;
 
 use std::{
@@ -29,6 +30,39 @@ pub(crate) struct Config {
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
+    pub overview: Overview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Overview {
+    pub zoom: f64,
+    pub selection: Option<paint::Paint>,
+}
+
+impl Default for Overview {
+    fn default() -> Self {
+        Self {
+            zoom: 0.7,
+            selection: None,
+        }
+    }
+}
+
+impl Group for Overview {
+    fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        match setting.name() {
+            "selection" => self.selection = Some(paint::Paint::block(decoder, setting)?),
+            "zoom" => {
+                let zoom = setting.number(0.0..=0.75)?;
+                if zoom == 0.0 {
+                    return Err(setting.invalid("zoom must be greater than 0"));
+                }
+                self.zoom = zoom;
+            }
+            _ => return Err(setting.unknown()),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -279,6 +313,7 @@ impl Group for Config {
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),
             "cursor" => decoder.group(setting, &mut self.cursor),
+            "overview" => decoder.group(setting, &mut self.overview),
             _ => Err(setting.unknown()),
         }
     }

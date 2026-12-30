@@ -162,7 +162,7 @@ mod tests {
     use crate::layout::{Limits, Resize};
 
     fn layout() -> LayoutState {
-        let mut layout = LayoutState::default();
+        let mut layout = LayoutState::centered_fixture();
         layout.set_viewport((1000., 800.).into());
         layout.insert_window(WindowId::from_raw(1), Limits::default());
         layout

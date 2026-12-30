@@ -4,11 +4,13 @@ use kdl::KdlValue;
 use miette::Result;
 
 use super::decode::{Decoder, Group, Setting, duplicate, error};
+use super::paint::Paint;
 use crate::layout::{ColumnDisplay, Width};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutConfig {
     pub gaps: u16,
+    pub insert_hint: Paint,
     pub struts: Struts,
     pub center_focused_column: CenterFocusedColumn,
     pub default_column_display: ColumnDisplay,
@@ -21,21 +23,18 @@ pub(crate) struct LayoutConfig {
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        const PRESETS: &[Width] = &[
-            Width::Proportion(1.0 / 3.0),
-            Width::Proportion(0.5),
-            Width::Proportion(2.0 / 3.0),
-        ];
+        use Width::Proportion as P;
         Self {
-            gaps: 16,
+            gaps: 2,
+            insert_hint: super::paint::DEFAULTS.insert_hint,
             struts: Struts::default(),
             center_focused_column: CenterFocusedColumn::default(),
             default_column_display: ColumnDisplay::default(),
             always_center_single_column: false,
-            animation_duration_ms: 160,
+            animation_duration_ms: 416,
             animation_curve: AnimationCurve::default(),
-            preset_column_widths: Cow::Borrowed(PRESETS),
-            preset_window_heights: Cow::Borrowed(PRESETS),
+            preset_column_widths: Cow::Borrowed(&[P(0.28), P(0.4), P(0.5), P(0.7), P(1.)]),
+            preset_window_heights: Cow::Borrowed(&[P(0.28), P(0.5), P(0.7), P(1.)]),
         }
     }
 }
@@ -50,7 +49,12 @@ pub(crate) struct Struts {
 
 impl Default for Struts {
     fn default() -> Self {
-        Self::all(8)
+        Self {
+            top: 2,
+            bottom: 4,
+            left: 8,
+            right: 8,
+        }
     }
 }
 
@@ -142,6 +146,7 @@ fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
 pub(crate) enum AnimationCurve {
     Linear,
     #[default]
+    Spring,
     EaseOut,
     EaseInOut,
 }
@@ -149,6 +154,7 @@ pub(crate) enum AnimationCurve {
 impl AnimationCurve {
     const VALUES: &'static [(&'static str, Self)] = &[
         ("linear", Self::Linear),
+        ("spring", Self::Spring),
         ("ease-out", Self::EaseOut),
         ("ease-in-out", Self::EaseInOut),
     ];
@@ -156,6 +162,13 @@ impl AnimationCurve {
     pub(crate) fn sample(self, t: f64) -> f64 {
         match self {
             Self::Linear => t,
+            // Critically damped unit step. At 11.76 time constants the remaining
+            // displacement is below 0.0001 (416 ms at stiffness 800).
+            Self::Spring if t >= 1. => 1.,
+            Self::Spring => {
+                let x = 11.76 * t;
+                1. - (1. + x) * (-x).exp()
+            }
             Self::EaseOut => 1.0 - (1.0 - t).powi(3),
             Self::EaseInOut => t * t * (3.0 - 2.0 * t),
         }
@@ -164,8 +177,8 @@ impl AnimationCurve {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CenterFocusedColumn {
-    #[default]
     Always,
+    #[default]
     Never,
     OnOverflow,
 }
@@ -179,8 +192,9 @@ impl CenterFocusedColumn {
 }
 
 impl Group for LayoutConfig {
-    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+    fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         match setting.name() {
+            "insert-hint" => self.insert_hint = Paint::block(decoder, setting)?,
             "gaps" => self.gaps = setting.integer(u16::MAX)?,
             "struts" => self.struts = Struts::decode(setting)?,
             "preset-column-widths" => {
@@ -307,7 +321,6 @@ mod tests {
     #[test]
     fn parses_independent_centering_policies() {
         for (body, policy, single) in [
-            ("", CenterFocusedColumn::Always, false),
             (
                 r#"center-focused-column "always";"#,
                 CenterFocusedColumn::Always,

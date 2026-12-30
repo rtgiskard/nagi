@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn detach_reflows_siblings_and_floating_focus_survives_workspace_changes() {
         let id = WindowId::from_raw;
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         l.set_viewport((1200., 800.).into());
         for i in 1..=2 {
             l.insert_window(id(i), Limits::default());

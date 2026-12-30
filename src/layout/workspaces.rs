@@ -19,7 +19,7 @@ pub(super) enum Slot {
     Floating(usize),
 }
 
-enum Moved {
+pub(super) enum Moved {
     Column(Column),
     Floating(Floating),
 }
@@ -96,18 +96,30 @@ impl Workspace {
                 .then(|| Moved::Floating(self.take_float(self.floating.len() - 1)));
         }
         let index = self.focused_column;
-        let source = self.columns.get_mut(index)?;
-        if transfer == Transfer::Column || source.tiles.len() == 1 {
+        let row = self.columns.get(index)?.focused;
+        if transfer == Transfer::Column {
             return Some(Moved::Column(self.remove_column(index)));
         }
-        let mut tile = source.take_tile(source.focused);
+        Some(self.extract_window(Slot::Tiled(index, row)))
+    }
+
+    pub(super) fn extract_window(&mut self, slot: Slot) -> Moved {
+        let (index, row) = match slot {
+            Slot::Floating(i) => return Moved::Floating(self.take_float(i)),
+            Slot::Tiled(index, row) => (index, row),
+        };
+        let source = &mut self.columns[index];
+        if source.tiles.len() == 1 {
+            return Moved::Column(self.remove_column(index));
+        }
+        let mut tile = source.take_tile(row);
         tile.weight = 1.;
-        Some(Moved::Column(Column::single(
+        Moved::Column(Column::single(
             tile,
             source.width,
             source.full_width,
             source.display,
-        )))
+        ))
     }
 }
 
@@ -219,12 +231,21 @@ impl LayoutState {
         } else {
             crossing.next().unwrap()
         };
-        let source = std::mem::replace(workspace, destination);
+        let mut source = std::mem::replace(workspace, destination);
         if !source.empty() {
+            if transferring {
+                source.deferred = Some(Default::default());
+            }
             previous.push(source);
         }
         previous.extend(crossing.rev());
-        self.reflow_workspace();
+        if let Some(deferred) = workspace.deferred.take() {
+            if let Some(preview) = deferred.into_inner() {
+                *workspace = *preview;
+            } else {
+                self.reflow_workspace();
+            }
+        }
     }
 
     pub(crate) fn focus_hidden_window(&mut self, id: WindowId) -> bool {
@@ -247,7 +268,11 @@ impl LayoutState {
         None
     }
 
-    pub(super) fn edit_hidden(&mut self, id: WindowId, edit: impl FnOnce(&mut Workspace, Slot)) {
+    pub(super) fn edit_hidden<R>(
+        &mut self,
+        id: WindowId,
+        edit: impl FnOnce(&mut Workspace, Slot) -> R,
+    ) -> R {
         let (down, index, slot) = self
             .find_hidden(id)
             .expect("mapped window must belong to a workspace");
@@ -256,10 +281,13 @@ impl LayoutState {
         } else {
             self.above_mut()
         };
-        edit(&mut stack[index], slot);
+        let result = edit(&mut stack[index], slot);
         if stack[index].empty() {
             stack.remove(index);
+        } else {
+            stack[index].deferred = Some(Default::default());
         }
+        result
     }
 }
 
@@ -273,7 +301,7 @@ mod tests {
 
     #[test]
     fn empty_tail_is_unique_and_hidden_windows_can_exit_or_change_limits() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         assert!(!l.switch_workspace(Down, Focus));
@@ -306,7 +334,7 @@ mod tests {
 
     #[test]
     fn jumping_across_workspaces_preserves_order_and_drops_the_empty_tail() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         for n in 1..=4 {
@@ -337,7 +365,7 @@ mod tests {
 
     #[test]
     fn jumping_selects_a_parked_row_or_float_without_losing_other_selections() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
@@ -366,7 +394,7 @@ mod tests {
 
     #[test]
     fn returning_to_a_workspace_applies_current_reservations_to_both_layers() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
@@ -387,7 +415,7 @@ mod tests {
 
     #[test]
     fn moving_one_row_or_the_whole_column_follows_the_selection() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         for i in 1..=3 {
@@ -546,7 +574,7 @@ mod tests {
 
     #[test]
     fn indexed_workspace_jumps_cover_boundaries_and_order() {
-        let mut l = LayoutState::default();
+        let mut l = LayoutState::centered_fixture();
         let id = WindowId::from_raw;
         l.set_viewport((1200., 800.).into());
         for n in 1..=4 {
