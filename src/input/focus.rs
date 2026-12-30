@@ -37,6 +37,9 @@ impl Nagi {
     // The layout retains its selection while a launcher owns the keyboard.
     // An exclusive layer always wins, including over newly mapped windows.
     pub(crate) fn focus_input_target(&mut self, target: Option<Target>, serial: Serial) {
+        if self.session_lock_active() {
+            return;
+        }
         let Some(target) = target else {
             return;
         };
@@ -72,6 +75,10 @@ impl Nagi {
     }
 
     pub(crate) fn refresh_keyboard_root(&mut self, serial: Serial) {
+        if self.session_lock_active() {
+            self.set_keyboard_root(None, serial);
+            return;
+        }
         // A non-focusable panel can own a menu grab without changing the
         // keyboard root. Fullscreen can hide it while keeping the same window.
         if let Some(root) = self

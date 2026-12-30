@@ -331,10 +331,12 @@ geometry, opacity, and effect parameters. Rendering consumes that presentation
 state. Animation must not change window ownership, focus, workspace membership,
 or column order while a transition is running.
 
-Nagi should support named cubic-Bezier curves and spring-style transitions under
-a consistent animation model. The configuration should make the selected
-transition model clear; the exact validation and precedence rules can be fixed
-when the animation parser and runtime are implemented.
+Nagi currently supports a shallow, layout-owned scroll animation configuration:
+`animation-duration-ms` and the bounded curves `linear`, `ease-out` and
+`ease-in-out`. This keeps target geometry and focus state separate from the
+presentation sample. Named cubic-Bezier curves, spring-style transitions and
+per-event animation tracks remain outside the current model until a concrete
+workflow justifies their additional state and validation rules.
 
 The animation clock is event-driven: active transitions request frames, and a
 static compositor stops scheduling animation work when the transitions finish.
@@ -433,18 +435,18 @@ Overview, scratchpads, multiple layout families, complex visual plug-ins,
 HDR, tearing, virtual outputs and broad desktop integration are deferred.
 Tabbed columns are part of <<DEC-004>>, not a separate layout family.
 
-Nagi targets Noctalia as its desktop shell. Layer Shell, session startup and
-desktop IPC provide integration points, not a guarantee of compatibility with
-the entire shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
-lets a Wayland client copy the output; it does not provide a permission
-portal or a complete screen-sharing service.
+Nagi targets Noctalia as its desktop shell. Layer Shell, session startup,
+session lock and desktop IPC provide integration points, not a guarantee of
+compatibility with the entire shell. Likewise,
+link:10_desktop.adoc#screencopy[screen capture] lets a Wayland client copy the
+output; it does not provide a permission portal or a complete screen-sharing
+service.
 
 For link:10_desktop.adoc#xwayland[X11 compatibility], Nagi owns the display
 and listening sockets for the session, so a new connection can restart the
 satellite without changing application environments. The satellite manages
 Xwayland and translates X11 windows into ordinary Wayland surfaces. This keeps
-X11 policy out of layout, input and rendering. Session lock and accessibility
-remain deferred.
+X11 policy out of layout, input and rendering. Accessibility remains deferred.
 
 This is a scope boundary, not a permanent rejection. Reconsider a deferred
 feature when there is a concrete workflow, a clear owner in the state model, and

@@ -189,6 +189,9 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
+        if self.session_lock_active() {
+            return false;
+        }
         // A layer holding keyboard focus is not permission to close or edit
         // the window still selected underneath it.
         if matches!(self.keyboard_root, Some(crate::scene::Target::Layer(_)))

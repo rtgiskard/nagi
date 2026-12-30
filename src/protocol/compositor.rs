@@ -1,4 +1,4 @@
-use std::{any::Any, time::Instant};
+use std::{any::Any, sync::Mutex, time::Instant};
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
@@ -206,7 +206,15 @@ impl CompositorHandler for Nagi {
                 _ => None,
             };
             let root = tree_root(surface);
-            redraw = if let Some(id) = self.scene.windows.id_for_surface(&root) {
+            redraw = if with_states(&root, |states| {
+                states
+                    .data_map
+                    .get::<Mutex<smithay::wayland::session_lock::LockSurfaceData>>()
+                    .is_some()
+            }) {
+                self.session_lock_surface_commit(&root);
+                true
+            } else if let Some(id) = self.scene.windows.id_for_surface(&root) {
                 self.update_window_tree(id)
             } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
                 self.input_popup_commit(&root, popup);
@@ -236,6 +244,12 @@ impl CompositorHandler for Nagi {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        let lock_surface = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<Mutex<smithay::wayland::session_lock::LockSurfaceData>>()
+                .is_some()
+        });
         self.fractional_surfaces.remove(surface);
         if self
             .scene
@@ -250,6 +264,9 @@ impl CompositorHandler for Nagi {
             && direct.cursor_destroyed(surface)
         {
             self.request_redraw();
+        }
+        if lock_surface {
+            self.session_lock_surface_destroyed(surface);
         }
         match get_role(surface) {
             Some(SUBSURFACE_ROLE) => {

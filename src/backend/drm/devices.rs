@@ -207,12 +207,19 @@ impl Nagi {
             .update_tablets(|tablets, _| tablets.remove(&device));
     }
 
-    pub(super) fn cancel_absolute_input(&mut self) {
+    pub(crate) fn cancel_absolute_input(&mut self) {
         self.cancel_touch();
         self.direct().update_tablets(|tablets, _| tablets.cancel());
     }
 
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
+        if !matches!(
+            event,
+            InputEvent::DeviceRemoved { .. } | InputEvent::DeviceAdded { .. }
+        ) && self.session_lock_active()
+        {
+            return;
+        }
         match event {
             // Suspend also generates device removals, even after seat deactivation.
             InputEvent::DeviceRemoved { device } => self.remove_device(device),

@@ -325,7 +325,22 @@ With `grim` installed, run `grim shot.png` from a terminal inside Nagi to
 capture the output. Region captures use output-local logical coordinates.
 Nagi copies to shared memory and rejects requests to include the cursor, so
 omit `-c`. A capture shows the composed scene, not proof of a hardware page
-flip or cursor placement.
+flip or cursor placement. Captures are rejected while an
+`ext-session-lock-v1` session is pending or active.
+
+== Session lock
+
+Nagi implements `ext-session-lock-v1`. A lock request immediately suppresses
+normal keyboard, pointer and touch delivery, shortcuts, IPC actions and
+screencopy. Normal windows and panels are removed from the scene while the
+lock is pending or active. The lock is confirmed only after a submitted cleared
+frame has been recorded for every active output; lock surfaces are then
+rendered per output and receive keyboard focus after their first acknowledged
+buffer. Unlock restores the previous focus and redraws the desktop.
+
+Session lock does not provide an xdg-desktop-portal permission service for
+ordinary screencopy requests. Only trusted clients should be granted access to
+the Wayland display.
 
 == Release archives
 

@@ -9,6 +9,7 @@ mod offer;
 pub(crate) mod presentation;
 mod primary;
 pub(crate) mod screencopy;
+pub(crate) mod session_lock;
 mod xdg_shell;
 
 #[cfg(test)]

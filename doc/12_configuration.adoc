@@ -261,6 +261,12 @@ came from. `always-center-single-column` centers a lone column independently
 of this setting. Oversized columns align left. Press Super+C to center a
 column explicitly.
 
+Focus-column and explicit centering transitions use `animation-duration-ms`
+(default 160, maximum 60000) and `animation-curve` (`linear`, `ease-out`, or
+`ease-in-out`; default `ease-out`). Set the duration to `0` to snap immediately.
+These settings affect presentation only; layout targets and focus state change
+immediately.
+
 == Input
 
 Keyboard settings apply to both backends. Nested sessions validate physical

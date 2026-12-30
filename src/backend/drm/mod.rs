@@ -796,6 +796,8 @@ impl Nagi {
 
     fn draw_scanout(&mut self) -> std::result::Result<(), (OutputId, Box<dyn std::error::Error>)> {
         let failed = self.failure.is_some();
+        let lock_active = self.session_lock_active();
+        let lock_surfaces = self.session_lock_surfaces_snapshot();
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Ok(());
         };
@@ -822,12 +824,15 @@ impl Nagi {
                 continue;
             }
             let started = std::time::Instant::now();
+            let lock_surface = lock_surfaces.get(&OutputId(slot.monitor.output.name().into()));
             match slot.draw(
                 &mut active.renderer,
                 &mut self.scene,
                 &mut self.screencopy,
                 cursor,
                 position,
+                lock_active,
+                lock_surface,
             ) {
                 Ok((output, frame)) => drawn.push((id.clone(), output, started, frame)),
                 Err(error) => {
@@ -837,8 +842,10 @@ impl Nagi {
             }
         }
         for (id, output, started, frame) in drawn {
+            let submitted = frame.submitted;
             self.finish_tick(&output, started, frame)
-                .map_err(|error| (id, error))?;
+                .map_err(|error| (id.clone(), error))?;
+            self.session_lock_frame_submitted(&output, submitted);
         }
         if let Some(failed) = failed_slot {
             return Err(failed);

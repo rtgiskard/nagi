@@ -83,6 +83,9 @@ struct Pending {
 
 impl Nagi {
     fn capture_output(&self) -> Option<&Output> {
+        if self.session_lock_active() {
+            return None;
+        }
         if matches!(&self.backend, Some(crate::backend::Backend::Drm(direct)) if !direct.has_scanout())
         {
             return None;

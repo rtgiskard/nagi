@@ -43,6 +43,8 @@ impl WinitFrame {
         if state.scene.advance() {
             state.invalidate_pointer();
         }
+        let locked = state.session_lock_active();
+        let lock_surface = state.session_lock_surface(output).cloned();
         let Some(super::Backend::Winit(backend)) = &mut state.backend else {
             unreachable!("Winit redraw without a window");
         };
@@ -58,7 +60,14 @@ impl WinitFrame {
         });
         let result = {
             let (renderer, mut framebuffer) = backend.bind()?;
-            crate::render::append_scene(output, &mut state.scene, renderer, &mut self.elements);
+            crate::render::append_scene(
+                output,
+                &mut state.scene,
+                renderer,
+                &mut self.elements,
+                locked,
+                lock_surface.as_ref(),
+            );
             let background = crate::render::background(&state.scene);
             state
                 .screencopy
@@ -73,8 +82,13 @@ impl WinitFrame {
             self.elements.clear();
             result?
         };
-        let submitted_at = if let Some(damage) = result.damage.filter(|damage| !damage.is_empty()) {
-            backend.submit(Some(damage))?;
+        let submitted_at = if locked
+            || result
+                .damage
+                .as_ref()
+                .is_some_and(|damage| !damage.is_empty())
+        {
+            backend.submit(result.damage.map(|damage| &**damage))?;
             let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
             let submitted_at = Clock::<Monotonic>::new().now();
             if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
@@ -85,6 +99,7 @@ impl WinitFrame {
             None
         };
         state.finish_frame(started, output, &result.states, submitted_at);
+        state.session_lock_frame_submitted(output, submitted_at.is_some());
         Ok(())
     }
 }

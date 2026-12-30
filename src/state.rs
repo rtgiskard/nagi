@@ -33,6 +33,8 @@ pub struct Nagi {
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub(crate) screencopy: crate::protocol::screencopy::Screencopy,
+    pub(crate) session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
+    pub(crate) session_lock: crate::protocol::session_lock::SessionLock,
     pub scene: Scene,
     pub pointer_state: PointerState,
     pub popups: PopupManager,
@@ -97,6 +99,10 @@ impl Nagi {
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         crate::protocol::screencopy::Screencopy::register(&display_handle);
+        let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<
+            Self,
+            _,
+        >(&display_handle, |_| true);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&display_handle);
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(
             &display_handle,
@@ -118,6 +124,8 @@ impl Nagi {
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             screencopy: Default::default(),
+            session_lock_state,
+            session_lock: Default::default(),
             scene: Scene::default(),
             pointer_state: PointerState::default(),
             popups: PopupManager::default(),

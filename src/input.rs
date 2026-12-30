@@ -165,6 +165,9 @@ impl Nagi {
     }
 
     pub(crate) fn refresh_input_targets(&mut self) {
+        if self.session_lock_active() {
+            return;
+        }
         self.refresh_pointer();
         if std::mem::take(&mut self.pointer_state.tablets_dirty) {
             self.refresh_tablets();
@@ -192,6 +195,9 @@ impl Nagi {
     }
 
     pub fn refresh_pointer(&mut self) {
+        if self.session_lock_active() {
+            return;
+        }
         if self.pointer_state.refresh == Refresh::Current {
             return;
         }
@@ -209,6 +215,9 @@ impl Nagi {
         relative: Option<RelativeMotionEvent>,
         position: impl FnOnce(Point<f64, Logical>, Rectangle<i32, Logical>) -> Point<f64, Logical>,
     ) {
+        if self.session_lock_active() {
+            return;
+        }
         let pointer = self.seat.get_pointer().expect("pointer device");
         let current = pointer.current_location();
         let location = if let Some(bounds) = self.scene.bounds() {
@@ -349,6 +358,9 @@ impl Nagi {
     }
 
     pub(crate) fn send_axis(&mut self, scroll: Scroll) {
+        if self.session_lock_active() {
+            return;
+        }
         if let Some(frame) = scroll.frame {
             self.refresh_pointer();
             let pointer = self.seat.get_pointer().expect("pointer device");
@@ -362,6 +374,9 @@ impl Nagi {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if self.session_lock_active() {
+            return;
+        }
         match event {
             InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),
             InputEvent::PointerMotion { event, .. } => {
@@ -503,6 +518,36 @@ impl Nagi {
         self.pointer_state.suppress_release = !deliver;
         pointer.button(self, event);
         self.pointer_state.suppress_release = false;
+    }
+
+    pub(crate) fn block_input(&mut self) {
+        self.cancel_key_repeat();
+        self.input_trigger = None;
+        self.finish_window_drag();
+        self.drag = None;
+        self.touch_drag_dirty = false;
+        if self.direct_session() {
+            self.cancel_absolute_input();
+        }
+        self.keyboard_root = None;
+        self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+        self.pointer_state.hit = None;
+        self.pointer_state.buttons.clear();
+        let pointer = self.seat.get_pointer().expect("pointer device");
+        let time = InputTime::now();
+        if pointer.is_grabbed() {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        }
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location: pointer.current_location(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     pub(crate) fn suspend_input(&mut self) {

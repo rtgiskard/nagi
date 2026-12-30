@@ -107,6 +107,7 @@ fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Resul
 }
 
 fn finish_dispatch(state: &mut Nagi) {
+    state.session_lock_prune_dead();
     // Changing focus may change the cursor even on a commit with no damage.
     // Resolve that before testing scanout readiness: an empty frame has no flip.
     state.sample_direct_animation();

@@ -566,6 +566,10 @@ impl OutputSlot {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the lock surface and confirmation state belong to this output draw"
+    )]
     pub(super) fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -573,6 +577,8 @@ impl OutputSlot {
         screencopy: &mut crate::protocol::screencopy::Screencopy,
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
+        locked: bool,
+        lock_surface: Option<&smithay::wayland::session_lock::LockSurface>,
     ) -> Result<(Output, FrameOutcome)> {
         let output = &self.monitor.output;
         let primary = scene.is_primary_output(output);
@@ -593,7 +599,14 @@ impl OutputSlot {
             )?;
         }
         let cursor_count = self.elements.len();
-        render::append_scene(output, scene, renderer, &mut self.elements);
+        render::append_scene(
+            output,
+            scene,
+            renderer,
+            &mut self.elements,
+            locked,
+            lock_surface,
+        );
         let prepared = stats.as_deref_mut().map(Stats::prepared);
         let background = render::background(scene);
         let captures =

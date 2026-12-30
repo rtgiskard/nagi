@@ -10,6 +10,8 @@ layout {
     gaps 8
     struts top=0 bottom=0 left=0 right=0
     center-focused-column always
+    animation-duration-ms 160
+    animation-curve "ease-out"
     default-column-display normal
     preset-column-widths "28%" "40%" "50%" "70%" "100%"
     preset-window-heights "28%" "50%" "70%" "100%"

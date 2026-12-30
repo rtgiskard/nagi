@@ -80,10 +80,25 @@ pub(crate) fn append_scene(
     scene: &mut crate::scene::Scene,
     renderer: &mut GlesRenderer,
     elements: &mut Vec<FrameElement>,
+    locked: bool,
+    lock_surface: Option<&smithay::wayland::session_lock::LockSurface>,
 ) {
     let scale = scene
         .scale_for(output)
         .unwrap_or_else(|| output.current_scale().fractional_scale());
+    if locked {
+        if let Some(surface) = lock_surface {
+            append_tree(
+                renderer,
+                elements,
+                surface.wl_surface(),
+                (0, 0).into(),
+                scale,
+                1.0,
+            );
+        }
+        return;
+    }
     if scene.is_primary_output(output) {
         if let Some(icon) = scene.drag_icon() {
             append_tree(

@@ -13,6 +13,8 @@ pub(crate) struct LayoutConfig {
     pub center_focused_column: CenterFocusedColumn,
     pub default_column_display: ColumnDisplay,
     pub always_center_single_column: bool,
+    pub animation_duration_ms: u32,
+    pub animation_curve: AnimationCurve,
     pub preset_column_widths: Cow<'static, [Width]>,
     pub preset_window_heights: Cow<'static, [Width]>,
 }
@@ -30,6 +32,8 @@ impl Default for LayoutConfig {
             center_focused_column: CenterFocusedColumn::default(),
             default_column_display: ColumnDisplay::default(),
             always_center_single_column: false,
+            animation_duration_ms: 160,
+            animation_curve: AnimationCurve::default(),
             preset_column_widths: Cow::Borrowed(PRESETS),
             preset_window_heights: Cow::Borrowed(PRESETS),
         }
@@ -135,6 +139,30 @@ fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnimationCurve {
+    Linear,
+    #[default]
+    EaseOut,
+    EaseInOut,
+}
+
+impl AnimationCurve {
+    const VALUES: &'static [(&'static str, Self)] = &[
+        ("linear", Self::Linear),
+        ("ease-out", Self::EaseOut),
+        ("ease-in-out", Self::EaseInOut),
+    ];
+
+    pub(crate) fn sample(self, t: f64) -> f64 {
+        match self {
+            Self::Linear => t,
+            Self::EaseOut => 1.0 - (1.0 - t).powi(3),
+            Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CenterFocusedColumn {
     #[default]
     Always,
@@ -166,6 +194,8 @@ impl Group for LayoutConfig {
                 self.center_focused_column = setting.choice(CenterFocusedColumn::VALUES)?;
             }
             "always-center-single-column" => self.always_center_single_column = setting.flag()?,
+            "animation-duration-ms" => self.animation_duration_ms = setting.integer(60_000)? as u32,
+            "animation-curve" => self.animation_curve = setting.choice(AnimationCurve::VALUES)?,
             _ => return Err(setting.unknown()),
         }
         Ok(())
@@ -261,6 +291,17 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn parses_animation_duration_and_curve() {
+        let layout = Config::parse(
+            r#"layout { animation-duration-ms 240; animation-curve "ease-in-out"; }"#.into(),
+        )
+        .unwrap()
+        .layout;
+        assert_eq!(layout.animation_duration_ms, 240);
+        assert_eq!(layout.animation_curve, super::AnimationCurve::EaseInOut);
     }
 
     #[test]
