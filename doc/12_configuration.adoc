@@ -118,7 +118,12 @@ trackpad gestures. A bound direction consumes the scroll even at a layout
 boundary. Unbound directions and horizontal scrolling still reach applications.
 `scroll-factor` scales client scrolling, not shortcut steps.
 
-Keyboard bindings fire once per press. Add `repeat=#true` to repeat a held
+Built-in arrow bindings and Alt+Tab repeat while held. The minimum interval
+is 80 ms for horizontal focus and wheel shortcuts, 120 ms for vertical focus,
+240 ms for moving a window between workspaces with Shift+arrows and 100 ms
+for the other arrow bindings and Alt+Tab. Super+V does not repeat.
+
+Custom bindings fire once per press. Add `repeat=#true` to repeat a held
 shortcut using the <<_input,keyboard delay and rate>>. Releasing the key or a
 required modifier, pressing another key, or losing session focus stops it.
 Wheel bindings do not accept `repeat`.
@@ -173,7 +178,7 @@ windows {
 }
 ----
 
-The last rule works with the Mod+H binding above. Run
+The last rule and Mod+H binding are built in. Run
 `nagi msg action tag toggle transparent` to switch the focused window between
 12% opacity and its usual appearance. See
 link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.

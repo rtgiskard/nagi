@@ -21,10 +21,6 @@ keybinds {
     Super+T spawn "foot"
     Super+Q close-window
     Super+C center-column
-    Super+Left focus-column left
-    Super+Right focus-column right
-    Super+Up focus-window up
-    Super+Down focus-window down
 }
 
 windows {

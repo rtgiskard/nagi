@@ -167,7 +167,7 @@ impl Nagi {
             key_repeat: None,
             ime_keys: has_input_method.then(Default::default),
             environment: std::mem::take(&mut config.environment),
-            keybinds: std::mem::take(&mut config.keybinds),
+            keybinds: std::mem::take(&mut config.keybinds).with_navigation(),
             cursor_config: std::mem::take(&mut config.cursor),
         })
     }

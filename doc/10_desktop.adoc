@@ -79,11 +79,19 @@ with an error until dismissed.
 |===
 |Binding |Action |Effect
 |Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
-|Super+Up / Down |`focus-window up`, `focus-window down` |Select another row.
+|Super+Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
+|Super+wheel up / down |`focus-column left`, `focus-column right` |Select the adjacent column.
+|Super+Ctrl+wheel up / down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
+|Alt+Tab |`focus-window down` with wrap |Select the next row, wrapping to the top.
 |Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
 |Super+Q |`close-window` |Request close.
-|Super+Ctrl+Left / Right |`move-column left`, `move-column right` |Move the entire column.
-|Super+Ctrl+Up / Down |`move-window up`, `move-window down` |Swap rows.
+|Super+Shift+Left / Right |`move-column left`, `move-column right` |Move the entire column.
+|Super+Shift+Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the window and follow it.
+|Super+Ctrl+Up / Down |`move-workspace up`, `move-workspace down` |Reorder the active workspace.
+|Super+Ctrl+Left / Right |`consume-or-expel left`, `consume-or-expel right` |Join or split a column.
+|Super+S / Super+Shift+S |`set-column-width next`, `set-window-height next` |Cycle width or height presets.
+|Super+G |`set-column-display toggle` |Switch between stacked and tabbed rows.
+|Super+H |`tag toggle transparent` |Toggle the 12% opacity rule.
 |Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
 |Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through the configured column widths.
 |Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
@@ -115,8 +123,8 @@ operation; switching workspaces stops it at the last position.
 
 Dialogs with a mapped parent open floating on the parent's workspace.
 Floating windows stay above the scrolling strip. Click to raise one, or use
-Super+Tab. With a floating window selected, Super+Ctrl+arrows move it by 48
-logical pixels. The width and height controls resize that window relative
+`focus-floating next`. With a floating window selected, Super+Shift+Left or
+Right moves it by 48 logical pixels. The width and height controls resize it relative
 to the usable area. Move it between workspaces as a window, not as a column.
 
 For floating, fullscreen, maximization and full column width, use `on` or

@@ -1,11 +1,12 @@
 use smithay::input::keyboard::{ModifiersState, keysyms};
 
-use super::{Binding, Keybinds};
+use super::{Binding, Chord, Key, Keybinds};
 use crate::{
     action::{Action, WindowTarget},
     layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     window::Mode,
 };
+use std::time::Duration;
 
 pub(super) fn resolve(keys: &Keybinds, mods: &ModifiersState, raw: u32) -> Option<Binding> {
     // Ignore Caps Lock and Num Lock, but never steal alternate-level input.
@@ -18,28 +19,112 @@ pub(super) fn resolve(keys: &Keybinds, mods: &ModifiersState, raw: u32) -> Optio
     builtin(mods, raw).map(Binding::once)
 }
 
+impl Keybinds {
+    // Install stateful bindings after decoding so overrides (including unbind)
+    // take precedence and only live chords need a cooldown slot.
+    pub(crate) fn with_navigation(mut self) -> Self {
+        let mut bind = |mods: ModifiersState, key, action, ms| {
+            let chord = Chord::new(&mods, key);
+            if !self.contains(chord) {
+                self.insert(
+                    chord,
+                    Some(action),
+                    !chord.is_wheel(),
+                    Duration::from_millis(ms),
+                );
+            }
+        };
+        let logo = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        let shift = ModifiersState {
+            shift: true,
+            ..logo
+        };
+        let ctrl = ModifiersState { ctrl: true, ..logo };
+        for (down, horizontal, vertical, wheel, direction, target) in [
+            (
+                false,
+                keysyms::KEY_Left,
+                keysyms::KEY_Up,
+                Key::WheelUp,
+                FocusDirection::Left,
+                WorkspaceTarget::Up,
+            ),
+            (
+                true,
+                keysyms::KEY_Right,
+                keysyms::KEY_Down,
+                Key::WheelDown,
+                FocusDirection::Right,
+                WorkspaceTarget::Down,
+            ),
+        ] {
+            let column = Action::Focus {
+                direction,
+                wrap: false,
+            };
+            let workspace = Action::Workspace {
+                target,
+                transfer: Transfer::Focus,
+            };
+            bind(logo, wheel, column.clone(), 80);
+            bind(ctrl, wheel, workspace.clone(), 80);
+            bind(logo, Key::Symbol(horizontal), column, 80);
+            bind(logo, Key::Symbol(vertical), workspace, 120);
+            bind(shift, Key::Symbol(horizontal), Action::Move(direction), 100);
+            bind(
+                shift,
+                Key::Symbol(vertical),
+                Action::Workspace {
+                    target,
+                    transfer: Transfer::Window,
+                },
+                240,
+            );
+            bind(
+                ctrl,
+                Key::Symbol(horizontal),
+                Action::ConsumeOrExpel { right: down },
+                100,
+            );
+            bind(
+                ctrl,
+                Key::Symbol(vertical),
+                Action::MoveWorkspace { down },
+                100,
+            );
+        }
+        bind(
+            ModifiersState {
+                alt: true,
+                ..Default::default()
+            },
+            Key::Symbol(keysyms::KEY_Tab),
+            Action::Focus {
+                direction: FocusDirection::Down,
+                wrap: true,
+            },
+            100,
+        );
+        let transparency = Chord::new(&logo, Key::Symbol(keysyms::KEY_h));
+        if !self.contains(transparency) {
+            self.insert(
+                transparency,
+                Action::parse("tag", Some("toggle"), Some("transparent"), None),
+                false,
+                Duration::ZERO,
+            );
+        }
+        self
+    }
+}
+
 fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
     if !mods.logo || mods.alt {
         return None;
     }
-    let direction = match raw {
-        keysyms::KEY_Left => Some(FocusDirection::Left),
-        keysyms::KEY_Right => Some(FocusDirection::Right),
-        keysyms::KEY_Up => Some(FocusDirection::Up),
-        keysyms::KEY_Down => Some(FocusDirection::Down),
-        _ => None,
-    };
-    if let Some(direction) = direction {
-        return match (mods.ctrl, mods.shift) {
-            (false, false) => Some(Action::Focus {
-                direction,
-                wrap: false,
-            }),
-            (true, false) => Some(Action::Move(direction)),
-            _ => None,
-        };
-    }
-
     Some(match (mods.ctrl, mods.shift, raw) {
         (false, false, keysyms::KEY_q) => Action::CloseFocused,
         (false, false, keysyms::KEY_u) => Action::FocusWindow(WindowTarget::Urgent),
@@ -72,8 +157,11 @@ fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
         (false, true, keysyms::KEY_f) => Action::SetMode(Mode::Fullscreen, None),
         (false, false, keysyms::KEY_m) => Action::SetMode(Mode::Maximize, None),
         (false, false, keysyms::KEY_v) => Action::SetFloating(None),
-        (false, false, keysyms::KEY_space) => Action::SwitchLayer,
-        (false, false, keysyms::KEY_Tab) => Action::CycleFloating,
+        (false, false, keysyms::KEY_space) => Action::SetFloating(None),
+        (false, false, keysyms::KEY_Tab) => Action::SwitchLayer,
+        (false, false, keysyms::KEY_g) => Action::SetColumnDisplay(None),
+        (false, false, keysyms::KEY_s) => Action::Resize(Resize::PresetWidth(true)),
+        (false, true, keysyms::KEY_s) => Action::Resize(Resize::PresetHeight(true)),
         (false, false, keysyms::KEY_c) => Action::CenterColumn,
         (true, false, keysyms::KEY_f) => Action::ExpandColumn,
         _ => return None,
@@ -86,7 +174,7 @@ mod tests {
     use keysyms::*;
 
     fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
-        resolve(&Default::default(), mods, raw).map(|binding| binding.action)
+        resolve(&Keybinds::default().with_navigation(), mods, raw).map(|binding| binding.action)
     }
 
     #[test]
@@ -108,7 +196,7 @@ mod tests {
         mods.logo = true;
         assert_eq!(
             action(&mods, KEY_Left),
-            Some(Action::Move(FocusDirection::Left))
+            Some(Action::ConsumeOrExpel { right: false })
         );
         mods.shift = true;
         assert_eq!(action(&mods, KEY_Left), None);
