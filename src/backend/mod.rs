@@ -3,7 +3,7 @@ pub(crate) use clock::{FrameClock, FrameOutcome};
 mod drm;
 mod frame;
 
-use std::{env, io, time::Instant};
+use std::{env, io};
 
 use smithay::{
     backend::{
@@ -165,9 +165,6 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                     return;
                 }
                 frame.invalidate();
-                if let Some(metrics) = &mut state.benchmark {
-                    metrics.record_output_resize(Instant::now());
-                }
                 // Host sizes are transient, not selectable monitor modes.
                 let mode = Mode { size, ..previous };
                 output.set_preferred(mode);

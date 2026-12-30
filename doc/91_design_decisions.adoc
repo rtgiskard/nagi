@@ -421,8 +421,10 @@ Repeat and cooldown belong to the binding, not the action. `spawn` and
 `unbind` are local configuration operations, not IPC commands.
 
 Keep the CLI shallow. `nagi --help` lists session startup, validation, IPC and
-benchmark entry points. `nagi msg --help` lists actions and queries without a
-separate subcommand tree for each desktop object.
+any enabled development commands. `nagi msg --help` lists actions and queries
+without a separate subcommand tree for each desktop object. Keep the
+link:28_development.adoc#_nested_performance_benchmark[nested benchmark]
+opt-in so the ordinary compositor has no benchmark state or sampling branches.
 
 == Scope and reconsideration
 

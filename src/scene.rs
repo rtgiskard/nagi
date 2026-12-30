@@ -613,12 +613,6 @@ impl Scene {
         self.frames.get(id)
     }
 
-    pub fn candidate_ids(&self) -> impl Iterator<Item = WindowId> {
-        self.active_frame()
-            .into_iter()
-            .flat_map(|frame| frame.candidates.iter().map(|item| item.id))
-    }
-
     fn covering_for(&self, stack: &WorkspaceStack) -> Option<WindowId> {
         stack
             .focused_window()

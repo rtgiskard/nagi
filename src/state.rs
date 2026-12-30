@@ -18,6 +18,7 @@ use std::{ffi::OsString, time::Instant};
 
 pub struct Nagi {
     pub display_handle: DisplayHandle,
+    #[cfg(feature = "benchmark")]
     pub benchmark: Option<crate::benchmark::metrics::BenchmarkMetrics>,
     pub socket_name: OsString,
     #[cfg(feature = "xwayland")]
@@ -110,6 +111,7 @@ impl Nagi {
 
         Ok(Self {
             display_handle: display_handle.clone(),
+            #[cfg(feature = "benchmark")]
             benchmark: None,
             socket_name,
             #[cfg(feature = "xwayland")]

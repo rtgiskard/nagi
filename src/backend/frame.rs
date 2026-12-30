@@ -36,9 +36,6 @@ impl WinitFrame {
     }
 
     pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) -> crate::Result<()> {
-        if let Some(metrics) = &mut state.benchmark {
-            metrics.record_redraw();
-        }
         let started = Instant::now();
         if state.scene.advance() {
             state.invalidate_pointer();
@@ -72,6 +69,8 @@ impl WinitFrame {
             state
                 .screencopy
                 .draw(output, renderer, &self.elements, background);
+            #[cfg(feature = "benchmark")]
+            let prepared = state.benchmark.as_ref().map(|_| Instant::now());
             let result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,
@@ -79,20 +78,22 @@ impl WinitFrame {
                 &self.elements,
                 background,
             );
+            #[cfg(feature = "benchmark")]
+            if let (Some(metrics), Some(prepared)) = (&mut state.benchmark, prepared) {
+                metrics.record_render(started, prepared, Instant::now(), self.elements.len());
+            }
             self.elements.clear();
             result?
         };
-        let submitted_at = if locked
-            || result
-                .damage
-                .as_ref()
-                .is_some_and(|damage| !damage.is_empty())
-        {
-            backend.submit(result.damage.map(|damage| &**damage))?;
-            let measured_at = state.benchmark.as_ref().map(|_| Instant::now());
+        let damage = result.damage.map(Vec::as_slice);
+        let submitted_at = if locked || damage.is_some_and(|rects| !rects.is_empty()) {
+            #[cfg(feature = "benchmark")]
+            let before = state.benchmark.as_ref().map(|_| Instant::now());
+            backend.submit(damage)?;
             let submitted_at = Clock::<Monotonic>::new().now();
-            if let (Some(metrics), Some(at)) = (&mut state.benchmark, measured_at) {
-                metrics.record_submission(at, &result.states, state.scene.candidate_ids());
+            #[cfg(feature = "benchmark")]
+            if let (Some(metrics), Some(start)) = (&mut state.benchmark, before) {
+                metrics.record_submission(start, Instant::now(), damage.unwrap_or_default());
             }
             Some(submitted_at)
         } else {

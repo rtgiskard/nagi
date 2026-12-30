@@ -104,7 +104,6 @@ struct WindowState {
     render_candidate: std::cell::Cell<bool>,
     last_output_epoch: RefCell<HashMap<OutputId, bool>>,
     resize: Option<Resize>,
-    measured_size: Option<Size<i32, Logical>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -179,7 +178,6 @@ impl WindowRegistry {
                 render_candidate: Default::default(),
                 last_output_epoch: Default::default(),
                 resize: None,
-                measured_size: None,
             },
         );
     }
@@ -321,20 +319,6 @@ impl WindowRegistry {
         self.windows[&id].render_candidate.set(false);
     }
 
-    pub(crate) fn begin_measurement(&mut self) {
-        for state in self.windows.values_mut() {
-            if matches!(state.mapping, Mapping::Mapped) {
-                state.measured_size = state.geometry.map(|geometry| geometry.visual.size);
-            }
-        }
-    }
-
-    pub(crate) fn measure_resize(&mut self, id: WindowId) -> bool {
-        let state = self.windows.get_mut(&id).expect("registered window");
-        let size = state.geometry.expect("mapped window").visual.size;
-        record_size(&mut state.measured_size, size)
-    }
-
     pub(crate) fn owner(&self, surface: &WlSurface) -> Option<WindowId> {
         self.id_for_surface(&tree_root(surface))
     }
@@ -344,22 +328,9 @@ impl WindowRegistry {
     }
 }
 
-fn record_size(previous: &mut Option<Size<i32, Logical>>, size: Size<i32, Logical>) -> bool {
-    previous.replace(size).is_some_and(|old| old != size)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Mapping, record_size};
-
-    #[test]
-    fn resize_uses_the_previous_committed_geometry_in_both_directions() {
-        let mut last = None;
-        assert!(!record_size(&mut last, (800, 600).into()));
-        assert!(record_size(&mut last, (400, 300).into()));
-        assert!(!record_size(&mut last, (400, 300).into()));
-        assert!(record_size(&mut last, (800, 600).into()));
-    }
+    use super::Mapping;
 
     #[test]
     fn remap_requires_an_ack_from_the_new_configure_sequence() {

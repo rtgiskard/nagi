@@ -1,4 +1,4 @@
-use std::{any::Any, sync::Mutex, time::Instant};
+use std::{any::Any, sync::Mutex};
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
@@ -136,30 +136,27 @@ impl CompositorHandler for Nagi {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        let committed_at = self.benchmark.as_ref().map(|_| Instant::now());
+        #[cfg(feature = "benchmark")]
+        if let Some(metrics) = &mut self.benchmark {
+            metrics.record_commit();
+        }
         if is_sync_subsurface(surface) {
-            if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
-                metrics.record_commit(None, surface, at);
-            }
             return;
         }
-        let mut redraw = true;
-        let window_id = if let Some(id) = self.scene.windows.id_for_surface(surface) {
+        let redraw = if let Some(id) = self.scene.windows.id_for_surface(surface) {
             match self.commit_window(id, surface) {
                 WindowCommit::Callbacks(output) => {
-                    if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
-                        metrics.record_commit(Some(id), surface, at);
+                    #[cfg(feature = "benchmark")]
+                    if let Some(metrics) = &mut self.benchmark {
+                        metrics.record_callback_only_commit();
                     }
                     if let Err(error) = self.schedule_callbacks(&output) {
                         self.fail(error);
                     }
                     return;
                 }
-                WindowCommit::Mapped => {
-                    redraw = self.scene.affects_frame(id);
-                    Some(id)
-                }
-                WindowCommit::Unmapped => None,
+                WindowCommit::Mapped => self.scene.affects_frame(id),
+                WindowCommit::Unmapped => true,
             }
         } else {
             let role = get_role(surface);
@@ -206,7 +203,7 @@ impl CompositorHandler for Nagi {
                 _ => None,
             };
             let root = tree_root(surface);
-            redraw = if with_states(&root, |states| {
+            if with_states(&root, |states| {
                 states
                     .data_map
                     .get::<Mutex<smithay::wayland::session_lock::LockSurfaceData>>()
@@ -227,17 +224,8 @@ impl CompositorHandler for Nagi {
                 }
             } else {
                 self.scene.overlay_changed(&root, delta)
-            };
-            None
-        };
-        if let (Some(metrics), Some(at)) = (&mut self.benchmark, committed_at) {
-            metrics.record_commit(window_id, surface, at);
-            if let Some(id) = window_id
-                && self.scene.windows.measure_resize(id)
-            {
-                metrics.record_client_resize(id, surface, at);
             }
-        }
+        };
         if redraw {
             self.request_redraw();
         }

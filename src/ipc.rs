@@ -2,9 +2,14 @@ mod response;
 mod subscriptions;
 pub(crate) use subscriptions::Subscriptions;
 
-use crate::{Result, action::Action, state::Nagi};
+use crate::{
+    Result,
+    action::Action,
+    cli::{MAX_MILLIS, millis},
+    state::Nagi,
+};
 use response::Response;
-use serde_json::{Value, json};
+use serde_json::json;
 use smithay::reexports::calloop::{
     Interest, Mode, PostAction, RegistrationToken,
     generic::Generic,
@@ -48,7 +53,6 @@ ID: positive decimal window ID from query windows.
 INDEX: one-based workspace number from query workspaces or the next empty workspace.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
-const LIMIT: u64 = 60_000;
 
 struct SocketPath(PathBuf);
 impl Drop for SocketPath {
@@ -322,22 +326,10 @@ fn parse(buf: &[u8]) -> Option<Request> {
         let (warm, duration) = times.split_once(' ')?;
         let warm = warm.parse::<u64>().ok()?;
         let duration = duration.parse::<u64>().ok()?;
-        return (warm <= LIMIT && (1..=LIMIT).contains(&duration))
+        return (warm <= MAX_MILLIS && (1..=MAX_MILLIS).contains(&duration))
             .then(|| Request::Stats(Duration::from_millis(warm), Duration::from_millis(duration)));
     }
     parse_query(line)
-}
-
-fn millis(s: &str) -> Option<u64> {
-    let (value, factor) = s
-        .strip_suffix("ms")
-        .map(|x| (x, 1))
-        .or_else(|| s.strip_suffix('s').map(|x| (x, 1000)))?;
-    value
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(factor)
-        .filter(|v| *v <= LIMIT)
 }
 
 pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
@@ -443,39 +435,9 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
     if json_out {
         println!("{}", serde_json::to_string_pretty(&value)?)
     } else {
-        print_human(&value, 0)
+        crate::cli::print_human(&value)
     }
     Ok(())
-}
-
-fn print_human(value: &Value, depth: usize) {
-    if let Some(map) = value.as_object() {
-        for (key, v) in map {
-            print!("{:depth$}{key}: ", "");
-            if v.get("count").is_some() {
-                for field in ["count", "min", "p50", "p95", "p99", "max", "dropped"] {
-                    if let Some(x) = v.get(field) {
-                        print!(" {field}={x}");
-                    }
-                }
-                println!();
-            } else if v.is_object() || v.get(0).is_some_and(Value::is_object) {
-                println!();
-                print_human(v, depth + 2);
-            } else if let Some(s) = v.as_str().filter(|s| !s.chars().any(char::is_control)) {
-                println!("{s}");
-            } else {
-                println!("{v}");
-            }
-        }
-    } else if let Some(list) = value.as_array() {
-        for (index, item) in list.iter().enumerate() {
-            if index != 0 {
-                println!();
-            }
-            print_human(item, depth)
-        }
-    }
 }
 
 #[cfg(test)]

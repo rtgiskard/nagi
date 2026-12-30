@@ -18,7 +18,9 @@ link:../rust-toolchain.toml[the project's toolchain and components].
 |`cargo build --locked --no-default-features` |Omit Xwayland satellite integration
 |`cargo test --locked` |Run the tests without a desktop session
 |`make lint` |Check formatting and run Clippy with warnings denied
-|`make release` |Build `.cache/target/release/nagi` for benchmarks
+|`make release` |Build the optimized desktop executable at `.cache/target/release/nagi`
+|`make benchmark` |Build the same target with the optional `benchmark` feature
+|`cargo test --locked --features benchmark benchmark::` |Run benchmark tests without a desktop session
 |`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
 |===
 
@@ -149,72 +151,122 @@ Sequence gaps include idle refreshes, not just misses.
 
 == Nested performance benchmark
 
-Build with `make release` and run inside Wayland or X11. Compare repeated
-runs with the same backend, build profile, configuration, window size and
-workload. Benchmarks load the configuration but skip session startup programs.
+The `benchmark` command and its sampling hooks are absent from default builds
+and release archives. `make benchmark` runs `cargo build --locked --release
+--features benchmark`. Both builds write the same executable; `make release`
+restores the desktop build. Live <<drm-diagnostics,DRM diagnostics>> do not
+require this feature.
+
+Start the benchmark inside Wayland or X11. Nagi opens
+an isolated Winit window, loads the configuration and skips session startup
+programs. Use the same build profile, host backend, output size, configuration
+and workload when comparing revisions. Keep the nested window visible and
+avoid moving the pointer over it during a run.
 
 [source,sh]
 ----
-.cache/target/release/nagi benchmark resize
-.cache/target/release/nagi benchmark callbacks
-.cache/target/release/nagi benchmark windows 32
-.cache/target/release/nagi benchmark --warmup 1s --duration 5s -- eglgears_wayland
+make benchmark
+NAGI=.cache/target/release/nagi
+$NAGI benchmark idle
+$NAGI benchmark callbacks
+$NAGI benchmark resize --warmup 500ms --duration 3s
+$NAGI benchmark windows 32 --repeat 5 --json
+$NAGI benchmark damage
+$NAGI benchmark scroll
+$NAGI benchmark map
+$NAGI benchmark --warmup 1s --duration 5s -- eglgears_wayland
 ----
 
-`--warmup` and `--duration` accept integer `ms` or `s` values and default to
-`0s` and `5s`. Duration must be positive. An external command must stay
-running through warmup and measurement. An early exit, even with status zero,
-fails the run. Nagi stops the command at the deadline. Omit the command to
-measure idle behavior. Warmup is excluded from server counters.
+`--warmup` and `--duration` take integer `ms` or `s` values up to 60s each.
+Defaults are 1s of warmup and 5s of measurement. Use `--warmup 0s` to skip
+warmup. Duration must be positive. `--repeat N` runs independent trials in
+fresh processes. `--json` writes one JSON object per trial to stdout. To
+compare runs, keep the individual results, including their sample counts:
 
-Built-in clients start after warmup. For them, `--duration` is a timeout;
-timeout or client failure fails the run. Each workload waits for the initial
-buffer's presentation before measuring updates:
+[source,sh]
+----
+$NAGI benchmark windows 32 --repeat 5 --json |
+  jq '{size: .output_px, elements: .server.frame_elements, prepare: .server.prepare_us}'
+----
 
-* `resize` requests eight geometry changes. Resize the host window separately
-  to measure output resizing rather than client resizing.
-* `callbacks` requests 24 frame callbacks in sequence without a new buffer or
-  damage. Compare elapsed time with redraws and submissions. Callback-only
-  commits may remain pending or be discarded when the window closes.
-* `windows COUNT` maps 1 to 256 windows, including one foreground window that
-  submits 24 full-damage updates at 640 by 240, one per presentation. To
-  compare off-screen costs, use runs with the same final `on_output` and
-  `membership_changed=false`. The former counts distinct surfaces on at least
-  one output, not unoccluded windows. The latter flags any observed change in
-  surface/output membership during the updates, even if later reversed. Output
-  binding and synchronization before and after the updates are outside the
-  individual update timings.
+Built-in clients prepare their buffers and run the workload during warmup.
+For feedback-driven loads, the compositor starts counting before the first
+measured request and stops after the final response, before reporting and
+client teardown. The last response may extend past the requested duration.
+Both nested and standalone clients have a separate timeout of warmup plus
+measurement plus 10s. A timeout, discarded presentation or rendering error
+fails the trial instead of producing a partial report.
 
-To exercise an existing compositor instead of starting a nested one, run
-`nagi benchmark client callbacks` on its Wayland display. This runs only the
-client and does not collect Nagi's server counters.
+An external command starts before warmup. It must keep running through the
+measurement, even if it has finished its own work. Early exit, including
+status zero, fails the trial. Nagi stops the direct child at the deadline
+and redirects its stdout to stderr. Allow enough warmup for the application
+to start: only built-in clients synchronize their workload with the sampler.
+
+To drive an existing Wayland compositor, use e.g. `nagi benchmark client
+resize --duration 2s`. This runs just the client, requires presentation
+feedback and reports no server measurements. `idle` and `scroll` require
+the nested compositor.
+
+=== Choosing a workload
+
+* `idle`: observe dispatches, redraws and submissions with no test client.
+* `callbacks`: request one frame callback at a time without attaching a
+  buffer or damaging the surface. Check pacing together with `redraw_events`
+  and `submit_success`. A callback alone should not require a swap.
+* `resize`: cycle through eight window sizes, waiting for presentation at
+  each step. Resizing the host window instead exercises output resizing.
+* `windows COUNT`: map 1 to 256 windows and update only the foreground
+  window with full damage. To isolate offscreen costs, compare trials with
+  equal `on_output` and `membership_changed=false`. The count covers surfaces
+  on at least one output, including occluded ones. Even a temporary change
+  in surface/output membership invalidates a steady-state comparison.
+* `damage`: alternate the same 32×32 patch on a 640×240 surface as `windows 1`,
+  but declare damage only for that patch. Compare damage area per submission with
+  `windows 1`, not with the total damage of a different number of frames.
+* `scroll`: move focus through 16 tiled windows, reversing at the ends.
+  Inputs follow a 200ms schedule, skipping missed slots. Warmup rounds up
+  to a whole slot. This measures continuous input, not a single animation:
+  a new request can interrupt an animation, and the measurement boundary
+  does not wait for it to settle. Compare runs with the same animation settings.
+* `map`: create, configure and map windows repeatedly. Each `latency_us`
+  sample starts after the server processes the previous window's destruction
+  and ends at the new window's first presentation feedback. Inter-response
+  intervals and server totals include the work between windows.
 
 === Reading the results
 
-The server reports to stderr. For built-in workloads its interval includes
-client startup and ends when it processes EOF on the client's stdout pipe,
-possibly before Wayland teardown finishes. Client reports go to stdout.
-Winit reports presentation after a successful swap, not when the host displays
-the frame. Neither callbacks nor redraws prove a submission occurred.
-
-Server latency summaries use microseconds and report count, minimum,
-nearest-rank p50, p95 and p99, and maximum for nonempty samples.
+The top-level `duration_ms` is the requested interval. `server.duration_ms`
+is the actual server interval. Counts are totals over that interval.
+`output_px` is the final physical output size. Timings ending in `_us` use
+microseconds and report the count, minimum, nearest-rank p50/p95/p99 and
+maximum of the first 16,384 samples. Each series reports its own `dropped`
+count. Check sample counts before interpreting tail percentiles: with fewer
+than 100 observations p99 is the maximum.
 
 [cols="1,2",options="header"]
 |===
-|Metric |Meaning
-|`duration_ms` |Server measurement interval in milliseconds
-|`commits` |Applied surface commits, including unmapped surfaces and subsurfaces. Synchronized updates can coalesce several requests.
-|`redraw_events`, `submit_success` |Winit redraws including empty frames, and successful submissions with damage, respectively
-|`mapped_surface_commit_to_next_submit_us` |Time from each mapped toplevel commit to the next submission presenting it. Multiple commits can share a submission.
-|`client_resize_to_submit_us` |Time from a committed toplevel size change to a submission presenting that surface
-|`output_resize_to_submit_us` |Time from each Winit size change, including the first after warmup, to the next submission
-|`resize_presented`, `windows_presented` |Client latency in microseconds from each update's feedback request to its presentation event
-|`presentation_timestamp_ns` |Presented buffer count and first and last protocol timestamps, including the initial buffer
-|`callbacks` |Callback count and total elapsed time in microseconds
-|`pending_commits`, `pending_client_resizes`, `pending_output_resizes` |Samples still awaiting submission at measurement end
-|`dropped_samples` |Samples lost to storage limits or window removal
+|Server metric |Meaning
+|`dispatches` |Event loop dispatches completed during measurement, not OS wakeups
+|`commits`, `callback_only_commits` |Applied surface commits and the subset handled by the callback-only path. Synchronized updates can coalesce.
+|`redraw_events`, `no_damage`, `submit_success` |Draw attempts, draws skipped without damage, and successful swaps
+|`frame_elements` |Total elements passed to the damage tracker across draw attempts
+|`damage_rectangles`, `damage_area_px` |Number and summed physical area of damage rectangles on successful submissions, not a count of unique pixels
+|`prepare_us`, `render_us`, `submit_us` |CPU-side elapsed time preparing the scene (including capture), rendering through the damage tracker and calling swap, not GPU execution time
+|`submit_interval_us` |Time between successive successful submissions, including idle gaps
 |===
+
+`client.operations` counts completed updates in `client.duration_ms`, or
+requested viewport changes for `scroll`. Use server timings to inspect
+animation frames.
+`latency_us` measures an update through receipt of its presentation feedback
+or frame callback, including communication and event delivery. `interval_us`
+measures time between responses. For presented buffers, `first_presented_ns`
+and `last_presented_ns` are protocol timestamps excluding setup and warmup.
+
+Winit reports presentation after a successful swap, not when the host displays
+the frame. For direct scanout and page-flip timing use
+<<drm-diagnostics,DRM session diagnostics>> instead.
 
 == Development tools
 

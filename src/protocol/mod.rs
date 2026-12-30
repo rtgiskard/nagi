@@ -12,7 +12,7 @@ pub(crate) mod screencopy;
 pub(crate) mod session_lock;
 mod xdg_shell;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "benchmark"))]
 pub(crate) use client::ClientState;
 pub(crate) use client::DeferredFocus;
 pub(crate) use primary::PrimarySelection;

@@ -187,7 +187,6 @@ impl WindowState {
                 self.mapping = Mapping::AwaitingCommit;
                 self.modes = Default::default();
                 self.resize = None;
-                self.measured_size = None;
             }
             (_, true) => {
                 // A pending configure may outlive a null-buffer commit.
@@ -320,9 +319,6 @@ impl Nagi {
         let geometry = state.geometry;
         let was_candidate = state.render_candidate.get();
         self.window_geometry_changed(id, old, geometry, was_candidate);
-        if self.benchmark.is_some() {
-            self.scene.windows.measure_resize(id);
-        }
         self.window_input_changed(id)
     }
 
@@ -511,9 +507,6 @@ impl Nagi {
         self.dismiss_window_popups(id);
         if let Some(column) = self.scene.layout.remove_window(id) {
             self.resize_layout(Some(column));
-        }
-        if let Some(metrics) = &mut self.benchmark {
-            metrics.remove_window(id);
         }
     }
 

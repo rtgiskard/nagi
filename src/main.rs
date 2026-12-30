@@ -1,6 +1,8 @@
 mod action;
 mod backend;
+#[cfg(feature = "benchmark")]
 mod benchmark;
+mod cli;
 mod config;
 mod input;
 mod ipc;
@@ -28,15 +30,20 @@ fn main() -> ExitCode {
     args.next();
     let first = args.next();
     let result = match first.as_deref().and_then(|s| s.to_str()) {
-        None if first.is_none() => run(None, None),
+        None if first.is_none() => run(None),
         Some("-V" | "--version") if args.next().is_none() => {
             println!("nagi {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("-h" | "--help") if args.next().is_none() => {
             println!(
-                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help\n       nagi benchmark --help\n\n  -h, --help     Show help\n  -V, --version  Show version",
-                env!("CARGO_PKG_DESCRIPTION")
+                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help{}\n\n  -h, --help     Show help\n  -V, --version  Show version",
+                env!("CARGO_PKG_DESCRIPTION"),
+                if cfg!(feature = "benchmark") {
+                    "\n       nagi benchmark --help"
+                } else {
+                    ""
+                }
             );
             return ExitCode::SUCCESS;
         }
@@ -46,7 +53,7 @@ fn main() -> ExitCode {
             };
             let mut command = Command::new(program);
             command.args(args);
-            run(Some(command), None)
+            run(Some(command))
         }
         Some("validate") => {
             let path = args.next();
@@ -66,13 +73,13 @@ fn main() -> ExitCode {
                 .map(|()| println!("configuration valid"))
         }
         Some("msg") => ipc::client(args),
+        #[cfg(feature = "benchmark")]
         Some("benchmark") => match benchmark::parse(args) {
-            Ok(benchmark::Mode::Client(workload)) => benchmark::client::run(workload),
-            Ok(benchmark::Mode::Help) => {
+            Ok(Some(settings)) => settings.run(),
+            Ok(None) => {
                 println!("{}", benchmark::HELP);
                 return ExitCode::SUCCESS;
             }
-            Ok(benchmark::Mode::Measure(settings)) => run(None, Some(settings)),
             Err(message) => return invalid(message),
         },
         _ => return invalid("invalid arguments; try 'nagi --help'"),
@@ -91,19 +98,19 @@ fn invalid(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(command: Option<Command>, settings: Option<benchmark::Settings>) -> Result<()> {
+fn run(command: Option<Command>) -> Result<()> {
+    let (mut events, mut state, config) = init()?;
+    session::run(&mut events, &mut state, config, command)
+}
+
+fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::Config)> {
     let mut config = config::Config::load()?;
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
     state.scene.layout.options = std::mem::take(&mut config.layout);
     state.scene.layout.empty_above_first = config.workspaces.empty_above_first;
     state.scene.windows.rules = std::mem::take(&mut config.windows);
-    if let Some(settings) = settings {
-        backend::init(&mut event_loop, &mut state, true, config)?;
-        benchmark::measure(&mut event_loop, &mut state, settings)
-    } else {
-        session::run(&mut event_loop, &mut state, config, command)
-    }
+    Ok((event_loop, state, config))
 }
 
 fn finish_dispatch(state: &mut Nagi) {

@@ -21,19 +21,22 @@ strip = "symbols"
 [features]
 default = ["xwayland"]
 xwayland = []
+benchmark = ["dep:wayland-client", "dep:wayland-protocols"]
 
 [dependencies]
 resvg = { version = "0.51.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = { version = "0.4.6", default-features = false }
-wayland-client = "0.31.15"
-wayland-protocols = "0.32.13"
+wayland-client = { version = "0.31.15", optional = true }
+wayland-protocols = { version = "0.32.13", features = ["client"], optional = true }
 kdl = { version = "6.7.1", default-features = false, features = ["span"] }
 miette = { version = "7.6.0", default-features = false }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "unicode"] }
 
 [dev-dependencies]
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client"] }
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 
 [dependencies.smithay]

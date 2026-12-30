@@ -3,13 +3,16 @@ PACKAGE_ARCH ?= $(shell uname -m)
 PACKAGE_NAME := nagi-linux-$(PACKAGE_ARCH)
 DIST_DIR ?= .cache/dist
 
-.PHONY: build release package lint clean
+.PHONY: build release benchmark package lint clean
 
 build:
 	cargo build --locked
 
 release:
 	cargo build --locked --release
+
+benchmark:
+	cargo build --locked --release --features benchmark
 
 package: release
 	mkdir -p .cache "$(DIST_DIR)"

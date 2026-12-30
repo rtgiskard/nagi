@@ -1,75 +1,54 @@
-pub mod client;
-pub mod metrics;
+mod client;
+mod control;
+pub(crate) mod metrics;
+mod runner;
 
-use crate::{Result, state::Nagi};
-use smithay::reexports::{
-    calloop::{
-        EventLoop, Interest, Mode as Trigger, PostAction,
-        generic::Generic,
-        timer::{TimeoutAction, Timer},
-    },
-    rustix::process::{Pid, PidfdFlags, pidfd_open},
-};
-use std::{
-    cell::RefCell,
-    env,
-    ffi::OsString,
-    fs::File,
-    io::{Read, Write},
-    os::fd::OwnedFd,
-    process::{Child, Command, Stdio},
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use crate::{Result, cli};
+use control::Control;
+use serde_json::json;
+use std::{env, ffi::OsString, process::Command, time::Duration};
 
-pub const HELP: &str =
-    "Usage: nagi benchmark {resize|callbacks|windows COUNT} [--warmup TIME] [--duration TIME]
-       nagi benchmark [--warmup TIME] [--duration TIME] [-- COMMAND ...]
-       nagi benchmark client [resize|callbacks|windows COUNT]
+pub(crate) const HELP: &str = "Usage: nagi benchmark [client] WORKLOAD [OPTIONS]
+       nagi benchmark [OPTIONS] -- COMMAND [ARGS...]
 
-TIME is an integer with ms or s suffix. Default: 0s warmup, 5s measurement.
-For built-in workloads, duration is a timeout. COUNT is 1 to 256, including the active window.
-External commands must stay running through warmup and measurement.
-Client connects to the current Wayland display.";
+Workloads:
+  idle           Observe the nested compositor without a client
+  callbacks      Request frame callbacks without damage
+  resize         Cycle through window sizes
+  windows COUNT  Update one of 1..256 windows, keeping the rest static
+  damage         Change a small patch instead of the whole buffer
+  map            Create windows and wait for their first presentation
+  scroll         Move focus through tiled columns
 
-pub enum Mode {
-    Help,
-    Client(Builtin),
-    Measure(Settings),
-}
-pub struct Settings {
-    warmup: Duration,
-    duration: Duration,
-    workload: Workload,
-}
+Options:
+  --warmup TIME    Exercise the workload before sampling (default 1s)
+  --duration TIME  Measure for this long, completing the last update (default 5s)
+  --repeat N       Run N independent trials (default 1)
+  --json           Print one JSON object per trial
 
-#[derive(Clone, Copy)]
-pub enum Builtin {
+TIME is an integer in ms or s, up to 60s. Duration must be positive.
+Client runs only the workload on the current Wayland display (except idle and scroll).
+External commands must stay running through warmup and measurement.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Builtin {
     Resize,
     Callbacks,
     Windows(u16),
+    Damage,
+    Map,
+    Scroll,
 }
 
 impl Builtin {
-    fn parse(name: &std::ffi::OsStr, args: &mut env::ArgsOs) -> Result<Self, &'static str> {
-        match name.to_str() {
-            Some("resize") => Ok(Self::Resize),
-            Some("callbacks") => Ok(Self::Callbacks),
-            Some("windows") => args
-                .next()
-                .and_then(|arg| arg.to_str()?.parse().ok())
-                .filter(|count| (1..=256).contains(count))
-                .map(Self::Windows)
-                .ok_or("windows requires a count from 1 to 256"),
-            _ => Err("unknown benchmark workload"),
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Resize => "resize",
             Self::Callbacks => "callbacks",
             Self::Windows(_) => "windows",
+            Self::Damage => "damage",
+            Self::Map => "map",
+            Self::Scroll => "scroll",
         }
     }
 }
@@ -77,287 +56,253 @@ impl Builtin {
 enum Workload {
     Idle,
     Builtin(Builtin),
-    External(OsString, env::ArgsOs),
-}
-fn time(value: Option<OsString>) -> Option<Duration> {
-    let value = value?;
-    let s = value.to_str()?;
-    let duration = if let Some(ms) = s.strip_suffix("ms") {
-        Duration::from_millis(ms.parse().ok()?)
-    } else {
-        Duration::from_secs(s.strip_suffix('s')?.parse().ok()?)
-    };
-    Instant::now().checked_add(duration).map(|_| duration)
+    External(Vec<OsString>),
 }
 
-pub fn parse(mut args: env::ArgsOs) -> Result<Mode, &'static str> {
-    let mut settings = Settings {
-        warmup: Duration::ZERO,
-        duration: Duration::from_secs(5),
-        workload: Workload::Idle,
+enum Mode {
+    Client(Builtin),
+    Nested(Workload),
+}
+
+#[derive(Clone, Copy)]
+struct Timing {
+    warmup: Duration,
+    duration: Duration,
+}
+
+impl Timing {
+    fn timeout(self) -> Duration {
+        self.warmup + self.duration + Duration::from_secs(10)
+    }
+}
+
+pub(crate) struct Settings {
+    mode: Mode,
+    timing: Timing,
+    repeat: u16,
+    json: bool,
+}
+
+pub(crate) fn parse(
+    args: impl Iterator<Item = OsString>,
+) -> Result<Option<Settings>, &'static str> {
+    let mut args = args.peekable();
+    let client = args.next_if(|arg| arg == "client").is_some();
+    let mut mode = match args.next_if(|s| !s.as_encoded_bytes().starts_with(b"-")) {
+        Some(name) if name == "idle" && !client => Some(Mode::Nested(Workload::Idle)),
+        Some(name) => {
+            let builtin = match name.to_str() {
+                Some("resize") => Builtin::Resize,
+                Some("callbacks") => Builtin::Callbacks,
+                Some("windows") => Builtin::Windows(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse().ok())
+                        .filter(|n| (1..=256).contains(n))
+                        .ok_or("windows requires a count from 1 to 256")?,
+                ),
+                Some("damage") => Builtin::Damage,
+                Some("map") => Builtin::Map,
+                Some("scroll") if !client => Builtin::Scroll,
+                Some("idle" | "scroll") => {
+                    return Err("this workload requires a nested compositor");
+                }
+                _ => return Err("unknown workload; try 'nagi benchmark --help'"),
+            };
+            Some(if client {
+                Mode::Client(builtin)
+            } else {
+                Mode::Nested(Workload::Builtin(builtin))
+            })
+        }
+        None => None,
     };
-    let mut first = true;
+    let mut warmup = None;
+    let mut duration = None;
+    let mut repeat = None;
+    let mut json = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("-h" | "--help") => return Ok(Mode::Help),
-            Some("client") if first => {
-                let client = match args.next() {
-                    None => Builtin::Resize,
-                    Some(name) => Builtin::parse(&name, &mut args)?,
-                };
-                if args.next().is_some() {
-                    return Err("unexpected benchmark client arguments");
+            Some("-h" | "--help") => return Ok(None),
+            Some("--warmup") if warmup.is_none() => {
+                warmup = Some(
+                    args.next()
+                        .and_then(|v| cli::millis(v.to_str()?))
+                        .ok_or("invalid warmup; use e.g. 100ms, up to 60s")?,
+                );
+            }
+            Some("--duration") if duration.is_none() => {
+                duration = Some(
+                    args.next()
+                        .and_then(|v| cli::millis(v.to_str()?))
+                        .filter(|&ms| ms > 0)
+                        .ok_or("invalid duration; use 1ms to 60s")?,
+                );
+            }
+            Some("--repeat") if repeat.is_none() => {
+                repeat = Some(
+                    args.next()
+                        .and_then(|v| v.to_str()?.parse::<u16>().ok())
+                        .filter(|&n| n > 0)
+                        .ok_or("repeat must be between 1 and 65535")?,
+                );
+            }
+            Some("--json") if !json => json = true,
+            Some("--") if mode.is_none() && !client => {
+                if args.peek().is_none() {
+                    return Err("missing benchmark command");
                 }
-                return Ok(Mode::Client(client));
-            }
-            Some("--warmup") => {
-                settings.warmup = time(args.next()).ok_or("invalid warmup; use e.g. 100ms")?
-            }
-            Some("--duration") => {
-                settings.duration = time(args.next())
-                    .filter(|t| !t.is_zero())
-                    .ok_or("invalid duration; use e.g. 5s")?
-            }
-            Some("--") if matches!(settings.workload, Workload::Idle) => {
-                settings.workload =
-                    Workload::External(args.next().ok_or("missing benchmark command")?, args);
+                mode = Some(Mode::Nested(Workload::External(args.collect())));
                 break;
             }
-            _ if first => settings.workload = Workload::Builtin(Builtin::parse(&arg, &mut args)?),
             _ => return Err("invalid benchmark arguments; try 'nagi benchmark --help'"),
         }
-        first = false;
     }
-    Ok(Mode::Measure(settings))
+    Ok(Some(Settings {
+        mode: mode.ok_or("expected a workload; try 'nagi benchmark --help'")?,
+        timing: Timing {
+            warmup: Duration::from_millis(warmup.unwrap_or(1000)),
+            duration: Duration::from_millis(duration.unwrap_or(5000)),
+        },
+        repeat: repeat.unwrap_or(1),
+        json,
+    }))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum End {
-    Timeout,
-    ClientExited,
-}
+impl Settings {
+    fn trial(&self) -> Result<Command> {
+        let mut command = Command::new(env::current_exe()?);
+        command.arg("benchmark");
+        match &self.mode {
+            Mode::Nested(Workload::Idle) => {
+                command.arg("idle");
+            }
+            Mode::Nested(Workload::External(_)) => {}
+            Mode::Nested(Workload::Builtin(workload)) | Mode::Client(workload) => {
+                if matches!(self.mode, Mode::Client(_)) {
+                    command.arg("client");
+                }
+                command.arg(workload.name());
+                if let Builtin::Windows(count) = workload {
+                    command.arg(count.to_string());
+                }
+            }
+        }
+        command
+            .arg("--warmup")
+            .arg(format!("{}ms", self.timing.warmup.as_millis()))
+            .arg("--duration")
+            .arg(format!("{}ms", self.timing.duration.as_millis()));
+        if self.json {
+            command.arg("--json");
+        }
+        if let Mode::Nested(Workload::External(args)) = &self.mode {
+            command.arg("--").args(args);
+        }
+        Ok(command)
+    }
 
-struct Finished {
-    reason: End,
-    at: Instant,
-    metrics: Option<metrics::BenchmarkMetrics>,
-}
-
-#[derive(Default)]
-struct Run {
-    child: Option<Child>,
-    finished: Option<Finished>,
-}
-
-impl Run {
-    // stop() only takes effect after the dispatch, including finish_dispatch.
-    // Detach the counters at the first terminal event, not when run() returns.
-    fn finish(&mut self, reason: End, metrics: &mut Option<metrics::BenchmarkMetrics>) {
-        self.finished.get_or_insert_with(|| Finished {
-            reason,
-            at: Instant::now(),
-            metrics: metrics.take(),
+    pub(crate) fn run(self) -> Result<()> {
+        // Winit only permits one event loop per process. Use a fresh process
+        // for each trial so the first and last have identical setup costs.
+        if self.repeat > 1 {
+            let mut trial = self.trial()?;
+            for index in 1..=self.repeat {
+                if !self.json {
+                    println!("Trial {index}/{}", self.repeat);
+                }
+                let status = trial.status()?;
+                if !status.success() {
+                    return Err(format!("benchmark trial {index} exited with {status}").into());
+                }
+            }
+            return Ok(());
+        }
+        let timing = self.timing;
+        let mut result = json!({
+            "warmup_ms": timing.warmup.as_millis(),
+            "duration_ms": timing.duration.as_millis(),
         });
-    }
-
-    fn timeout(
-        &mut self,
-        external: bool,
-        metrics: &mut Option<metrics::BenchmarkMetrics>,
-    ) -> std::io::Result<()> {
-        if self.finished.is_none() {
-            // The pidfd and timer may be ready in the same poll, in either order.
-            let reason = if external && self.child.as_mut().unwrap().try_wait()?.is_some() {
-                End::ClientExited
-            } else {
-                End::Timeout
-            };
-            self.finish(reason, metrics);
+        let name = match &self.mode {
+            Mode::Nested(Workload::Idle) => "idle",
+            Mode::Nested(Workload::External(command)) => {
+                result["command"] = json!(command[0].to_string_lossy());
+                "external"
+            }
+            Mode::Nested(Workload::Builtin(workload)) | Mode::Client(workload) => {
+                if let Builtin::Windows(count) = workload {
+                    result["windows"] = json!(count);
+                }
+                workload.name()
+            }
+        };
+        result["workload"] = json!(name);
+        match self.mode {
+            Mode::Client(workload) => {
+                result["client"] = control::standalone(workload, timing)?;
+            }
+            Mode::Nested(workload) => runner::measure(workload, timing, &mut result)?,
+        }
+        if self.json {
+            println!("{result}");
+        } else {
+            cli::print_human(&result);
         }
         Ok(())
     }
-
-    fn outcome(&mut self, external: bool, warmup: bool) -> Result<Finished> {
-        let finished = self.finished.take().ok_or(if warmup {
-            "benchmark interrupted during warmup"
-        } else {
-            "benchmark interrupted"
-        })?;
-        if finished.reason == End::ClientExited {
-            let status = self.child.as_mut().expect("exited client").wait()?;
-            if external {
-                return Err(
-                    format!("external benchmark command exited early with {status}").into(),
-                );
-            }
-            if !status.success() {
-                return Err(format!("benchmark client exited with {status}").into());
-            }
-        }
-        Ok(finished)
-    }
-}
-
-fn timed_run(
-    events: &mut EventLoop<Nagi>,
-    state: &mut Nagi,
-    run: &Rc<RefCell<Run>>,
-    duration: Duration,
-    external: bool,
-) -> Result<Finished> {
-    let warmup = state.benchmark.is_none();
-    let timer = run.clone();
-    events
-        .handle()
-        .insert_source(Timer::from_duration(duration), move |_, _, state| {
-            if let Err(error) = timer.borrow_mut().timeout(external, &mut state.benchmark) {
-                state.fail(error.into());
-            }
-            state.loop_signal.stop();
-            TimeoutAction::Drop
-        })?;
-    let result = events.run(None, state, crate::finish_dispatch);
-    if let Some(error) = state.failure.take() {
-        return Err(error);
-    }
-    result?;
-    run.borrow_mut().outcome(external, warmup)
-}
-
-pub fn measure(events: &mut EventLoop<Nagi>, state: &mut Nagi, settings: Settings) -> Result<()> {
-    if let Some(error) = state.failure.take() {
-        return Err(error);
-    }
-    let run = Rc::new(RefCell::new(Run::default()));
-    let result = run_workload(events, state, &run, settings);
-    if let Some(child) = run.borrow_mut().child.as_mut() {
-        let stopped = crate::stop(child);
-        if result.is_ok() {
-            stopped?;
-        }
-    }
-    let finished = result?;
-    if let Some(mut metrics) = finished.metrics {
-        eprintln!("{}", metrics.report(finished.at));
-    }
-    Ok(())
-}
-
-fn run_workload(
-    events: &mut EventLoop<Nagi>,
-    state: &mut Nagi,
-    run: &Rc<RefCell<Run>>,
-    settings: Settings,
-) -> Result<Finished> {
-    let external = matches!(settings.workload, Workload::External(..));
-    let builtin = match settings.workload {
-        Workload::External(program, args) => {
-            let child = crate::session_env(Command::new(program).args(args), state).spawn()?;
-            let pid = Pid::from_child(&child);
-            run.borrow_mut().child = Some(child);
-            let fd = pidfd_open(pid, PidfdFlags::empty())?;
-            let run = run.clone();
-            events.handle().insert_source(
-                Generic::new(fd, Interest::READ, Trigger::Level),
-                move |_, _, state| {
-                    run.borrow_mut()
-                        .finish(End::ClientExited, &mut state.benchmark);
-                    state.loop_signal.stop();
-                    // A warmup timer may already have won this dispatch. Keep
-                    // level readiness so the measurement still sees the exit.
-                    Ok(PostAction::Continue)
-                },
-            )?;
-            None
-        }
-        Workload::Builtin(workload) => Some(workload),
-        Workload::Idle => None,
-    };
-    if !settings.warmup.is_zero() {
-        timed_run(events, state, run, settings.warmup, external)?;
-    }
-    state.scene.windows.begin_measurement();
-    state.benchmark = Some(metrics::BenchmarkMetrics::new(Instant::now()));
-    if let Some(workload) = builtin {
-        let mut command = Command::new(env::current_exe()?);
-        command.args(["benchmark", "client", workload.name()]);
-        if let Builtin::Windows(count) = workload {
-            command.arg(count.to_string());
-        }
-        let mut process = crate::session_env(&mut command, state)
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let pipe = process.stdout.take().expect("piped client output");
-        run.borrow_mut().child = Some(process);
-        let output = File::from(OwnedFd::from(pipe));
-        let run = run.clone();
-        events.handle().insert_source(
-            Generic::new(output, Interest::READ, Trigger::Level),
-            move |_, pipe, state| {
-                let mut bytes = [0; 1024];
-                let n = (&**pipe).read(&mut bytes)?;
-                if n == 0 {
-                    run.borrow_mut()
-                        .finish(End::ClientExited, &mut state.benchmark);
-                    state.loop_signal.stop();
-                    return Ok(PostAction::Remove);
-                }
-                std::io::stdout().write_all(&bytes[..n])?;
-                Ok(PostAction::Continue)
-            },
-        )?;
-    }
-    let finished = timed_run(events, state, run, settings.duration, external)?;
-    if finished.reason == End::Timeout
-        && let Some(workload) = builtin
-    {
-        return Err(format!("{} benchmark timed out", workload.name()).into());
-    }
-    Ok(finished)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn first_terminal_event_freezes_reason_and_counters() {
-        for first in [End::ClientExited, End::Timeout] {
-            let mut run = Run::default();
-            let mut metrics = Some(metrics::BenchmarkMetrics::new(Instant::now()));
-            metrics.as_mut().unwrap().record_redraw();
-            run.finish(first, &mut metrics);
-            if let Some(metrics) = &mut metrics {
-                metrics.record_redraw();
-            }
-            run.timeout(false, &mut metrics).unwrap();
-            run.finish(End::ClientExited, &mut metrics);
-            let finished = run.finished.unwrap();
-            assert_eq!(finished.reason, first);
-            assert!(
-                finished
-                    .metrics
-                    .unwrap()
-                    .report(finished.at)
-                    .contains("redraw_events=1 ")
-            );
-        }
+    fn options(args: &str) -> Result<Settings, &'static str> {
+        parse(args.split_whitespace().map(OsString::from))?.ok_or("help")
     }
 
     #[test]
-    fn timeout_does_not_hide_external_exit_even_during_warmup() {
-        for command in ["true", "false"] {
-            let mut child = Command::new(command).spawn().unwrap();
-            let status = child.wait().unwrap();
-            let mut run = Run {
-                child: Some(child),
-                ..Run::default()
-            };
-            run.timeout(true, &mut None).unwrap();
-            let Err(error) = run.outcome(true, true) else {
-                panic!("early exit must fail");
-            };
-            assert!(error.to_string().contains(&status.to_string()));
+    fn external_options_belong_to_the_command() {
+        let settings = options("--repeat 3 --duration 10ms -- app --repeat 8 --json").unwrap();
+        let trial = settings.trial().unwrap();
+        let once = parse(trial.get_args().skip(1).map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(once.repeat, 1);
+        let Mode::Nested(Workload::External(child)) = once.mode else {
+            panic!()
+        };
+        let Mode::Nested(Workload::External(command)) = settings.mode else {
+            panic!()
+        };
+        assert_eq!(command, ["app", "--repeat", "8", "--json"]);
+        assert_eq!(child, command);
+        assert_eq!(settings.repeat, 3);
+        assert_eq!(settings.timing.duration, Duration::from_millis(10));
+        assert!(!settings.json);
+    }
+
+    #[test]
+    fn reject_ambiguous_or_empty_measurements() {
+        for args in [
+            "",
+            "--",
+            "client idle",
+            "client scroll",
+            "client -- app",
+            "idle -- app",
+            "windows 0",
+            "windows 257",
+            "resize --duration 0s",
+            "damage --repeat 0",
+            "map --duration 2s --duration 1s",
+        ] {
+            assert!(options(args).is_err(), "{args}");
+        }
+        for count in [1, 256] {
+            let settings = options(&format!(
+                "client windows {count} --warmup 0s --duration 1ms"
+            ))
+            .unwrap();
+            assert!(matches!(settings.mode, Mode::Client(Builtin::Windows(n)) if n == count));
         }
     }
 }

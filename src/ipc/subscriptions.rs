@@ -37,7 +37,7 @@ pub(super) fn follow(stream: UnixStream, json: bool) -> Result<()> {
                 return Err(err.into());
             }
         } else {
-            super::print_human(&value, 0);
+            crate::cli::print_human(&value);
             println!();
         }
     }
