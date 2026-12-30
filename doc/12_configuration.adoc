@@ -295,19 +295,20 @@ input {
 === Keyboard
 
 `keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
-strings. `repeat-delay` is in milliseconds (default 200) and `repeat-rate`
-is in repeats per second (default 25). Set `repeat-rate 0` to disable repeat,
+strings. `repeat-delay` is in milliseconds (default 280) and `repeat-rate`
+is in repeats per second (default 70). Set `repeat-rate 0` to disable repeat,
 including for shortcuts marked `repeat=#true`.
 
 === Physical devices (direct sessions)
 
 For libinput switches, a bare name enables the setting; append `#false` to
-turn it off. Omitted settings keep the device defaults. Unsupported settings
+turn it off. Touchpads default to tap and natural scrolling. Other switches
+keep the device defaults when omitted. Unsupported settings
 produce a warning without preventing other devices from working.
 
 * `mouse`, `trackball`, `trackpoint` and `touchpad` share `off`, `left-handed`,
   `natural-scroll`, `middle-emulation`, `accel-speed` (−1 to 1), `accel-profile`
-  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1).
+  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1.4 for mice and 1 otherwise).
   `scroll-method` accepts `no-scroll`, `two-finger`, `edge` or
   `on-button-down`. The last method uses `scroll-button` (Linux button code)
   and `scroll-button-lock`.

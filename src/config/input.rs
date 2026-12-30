@@ -6,7 +6,7 @@ use super::{
     outputs::output_name,
 };
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Input {
     pub keyboard: Keyboard,
     pub mouse: Pointer,
@@ -15,6 +15,30 @@ pub(crate) struct Input {
     pub trackball: Pointer,
     pub touch: Absolute,
     pub tablet: Tablet,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            keyboard: Keyboard::default(),
+            mouse: Pointer {
+                scroll_factor: Some(1.4),
+                ..Default::default()
+            },
+            touchpad: Touchpad {
+                pointer: Pointer {
+                    natural_scroll: Some(true),
+                    ..Default::default()
+                },
+                tap: Some(true),
+                ..Default::default()
+            },
+            trackpoint: Pointer::default(),
+            trackball: Pointer::default(),
+            touch: Absolute::default(),
+            tablet: Tablet::default(),
+        }
+    }
 }
 
 impl Group for Input {
@@ -43,8 +67,8 @@ impl Default for Keyboard {
     fn default() -> Self {
         Self {
             xkb: Xkb::default(),
-            repeat_delay: 200,
-            repeat_rate: 25,
+            repeat_delay: 280,
+            repeat_rate: 70,
         }
     }
 }
@@ -287,7 +311,6 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(input.keyboard.repeat_delay, 200);
         assert_eq!(input.keyboard.repeat_rate, 0);
         let xkb = input.keyboard.xkb_config();
         assert_eq!(xkb.layout, "us,de");

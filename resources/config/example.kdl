@@ -53,8 +53,8 @@ windows {
 
 input {
     keyboard {
-        repeat-delay 200
-        repeat-rate 25
+        repeat-delay 280
+        repeat-rate 70
     }
 }
 
