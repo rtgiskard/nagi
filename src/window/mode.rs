@@ -218,7 +218,7 @@ impl Nagi {
             }
             return true;
         }
-        let size = self.scene.layout.with_window(id, |layout| {
+        let (background, size) = self.scene.layout.with_window(id, |layout| {
             if window.modes.active() {
                 window.modes.size(layout)
             } else {
@@ -230,8 +230,11 @@ impl Nagi {
             self.scene.snap_to_target();
             self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
         }
-        self.invalidate_scene();
-        self.request_redraw();
+        if let Some(output) = background {
+            self.background_layout_changed(&output);
+        } else {
+            self.active_layout_changed();
+        }
         true
     }
 }

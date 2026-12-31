@@ -175,13 +175,21 @@ struct OutputFrameState {
     changed: Vec<WindowId>,
     epoch: bool,
     dirty: bool,
-    overlap_dirty: bool,
+    membership: MembershipUpdate,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum MembershipUpdate {
+    #[default]
+    Trees,
+    Geometry,
+    Layout,
 }
 
 impl OutputFrameState {
     fn invalidate_layout(&mut self) {
         self.dirty = true;
-        self.overlap_dirty = true;
+        self.membership = MembershipUpdate::Layout;
     }
 }
 
@@ -229,7 +237,6 @@ pub(crate) struct Scene {
     outputs: OutputRegistry,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
-    geometry_dirty: bool,
     projection_dirty: bool,
     geometry_epoch: u64,
     reach: std::cell::Cell<Option<Reach>>,
@@ -580,50 +587,57 @@ impl Scene {
         old: Option<WindowGeometry>,
         new: Option<WindowGeometry>,
         was_candidate: bool,
-    ) {
-        // An implicit grab can still target an offscreen surface.
-        self.invalidate_surface_input();
+    ) -> Option<&Output> {
+        let reach = self.reach.get();
+        if old != new {
+            self.reach.set(reach.and_then(|r| r.updated(old, new)));
+        }
+        // Mapping changes reflow their stack after insertion or removal.
+        let (Some(_), Some(geometry)) = (old, new) else {
+            return None;
+        };
+        let index = if self.outputs.states.len() == 1 {
+            (old != new || self.projection_dirty || was_candidate).then_some(0)
+        } else {
+            self.window_output_index(id, old != new)
+        };
+        // An implicit grab may still refer to an offscreen child.
+        if index.is_none_or(|i| self.outputs.active.as_ref() == Some(&self.outputs.states[i].id)) {
+            self.invalidate_surface_input();
+        }
+        let index = index?;
         if old == new {
             // A child can move without changing the projection. Membership
             // may be ahead of the last draw, so use synced, not candidates.
-            if !self.geometry_dirty {
-                for state in &mut self.outputs.states {
-                    let frame = &mut state.frame;
-                    if !frame.overlap_dirty
-                        && let Some(item) = frame.synced.get_mut(&id)
-                        && !item.queued
-                    {
-                        item.queued = true;
-                        frame.changed.push(id);
-                    }
-                }
+            let state = &mut self.outputs.states[index];
+            let frame = &mut state.frame;
+            if frame.membership == MembershipUpdate::Trees
+                && let Some(item) = frame.synced.get_mut(&id)
+                && !item.queued
+            {
+                item.queued = true;
+                frame.changed.push(id);
             }
-            return;
+            return Some(&state.output);
         }
-        for state in &mut self.outputs.states {
-            state.frame.dirty = true;
-        }
-        let reach = self.reach.get();
-        self.reach.set(reach.and_then(|r| r.updated(old, new)));
-        let Some(state) = self.active_state() else {
-            return;
-        };
-        // A clean projection already tells us whether the old box was in view.
-        // Mapping and unmapping also change layout, not just this one box.
-        if self.overview.visible() || self.outputs.states.len() > 1 {
-            // A geometry change can enter a secondary output even when it is
-            // outside the primary view; rebuild every output projection.
-            self.projection_dirty = true;
-        } else if !self.projection_dirty {
+        let state = &self.outputs.states[index];
+        let active = self.outputs.active.as_ref() == Some(&state.id);
+        if active && !self.projection_dirty {
             self.projection_dirty = was_candidate
-                || match (old, new) {
-                    (Some(_), Some(geometry)) => self.enters_view(id, geometry, state),
-                    _ => true,
-                };
+                || self.overview.visible()
+                || self.outputs.states.len() > 1
+                || self.enters_view(id, geometry, state);
         }
-        // The output search tracks entire columns, not just frame candidates.
+        let redraw = !active || self.projection_dirty;
+        let state = &mut self.outputs.states[index];
+        state.frame.dirty = true;
         // A shrinking maximum can drop previously synced windows without a draw.
-        self.geometry_dirty |= self.projection_dirty || self.reach.get() != reach;
+        if (redraw || self.reach.get() != reach)
+            && state.frame.membership == MembershipUpdate::Trees
+        {
+            state.frame.membership = MembershipUpdate::Geometry;
+        }
+        redraw.then_some(&state.output)
     }
 
     fn enters_view(&self, id: WindowId, geometry: WindowGeometry, state: &OutputState) -> bool {
@@ -1014,26 +1028,33 @@ impl Scene {
     // A transfer invalidates both ends and already schedules the old image's
     // removal. Subsequent content belongs to the current stack, even if the
     // old output still has a candidate while waiting for a flip.
-    pub(crate) fn window_redraw_output(&self, id: WindowId) -> Option<&Output> {
+    fn window_output_index(&self, id: WindowId, geometry_changed: bool) -> Option<usize> {
         let states = &self.outputs.states;
-        if let [only] = states.as_slice() {
+        let mut pending = false;
+        for (index, state) in states.iter().enumerate() {
+            if state.frame.membership != MembershipUpdate::Trees {
+                pending = true;
+            } else if state.frame.synced.contains_key(&id) {
+                return Some(index);
+            }
+        }
+        if !pending && !geometry_changed {
+            return None;
+        }
+        // Geometry can bring an unsynced window into view. A pending update
+        // on a different output alone cannot make a hidden window visible.
+        let owner = self.layout.output_for_window(id)?;
+        states.iter().position(|s| {
+            &s.id == owner && (geometry_changed || s.frame.membership != MembershipUpdate::Trees)
+        })
+    }
+
+    pub(crate) fn window_redraw_output(&self, id: WindowId) -> Option<&Output> {
+        if let [only] = self.outputs.states.as_slice() {
             return self.affects_frame(id).then_some(&only.output);
         }
-        if !self.geometry_dirty {
-            let mut pending = false;
-            for state in states {
-                if state.frame.overlap_dirty {
-                    pending = true;
-                } else if state.frame.synced.contains_key(&id) {
-                    return Some(&state.output);
-                }
-            }
-            if !pending {
-                return None;
-            }
-        }
-        let owner = self.layout.output_for_window(id)?;
-        states.iter().find(|s| &s.id == owner).map(|s| &s.output)
+        let index = self.window_output_index(id, false)?;
+        Some(&self.outputs.states[index].output)
     }
 
     // During a handoff the destination may already have drawn a window that
@@ -1178,9 +1199,8 @@ impl Scene {
 
     pub fn sync_outputs(&mut self) {
         self.sync_input_popup();
-        let geometry = std::mem::take(&mut self.geometry_dirty);
         for index in 0..self.outputs.states.len() {
-            let all = std::mem::take(&mut self.outputs.states[index].frame.overlap_dirty);
+            let update = std::mem::take(&mut self.outputs.states[index].frame.membership);
             let state = &self.outputs.states[index];
             let output = &state.output;
             let active = self.outputs.active.as_ref() == Some(&state.id);
@@ -1198,8 +1218,8 @@ impl Scene {
                     overlay.sync(output, state.bounds, state.scale);
                 }
             }
-            if all || geometry {
-                self.sync_output_for(index, all, overview);
+            if update != MembershipUpdate::Trees {
+                self.sync_output_for(index, update == MembershipUpdate::Layout, overview);
             } else if !state.frame.changed.is_empty() {
                 let state = &mut self.outputs.states[index];
                 let output = &state.output;
@@ -1639,7 +1659,7 @@ mod tests {
             scene.invalidate_window(id, Some(wider), Some(plain), false);
             assert_ne!(scene.geometry_epoch(), epoch);
             assert!(!scene.projection_dirty);
-            assert!(scene.geometry_dirty && scene.reach.get().is_none());
+            assert!(scene.reach.get().is_none());
 
             // The popup extends two logical pixels into the output.
             let popup = WindowGeometry {
@@ -1654,7 +1674,7 @@ mod tests {
             // After composition the old projection must be retired even if
             // the new one no longer reaches the output.
             scene.projection_dirty = false;
-            scene.geometry_dirty = false;
+            scene.outputs.states[0].frame.membership = MembershipUpdate::Trees;
             scene.invalidate_window(id, Some(popup), Some(popup), true);
             assert!(!scene.projection_dirty);
             scene.invalidate_window(id, Some(popup), Some(plain), true);

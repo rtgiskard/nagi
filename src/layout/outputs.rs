@@ -85,13 +85,21 @@ impl LayoutState {
         result
     }
 
-    pub(crate) fn with_window<R>(&mut self, id: WindowId, edit: impl FnOnce(&mut Self) -> R) -> R {
+    // Return the background stack, if any, before the edit can remove its window.
+    pub(crate) fn with_window<R>(
+        &mut self,
+        id: WindowId,
+        edit: impl FnOnce(&mut Self) -> R,
+    ) -> (Option<OutputId>, R) {
         if self.stacks.len() > 1
-            && let Some(output) = self.output_for_window(id).cloned()
+            && let Some(output) = self.output_for_window(id)
+            && Some(output) != self.active_output()
         {
-            self.with_output(&output, edit)
+            let output = output.clone();
+            let result = self.with_output(&output, edit);
+            (Some(output), result)
         } else {
-            edit(self)
+            (None, edit(self))
         }
     }
 

@@ -70,8 +70,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         }
     }
     if reflow || style {
-        state.invalidate_scene();
-        state.request_redraw();
+        state.all_layouts_changed();
     } else {
         if workspaces {
             state.desktop_changed();

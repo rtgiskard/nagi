@@ -321,15 +321,42 @@ mod tests {
         assert!(server.nagi.focus_window_by_id(original));
         assert_eq!(server.nagi.scene.output(), Some(&server.output));
         assert!(server.nagi.scene.windows.fullscreen(fullscreen));
+        server.nagi.scene.sync_outputs();
+        let settle = |server: &mut Server| {
+            for output in [&server.output, &other] {
+                server
+                    .nagi
+                    .scene
+                    .render_candidates_for(output)
+                    .for_each(drop);
+                server.nagi.finish_frame(
+                    std::time::Instant::now(),
+                    output,
+                    &Default::default(),
+                    None,
+                );
+            }
+        };
+        settle(&mut server);
+        let epoch = server.nagi.scene.geometry_epoch();
+        xdg.set_window_geometry(4, 4, 120, 56);
+        root.commit();
+        peer.sync(&mut server);
+        assert!(server.nagi.scanout_settled(&server.output));
+        assert!(!server.nagi.scanout_settled(&other));
+        assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
         assert!(
             server
                 .nagi
                 .execute_action(Action::parse("focus-output", Some("right"), None, None).unwrap())
         );
         assert_eq!(server.nagi.focused_window(), Some(fullscreen));
+        settle(&mut server);
         first.attach(None, 0, 0);
         first.commit();
         peer.sync(&mut server);
+        assert!(!server.nagi.scanout_settled(&server.output));
+        assert!(server.nagi.scanout_settled(&other));
         assert!(!server.nagi.focus_window_by_id(original));
         server.nagi.remove_output(&other);
         assert_eq!(server.nagi.focused_window(), Some(fullscreen));
