@@ -30,6 +30,7 @@ pub(super) struct Target {
     pub(super) scale: f64,
     pub(super) transform: Transform,
     position: Position,
+    auto_position: bool,
     size: (u32, u32),
     subpixel: connector::SubPixel,
     identity: Option<Identity>,
@@ -300,6 +301,31 @@ pub(super) fn stage_routes<R: Copy + Eq, S>(
     }
 }
 
+fn logical_width(mode: Mode, transform: Transform, scale: f64) -> i32 {
+    (f64::from(transform.transform_size(mode.size).w) / scale).ceil() as i32
+}
+
+// Reserve explicit locations first, including those of lower-priority outputs.
+// Recalculate after staging so a rejected route cannot leave a gap.
+pub(super) fn place(candidates: &mut [Candidate], enabled: impl Fn(usize) -> bool) {
+    let width = |t: &Target| logical_width(t.mode.into(), t.transform, t.scale);
+    let mut x = candidates
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| enabled(*i) && !c.target.auto_position)
+        .map(|(_, c)| c.target.position.x + width(&c.target))
+        .max()
+        .unwrap_or(0)
+        .max(0);
+    for (i, candidate) in candidates.iter_mut().enumerate() {
+        let t = &mut candidate.target;
+        if enabled(i) && t.auto_position {
+            t.position.x = x;
+            x += width(t);
+        }
+    }
+}
+
 pub(super) fn candidates(
     device: &DrmDevice,
     current: &HashMap<OutputId, super::OutputSlot>,
@@ -361,7 +387,7 @@ pub(super) fn candidates(
         let Some(&crtc) = routes.first() else {
             return Ok(());
         };
-        let target = Target {
+        let mut target = Target {
             connector: handle,
             crtc,
             mode,
@@ -371,12 +397,20 @@ pub(super) fn candidates(
             variable_refresh_rate: rule.variable_refresh_rate,
             scale: rule.scale(),
             transform: rule.transform.0,
-            position: rule.position,
+            position: rule.position.unwrap_or_default(),
+            auto_position: rule.position.is_none(),
             size: info.size().unwrap_or_default(),
             subpixel: info.subpixel(),
             identity,
         };
         let existing = existing.filter(|s| s.monitor.target.same_monitor(&target));
+        // Placement runs after route ordering. An automatic origin other than
+        // (0, 0) must not make a rejected scanout look like a new request.
+        if target.auto_position
+            && let Some(slot) = existing.filter(|s| s.monitor.target.auto_position)
+        {
+            target.position = slot.monitor.target.position;
+        }
         let rejected = existing.is_some_and(|s| s.recovery.rejected && s.monitor.target == target);
         if rejected {
             // Let a working connector keep its CRTC. Keep the failed edge as
@@ -421,10 +455,10 @@ pub(super) fn candidates(
         }
     }
     candidates.sort_by_key(|(priority, _)| *priority);
-    Ok(candidates
-        .into_iter()
-        .map(|(_, candidate)| candidate)
-        .collect())
+    let (mut candidates, routes): (Vec<_>, Vec<_>) =
+        candidates.into_iter().map(|(_, pair)| pair).unzip();
+    place(&mut candidates, |_| true);
+    Ok(candidates.into_iter().zip(routes).collect())
 }
 
 pub(super) struct Monitor {
@@ -496,17 +530,29 @@ impl Monitor {
 
     pub(super) fn update(&mut self, candidate: Candidate) -> bool {
         let old = Mode::from(self.target.mode);
+        let changed = self.target.scale != candidate.target.scale
+            || self.target.transform != candidate.target.transform
+            || self.target.position != candidate.target.position;
         self.target = candidate.target;
         self.vrr_capable = candidate.vrr_capable;
         self.link_property = candidate.link.property;
         let new = Mode::from(self.target.mode);
-        if old == new {
+        if old == new && !changed {
             return false;
         }
-        self.output.set_preferred(new);
-        self.output
-            .change_current_state(Some(new), None, None, None);
-        self.output.delete_mode(old);
+        if old != new {
+            self.output.set_preferred(new);
+        }
+        let target = &self.target;
+        self.output.change_current_state(
+            (old != new).then_some(new),
+            Some(target.transform),
+            Some(Scale::Fractional(target.scale)),
+            Some((target.position.x, target.position.y).into()),
+        );
+        if old != new {
+            self.output.delete_mode(old);
+        }
         true
     }
 
@@ -519,6 +565,10 @@ impl Monitor {
                 "nagi: requested mode unavailable on {}, using automatic mode selection",
                 target.name
             );
+        }
+        let origin = (target.position.x, target.position.y).into();
+        if output.current_location() != origin {
+            output.change_current_state(None, None, None, Some(origin));
         }
         let global = output.create_global::<Nagi>(&state.display_handle);
         eprintln!(
@@ -542,6 +592,16 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_uses_rotated_logical_extent_and_rounds_outwards() {
+        let mode = Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        };
+        assert_eq!(logical_width(mode, Transform::Flipped90, 1.75), 618);
+        assert_eq!(logical_width(mode, Transform::Normal, 1.25), 1536);
+    }
 
     #[test]
     fn shared_encoders_keep_the_current_route_and_distinct_alternatives() {

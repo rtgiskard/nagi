@@ -17,6 +17,9 @@ Actions:
   tag add|remove|toggle NAME | tag clear
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down [--wrap] or ID|previous|urgent
+  focus-output                                    NAME|left|right|up|down|next|previous
+  move-window-to-output | move-column-to-output | move-workspace-to-output
+                                                   NAME|left|right|up|down|next|previous
   move-window | move-workspace                    up|down
   focus-layer toggle | focus-floating next
   focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX

@@ -6,6 +6,7 @@ pub(crate) struct WorkspaceView<'a> {
     pub active: bool,
     pub(super) workspace: &'a Workspace,
     pub(super) layout: &'a LayoutState,
+    pub(super) stack: &'a super::WorkspaceStack,
 }
 
 pub(crate) struct WindowView {
@@ -17,19 +18,35 @@ pub(crate) struct WindowView {
 
 impl LayoutState {
     pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceView<'_>> {
+        self.stack_workspaces(self.stack())
+    }
+
+    pub(crate) fn workspaces_for<'a>(
+        &'a self,
+        id: &crate::output::OutputId,
+    ) -> impl Iterator<Item = WorkspaceView<'a>> + use<'a> {
+        self.stack_for_output(id)
+            .into_iter()
+            .flat_map(|stack| self.stack_workspaces(stack))
+    }
+
+    fn stack_workspaces<'a>(
+        &'a self,
+        stack: &'a super::WorkspaceStack,
+    ) -> impl Iterator<Item = WorkspaceView<'a>> {
         static EMPTY: std::sync::LazyLock<Workspace> = std::sync::LazyLock::new(Workspace::default);
-        let active = self.workspace_index();
-        let leading = self.leading_empty();
+        let leading = stack.leading_empty(self.empty_above_first);
+        let active = stack.above.len() + 1 + usize::from(leading);
         leading
             .then(|| &*EMPTY)
             .into_iter()
-            .chain(self.above().iter())
-            .chain(std::iter::once(self.workspace()))
-            .chain(self.below().iter().rev())
+            .chain(stack.above.iter())
+            .chain(std::iter::once(&stack.workspace))
+            .chain(stack.below.iter().rev())
             .enumerate()
             .map(move |(i, workspace)| WorkspaceView {
                 id: if leading && i == 0 {
-                    self.stack().leading_id
+                    stack.leading_id
                 } else {
                     workspace.id
                 },
@@ -37,6 +54,7 @@ impl LayoutState {
                 active: i + 1 == active,
                 workspace,
                 layout: self,
+                stack,
             })
     }
 
@@ -50,6 +68,7 @@ impl LayoutState {
             active: true,
             workspace: ws,
             layout: self,
+            stack: self.stack(),
         };
         if ws.floating_active {
             let item = ws.floating.last()?;
@@ -79,8 +98,8 @@ impl WorkspaceView<'_> {
     fn tiled(&self, column: usize, row: usize) -> WindowView {
         let col = &self.workspace.columns[column];
         let target = (self.active && col.visible_rows().contains(&row)).then(|| {
-            let mut rect = col.rect(row, self.layout.area());
-            rect.loc.x -= self.layout.view_x();
+            let mut rect = col.rect(row, self.stack.area);
+            rect.loc.x -= self.stack.view_x();
             rect
         });
         WindowView {

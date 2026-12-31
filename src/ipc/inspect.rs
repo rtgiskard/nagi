@@ -71,6 +71,7 @@ struct Workspace {
     index: u32,
     active: bool,
     include_window: bool,
+    output: Option<String>,
 }
 
 struct Catalog {
@@ -99,7 +100,14 @@ impl Catalog {
                     index,
                     active: active != 0,
                     include_window: false,
+                    output: None,
                 });
+            }
+            Event::WorkspaceOutput { identifier } => {
+                self.workspace
+                    .as_mut()
+                    .ok_or("workspace output outside workspace")?
+                    .output = identifier;
             }
             Event::Toplevel {
                 identifier,
@@ -127,6 +135,7 @@ impl Catalog {
                     self.windows.push(json!({
                         "id": id,
                         "workspace": workspace.index,
+                        "output": workspace.output,
                         "size": [width as i32, height as i32],
                         "focused": focused,
                         "floating": flags.contains(State::Floating),
@@ -150,6 +159,7 @@ impl Catalog {
                     self.workspaces.push(json!({
                         "active": workspace.active,
                         "index": workspace.index,
+                        "output": workspace.output,
                         "selected_window_id": selected,
                         "window_count": window_count,
                     }));
@@ -361,12 +371,27 @@ mod tests {
     fn snapshot(query: Option<DesktopQuery>) -> Value {
         let mut catalog = Catalog::new(query);
         catalog.event(workspace(1)).unwrap();
+        catalog
+            .event(Event::WorkspaceOutput {
+                identifier: Some("DP-1".into()),
+            })
+            .unwrap();
         catalog.event(selection(None, 0)).unwrap();
         catalog.event(workspace(2)).unwrap();
+        catalog
+            .event(Event::WorkspaceOutput {
+                identifier: Some("DP-1".into()),
+            })
+            .unwrap();
         window(&mut catalog, u64::MAX, State::Focused | State::Maximized);
         window(&mut catalog, 42, State::Floating | State::Urgent);
         catalog.event(selection(Some(u64::MAX), 2)).unwrap();
         catalog.event(workspace(3)).unwrap();
+        catalog
+            .event(Event::WorkspaceOutput {
+                identifier: Some("DP-1".into()),
+            })
+            .unwrap();
         window(&mut catalog, 7, State::Fullscreen);
         catalog.event(selection(Some(7), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
@@ -378,7 +403,7 @@ mod tests {
         assert_eq!(
             snapshot(Some(DesktopQuery::FocusedWindow)),
             json!({"focused_window": {
-                "id": u64::MAX, "workspace": 2, "app_id": "term", "title": "notes",
+                "id": u64::MAX, "workspace": 2, "output": "DP-1", "app_id": "term", "title": "notes",
                 "column": 2, "row": 3, "column_display": "tabbed", "tags": ["z", "two words"],
                 "size": [640, 380], "target": [-10.25, 4.0, 800.5, 599.75],
                 "focused": true, "maximized": true, "floating": false,
@@ -399,9 +424,9 @@ mod tests {
     fn stream_combines_ordered_projections_and_preserves_explicit_nulls() {
         let stream = snapshot(None);
         let workspaces = json!([
-            {"index":1, "active":false, "selected_window_id":null, "window_count":0},
-            {"index":2, "active":true, "selected_window_id":u64::MAX, "window_count":2},
-            {"index":3, "active":false, "selected_window_id":7, "window_count":1}
+            {"index":1, "active":false, "output":"DP-1", "selected_window_id":null, "window_count":0},
+            {"index":2, "active":true, "output":"DP-1", "selected_window_id":u64::MAX, "window_count":2},
+            {"index":3, "active":false, "output":"DP-1", "selected_window_id":7, "window_count":1}
         ]);
         assert_eq!(stream["workspaces"], workspaces);
         let windows = &stream["windows"];

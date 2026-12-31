@@ -15,14 +15,14 @@ pub(crate) struct WorkspacePreview<'a> {
 
 impl<'a> WorkspaceView<'a> {
     pub(crate) fn preview(&self) -> WorkspacePreview<'a> {
-        let area = self.layout.area();
+        let area = self.stack.area;
         let ws: &Workspace = match &self.workspace.deferred {
             None => self.workspace,
             Some(cache) => cache.get_or_init(|| {
                 let mut ws = Box::new(self.workspace.clone());
                 ws.deferred = None;
                 let centered = self.layout.centered(&ws);
-                ws.reflow(area, self.layout.work_area(), centered);
+                ws.reflow(area, self.stack.work_area(), centered);
                 ws
             }),
         };

@@ -1,7 +1,7 @@
 use super::wayland::Client;
 use crate::{
     Result,
-    action::{Action, WindowTarget},
+    action::{Action, OutputTransfer, WindowTarget},
     layout::{ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceTarget},
     protocol::nagi_shell::client::{
         nagi_control_v1::{
@@ -75,6 +75,16 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 }),
             }
         }
+        Action::Output { target, transfer } => Request::Output {
+            serial,
+            target,
+            transfer: WEnum::Value(match transfer {
+                OutputTransfer::Focus => control::OutputTransfer::Focus,
+                OutputTransfer::Window => control::OutputTransfer::Window,
+                OutputTransfer::Column => control::OutputTransfer::Column,
+                OutputTransfer::Workspace => control::OutputTransfer::Workspace,
+            }),
+        },
         Action::Tag(change) => {
             let (operation, name) = match change {
                 TagAction::Add(tag) => (TagOperation::Add, Some(tag.to_string())),
@@ -162,6 +172,9 @@ pub(super) fn send(request: Request<'_>) -> Result<bool> {
     let mut required = Capability::Control;
     if matches!(request, Request::SetOverview { .. }) {
         required |= Capability::Overview;
+    }
+    if matches!(request, Request::Output { .. }) {
+        required |= Capability::Outputs;
     }
     let (mut client, mut queue) = Client::connect(required, None)?;
     let control = client.shell().control(&queue.handle(), ());

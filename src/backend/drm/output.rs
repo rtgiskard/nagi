@@ -634,7 +634,7 @@ impl OutputSlot {
         lock_request: Option<ObjectId>,
     ) -> Result<(Output, FrameOutcome)> {
         let output = &self.monitor.output;
-        let primary = scene.is_primary_output(output);
+        let active = scene.is_active_output(output);
         let mut stats = self.stats.as_deref_mut();
         if let Some(s) = stats.as_deref_mut() {
             s.begin_draw();
@@ -648,8 +648,8 @@ impl OutputSlot {
             // Even an already blank output needs a new, observable lock flip.
             scanout.compositor.reset_buffer_ages();
         }
-        let defer = primary && scanout.defer_cursor;
-        if primary && !defer {
+        let defer = active && scanout.defer_cursor;
+        if active && !defer {
             cursor.prepare(
                 renderer,
                 position,
@@ -669,7 +669,7 @@ impl OutputSlot {
             lock_surface,
         );
         let prepared = stats.as_deref_mut().map(Stats::prepared);
-        let background = render::background(scene);
+        let background = render::background(scene, output);
         let captures =
             screencopy.draw(output, renderer, &self.elements[cursor_count..], background);
         if captures > 0
@@ -694,17 +694,17 @@ impl OutputSlot {
         }
         render::finish_elements(&mut self.elements, &mut states);
         scanout.defer_cursor = false;
-        scanout.dirty = primary && defer && !matches!(cursor.image, CursorImageStatus::Hidden);
+        scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
 
         // Consume one-shot feedback only for the final plane configuration.
-        let image = if !primary || defer {
+        let image = if !active || defer {
             &CursorImageStatus::Hidden
         } else {
             &cursor.image
         };
         let (mut feedback, callbacks_pending) =
             collect_feedback(scene, output, &states, image, locked, lock_surface);
-        if primary && !defer {
+        if active && !defer {
             let visible = cursor.finish_frame(output, &states, &mut feedback);
             if visible
                 && let Some(planes) = &mut planes

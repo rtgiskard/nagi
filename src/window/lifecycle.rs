@@ -52,7 +52,7 @@ impl RootSurface {
 }
 
 impl WindowState {
-    fn resize_to(&mut self, size: Option<Size<i32, Logical>>) {
+    pub(super) fn resize_to(&mut self, size: Option<Size<i32, Logical>>) {
         if let Some(resize) = &mut self.resize {
             resize.latest = size;
             return;
@@ -185,6 +185,7 @@ impl WindowState {
                 });
                 self.window.set_activated(false);
                 self.mapping = Mapping::AwaitingCommit;
+                self.fullscreen_output = None;
                 self.modes = Default::default();
                 self.resize = None;
             }
@@ -210,18 +211,47 @@ impl WindowState {
 impl Nagi {
     pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) -> WindowCommit {
         let settled = self.scanout_settled();
+        let registry = &self.scene.windows;
+        let window = &registry.windows[&id];
+        let was_mapped = matches!(window.mapping, Mapping::Mapped);
+        // A dialog belongs to its parent, even on a parked workspace. Recheck
+        // at map time: a connector or the parent may have left since configure.
+        let (parent, output) = if was_mapped {
+            (None, None)
+        } else {
+            let parent = window
+                .toplevel()
+                .parent()
+                .and_then(|s| registry.id_for_surface(&s))
+                .filter(|&parent| registry.mapped(parent));
+            let output = if let Some(parent) = parent {
+                self.scene.layout.output_for_window(parent).cloned()
+            } else {
+                window
+                    .fullscreen_output
+                    .as_ref()
+                    .filter(|id| self.scene.layout.stack_for_output(id).is_some())
+                    .cloned()
+            };
+            (parent, output)
+        };
         let state = self
             .scene
             .windows
             .windows
             .get_mut(&id)
             .expect("registered surface");
-        let was_mapped = matches!(state.mapping, Mapping::Mapped);
         let previous_root = state.root_surface;
         let previous_limits = state.limits;
         let callback_output = state.callback_output(surface, settled);
         on_commit_buffer_handler::<Self>(surface);
-        state.commit(&self.scene.layout);
+        if let Some(output) = &output {
+            self.scene
+                .layout
+                .with_output(output, |layout| state.commit(layout));
+        } else {
+            state.commit(&self.scene.layout);
+        }
         if let Some(output) = callback_output {
             return WindowCommit::Callbacks(output);
         }
@@ -241,42 +271,64 @@ impl Nagi {
         if mapped != was_mapped {
             let previous = self.scene.layout.focused_window();
             if mapped {
-                let registry = &self.scene.windows;
-                let window = &registry.windows[&id];
-                let parent = window
-                    .toplevel()
-                    .parent()
-                    .and_then(|s| registry.id_for_surface(&s))
-                    .filter(|&parent| registry.mapped(parent));
+                let windows = &mut self.scene.windows;
                 let layout = &mut self.scene.layout;
-                let size = if let Some(parent) = parent {
-                    let size = window.geometry.unwrap().visual.size.to_f64();
-                    layout.insert_floating(id, limits, size, parent);
-                    layout.target_size(id)
-                } else {
-                    layout.insert_window(id, limits);
-                    layout.new_window_size(limits)
-                };
-                // The output and constraints can change after initial configure.
-                if size.is_some() {
-                    let window = self.scene.windows.windows.get_mut(&id).unwrap();
-                    window.resize_to(if window.modes.active() {
-                        window.modes.size(layout)
+                let mut place = |layout: &mut crate::layout::LayoutState| {
+                    if let Some(parent) = parent {
+                        let size = windows.windows[&id].geometry.unwrap().visual.size.to_f64();
+                        layout.insert_floating(id, limits, size, parent);
                     } else {
-                        size
-                    });
+                        layout.insert_window(id, limits);
+                    }
+                    windows.refresh_policy(id, layout.is_floating(id));
+                    // Constraints and output dimensions may have changed since
+                    // the initial configure. Hidden dialogs resize on entry.
+                    let window = windows.windows.get_mut(&id).unwrap();
+                    window.fullscreen_output = None;
+                    if let Some(size) = layout.target_size(id) {
+                        window.resize_to(if window.modes.active() {
+                            window.modes.size(layout)
+                        } else {
+                            Some(size)
+                        });
+                    }
+                };
+                if let Some(output) = output.filter(|o| layout.active_output() != Some(o)) {
+                    layout.with_output(&output, place);
+                    self.resize_output(&output);
+                    if parent.is_none() && self.can_switch_output() {
+                        self.enter_output(&output, true);
+                    }
+                } else {
+                    let workspace = layout.active_workspace_id();
+                    place(layout);
+                    if layout.active_workspace_id() != workspace {
+                        self.scene.workspace_changed();
+                        self.resize_layout(None);
+                    }
                 }
-                self.scene.windows.refresh_policy(id, parent.is_some());
             } else {
                 self.unmap_window(id);
             }
             self.mapping_changed(previous);
         } else if mapped && limits != previous_limits {
-            if let Some(target) = self.scene.layout.update_limits(id, limits) {
-                match target {
-                    crate::layout::Reflow::Column(column) => self.resize_layout(Some(column)),
-                    crate::layout::Reflow::Floating => self.resize_window(id),
+            let windows = &mut self.scene.windows;
+            let changed = self.scene.layout.with_window(id, |layout| {
+                match layout.update_limits(id, limits) {
+                    Some(crate::layout::Reflow::Column(column)) => {
+                        windows.resize_stack(layout, Some(column))
+                    }
+                    Some(crate::layout::Reflow::Floating) => {
+                        let window = windows.windows.get_mut(&id).unwrap();
+                        if !window.modes.active() {
+                            window.resize_to(layout.target_size(id));
+                        }
+                    }
+                    None => return false,
                 }
+                true
+            });
+            if changed {
                 self.invalidate_scene();
                 self.request_redraw();
             } else if self.scene.overview.visible() {
@@ -348,21 +400,7 @@ impl Nagi {
     }
 
     pub(crate) fn set_output(&mut self, output: &Output) {
-        if !self.scene.is_primary_output(output) {
-            self.dismiss_overview();
-        }
-        self.finish_window_drag();
-        let previous = self.scene.bounds().map(|_| self.scene.scale());
-        self.scene.set_output(output);
-        if previous != Some(self.scene.scale()) {
-            for surface in &self.fractional_surfaces {
-                crate::protocol::set_surface_scale(surface, self.scene.scale());
-            }
-        }
-        self.resize_layout(None);
-        self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
-        self.invalidate_scene();
-        self.request_redraw();
+        self.configure_desktop_output(output, true);
     }
 
     pub(crate) fn resize_window(&mut self, id: WindowId) {
@@ -373,38 +411,29 @@ impl Nagi {
     }
 
     pub(crate) fn resize_layout(&mut self, column: Option<usize>) {
-        let layout = &self.scene.layout;
-        for (id, size) in layout.sizes(column) {
-            let window = self
-                .scene
-                .windows
-                .windows
-                .get_mut(&id)
-                .expect("mapped window");
-            if !window.modes.active() {
-                window.resize_to(size);
-            } else if layout.focused_window() == Some(id) {
-                window.resize_to(window.modes.size(layout));
-            } else {
-                // A transfer or explicit selection can displace the destination's cover.
-                window.restore_mode(size);
-            }
-        }
+        self.scene.windows.resize_stack(&self.scene.layout, column);
     }
 
     pub(crate) fn remove_output(&mut self, output: &Output) {
-        if self.scene.is_primary_output(output) {
+        if self.scene.is_active_output(output) {
             self.dismiss_overview();
+            self.finish_window_drag();
+            self.release_popup(SERIAL_COUNTER.next_serial());
+            if self.direct_session() {
+                self.cancel_absolute_input();
+            }
         }
-        self.finish_window_drag();
         self.cancel_output_frame_timer(output);
-        self.release_popup(SERIAL_COUNTER.next_serial());
         self.screencopy.cancel_output(output);
         self.session_lock_output_removed(output);
         self.scene.remove_output(output);
+        if self.scene.output().is_some() {
+            self.resize_layout(None);
+        }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.desktop_changed();
         self.invalidate_pointer();
+        self.request_redraw();
     }
 
     pub(crate) fn invalidate_scene(&mut self) {
@@ -425,6 +454,11 @@ impl Nagi {
             || self.scene.exclusive_layer().is_some()
         {
             return false;
+        }
+        if let Some(output) = self.scene.layout.output_for_window(id)
+            && self.scene.layout.active_output() != Some(output)
+        {
+            return self.focus_other_output(&output.clone(), id);
         }
         let serial = SERIAL_COUNTER.next_serial();
         if self.scene.layout.focused_window() == Some(id) {
@@ -529,9 +563,12 @@ impl Nagi {
         self.scene.invalidate_window(id, old, None, was_candidate);
         self.scene.leave(id);
         self.dismiss_window_popups(id);
-        if let Some(column) = self.scene.layout.remove_window(id) {
-            self.resize_layout(Some(column));
-        }
+        let windows = &mut self.scene.windows;
+        self.scene.layout.with_window(id, |layout| {
+            if let Some(column) = layout.remove_window(id) {
+                windows.resize_stack(layout, Some(column));
+            }
+        });
     }
 
     fn remove_toplevel(&mut self, id: WindowId) -> bool {

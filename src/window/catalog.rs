@@ -44,8 +44,8 @@ impl Nagi {
         let state = &scene.windows.windows[&entry.id];
         let size = state.geometry.unwrap().visual.size;
         let fullscreen = scene.windows.fullscreen(entry.id);
-        let target = if scene.layout.focused_window() == Some(entry.id) && state.modes.active() {
-            scene.cover_area(entry.id)
+        let target = if state.modes.active() {
+            scene.visible_cover_area(entry.id)
         } else {
             entry.target
         };

@@ -66,7 +66,7 @@ impl WinitFrame {
                 locked,
                 lock_surface,
             );
-            let background = crate::render::background(&state.scene);
+            let background = crate::render::background(&state.scene, output);
             state
                 .screencopy
                 .draw(output, renderer, &self.elements, background);

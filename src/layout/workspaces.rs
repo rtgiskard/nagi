@@ -37,7 +37,7 @@ impl Workspace {
         })
     }
 
-    fn empty(&self) -> bool {
+    pub(super) fn empty(&self) -> bool {
         self.columns.is_empty() && self.floating.is_empty()
     }
 
@@ -90,7 +90,7 @@ impl Workspace {
         (tile, empty)
     }
 
-    fn extract(&mut self, transfer: Transfer) -> Option<Moved> {
+    pub(super) fn extract(&mut self, transfer: Transfer) -> Option<Moved> {
         if self.floating_active {
             return (transfer == Transfer::Window)
                 .then(|| Moved::Floating(self.take_float(self.floating.len() - 1)));
@@ -146,7 +146,7 @@ impl LayoutState {
     // Stacks store only occupied workspaces. Once an empty first workspace
     // becomes active it supplies the leading slot itself, even at startup.
     pub(super) fn leading_empty(&self) -> bool {
-        self.empty_above_first && (!self.above().is_empty() || !self.workspace().empty())
+        self.stack().leading_empty(self.empty_above_first)
     }
 
     pub(super) fn workspace_index(&self) -> usize {

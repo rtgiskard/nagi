@@ -21,6 +21,7 @@ type Pixel = Point<i32, Physical>;
 pub(crate) struct Layers(Vec<Panel>);
 
 pub(crate) struct Panel {
+    output: Output,
     role: LayerSurface,
     // No state before the first commit or between unmap and remap.
     state: Option<State>,
@@ -102,8 +103,9 @@ pub(crate) enum Change {
 }
 
 impl Layers {
-    pub(crate) fn insert(&mut self, role: LayerSurface) {
+    pub(crate) fn insert(&mut self, role: LayerSurface, output: Output) {
         self.0.push(Panel {
+            output,
             role,
             state: None,
             initial: None,
@@ -175,57 +177,57 @@ impl Layers {
         })
     }
 
-    pub(crate) fn remove(&mut self, root: &WlSurface, output: Option<&Output>) -> bool {
-        let Some(i) = self.0.iter().position(|p| p.root() == root) else {
-            return false;
-        };
+    pub(crate) fn remove(&mut self, root: &WlSurface) -> Option<Output> {
+        let i = self.0.iter().position(|p| p.root() == root)?;
         let panel = self.0.remove(i);
-        if let Some(output) = output
-            && panel.visible
-        {
-            panel.leave(output);
+        if panel.visible {
+            panel.leave(&panel.output);
         }
-        panel.actual.is_some()
+        panel.actual.is_some().then_some(panel.output)
     }
 
-    pub(super) fn output_changed(&mut self) {
+    pub(super) fn output_changed(&mut self, output: &Output) {
         for panel in &mut self.0 {
-            panel.dirty = true;
+            panel.dirty |= panel.output == *output;
         }
     }
 
     pub(crate) fn close(&mut self, output: &Output) {
-        for panel in self.0.drain(..) {
+        self.0.retain(|panel| {
+            if panel.output != *output {
+                return true;
+            }
             if panel.visible {
                 panel.leave(output);
             }
             panel.role.send_close();
-        }
-    }
-
-    pub(crate) fn leave_output(&self, output: &Output) {
-        for panel in &self.0 {
-            if panel.visible {
-                panel.leave(output);
-            }
-        }
+            false
+        });
     }
 
     pub(crate) fn mapped(&self) -> impl Iterator<Item = &Panel> {
         self.0.iter().filter(|p| p.actual.is_some())
     }
 
-    fn ordered(&self, above: bool, fullscreen: bool) -> impl Iterator<Item = &Panel> {
+    pub(crate) fn mapped_for<'a>(&'a self, output: &'a Output) -> impl Iterator<Item = &'a Panel> {
+        self.mapped().filter(move |p| &p.output == output)
+    }
+
+    fn ordered<'a>(
+        &'a self,
+        output: &'a Output,
+        above: bool,
+        fullscreen: bool,
+    ) -> impl Iterator<Item = &'a Panel> {
         let layers = if above {
             [Layer::Overlay, Layer::Top]
         } else {
             [Layer::Bottom, Layer::Background]
         };
         layers.into_iter().flat_map(move |layer| {
-            self.0
-                .iter()
-                .rev()
-                .filter(move |p| p.shown(fullscreen) && p.state.unwrap().layer == layer)
+            self.0.iter().rev().filter(move |p| {
+                &p.output == output && p.shown(fullscreen) && p.state.unwrap().layer == layer
+            })
         })
     }
 
@@ -236,7 +238,7 @@ impl Layers {
         scale: f64,
         fullscreen: bool,
     ) {
-        for panel in &mut self.0 {
+        for panel in self.0.iter_mut().filter(|p| &p.output == output) {
             let shown = panel.shown(fullscreen);
             if shown && (!panel.visible || panel.dirty) {
                 panel.trees(scale, |root, origin| {
@@ -253,50 +255,68 @@ impl Layers {
 }
 
 impl Scene {
-    pub(crate) fn remove_layer(&mut self, root: &WlSurface) -> bool {
-        let output = self.outputs.active().map(|s| &s.output);
-        self.layers.remove(root, output)
+    pub(crate) fn layer_output(&self, root: &WlSurface) -> Option<&Output> {
+        self.layers
+            .0
+            .iter()
+            .find(|p| p.root() == root)
+            .map(|p| &p.output)
     }
 
-    pub(crate) fn panel_position(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+    pub(crate) fn panel_bounds(&self, root: &WlSurface) -> Option<Rectangle<i32, Logical>> {
         let panel = self.layers.mapped().find(|p| p.root() == root)?;
-        Some(
-            panel
-                .origin
+        let state = self
+            .outputs
+            .states
+            .iter()
+            .find(|s| s.output == panel.output)?;
+        let origin = panel.origin.to_f64().to_logical(state.scale).to_i32_round();
+        let mut bounds = Rectangle::from_size(
+            state
+                .bounds
+                .size
                 .to_f64()
-                .to_logical(self.scale())
-                .to_i32_round(),
-        )
+                .to_logical(state.scale)
+                .to_i32_ceil(),
+        );
+        bounds.loc -= origin;
+        Some(bounds)
     }
-    pub(crate) fn fullscreen(&self) -> bool {
-        !self.overview.visible()
+
+    pub(crate) fn fullscreen_for(&self, output: &Output) -> bool {
+        !(self.is_active_output(output) && self.overview.visible())
             && self
-                .layout
-                .focused_window()
+                .output_id(output)
+                .and_then(|id| self.layout.stack_for_output(id))
+                .and_then(|stack| stack.focused_window())
                 .is_some_and(|id| self.windows.fullscreen(id))
     }
 
-    pub(crate) fn panels(&self, above: bool) -> impl Iterator<Item = &Panel> {
-        self.layers.ordered(above, self.fullscreen())
+    pub(crate) fn panels_for<'a>(
+        &'a self,
+        output: &'a Output,
+        above: bool,
+    ) -> impl Iterator<Item = &'a Panel> {
+        self.layers
+            .ordered(output, above, self.fullscreen_for(output))
     }
 
-    pub(crate) fn arrange_layers(&mut self) -> bool {
-        let (bounds, scale) = {
-            let Some(state) = self.outputs.active() else {
-                return false;
-            };
-            (state.bounds, state.scale)
+    pub(crate) fn panels(&self, above: bool) -> impl Iterator<Item = &Panel> {
+        self.output()
+            .into_iter()
+            .flat_map(move |output| self.panels_for(output, above))
+    }
+
+    pub(crate) fn arrange_layers_for(&mut self, target: &Output) -> bool {
+        let Some(state) = self.outputs.states.iter().find(|s| &s.output == target) else {
+            return false;
         };
-        let exact = bounds.size.to_f64().to_logical(scale);
-        if self.layers.0.is_empty() {
-            let changed = self.layout.work_area() != Rectangle::from_size(exact);
-            self.layout.set_viewport(exact);
-            return changed;
-        }
+        let scale = state.scale;
+        let exact = state.bounds.size.to_f64().to_logical(scale);
         let output = Rectangle::from_size(exact.to_i32_ceil());
         let mut usable = output;
         for exclusive in [true, false] {
-            for panel in &mut self.layers.0 {
+            for panel in self.layers.0.iter_mut().filter(|p| &p.output == target) {
                 if panel
                     .state
                     .is_some_and(|s| placement::reserves(&s) == exclusive)
@@ -315,7 +335,7 @@ impl Scene {
             )
                 .into(),
         );
-        self.layout.set_output_geometry(exact, area)
+        self.layout.set_geometry_for(&state.id, exact, area)
     }
 
     pub(super) fn panel_hit(&self, above: bool, position: Point<f64, Logical>) -> Option<Hit> {
@@ -337,8 +357,9 @@ impl Scene {
         root: &WlSurface,
         previous: Option<SurfaceMapping>,
     ) -> Option<SurfaceMapping> {
-        let panel = self.layers.mapped().find(|p| p.root() == root)?;
-        if !panel.shown(self.fullscreen()) {
+        let output = self.output()?;
+        let panel = self.layers.mapped_for(output).find(|p| p.root() == root)?;
+        if !panel.shown(self.fullscreen_for(output)) {
             return previous;
         }
         let scale = self.scale();
@@ -356,9 +377,10 @@ impl Scene {
     }
 
     pub(crate) fn layer_input(&self, root: &WlSurface) -> Option<KeyboardInteractivity> {
+        let output = self.output()?;
         self.layers
-            .mapped()
-            .find(|p| p.root() == root && p.shown(self.fullscreen()))
+            .mapped_for(output)
+            .find(|p| p.root() == root && p.shown(self.fullscreen_for(output)))
             .map(|p| p.state.unwrap().keyboard_interactivity)
     }
 

@@ -12,6 +12,8 @@ use smithay::{
     },
 };
 
+#[cfg(test)]
+mod tests;
 impl WlrLayerShellHandler for Nagi {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.layer_shell
@@ -24,15 +26,15 @@ impl WlrLayerShellHandler for Nagi {
         _: Layer,
         _: String,
     ) {
-        if !self
-            .scene
-            .output()
-            .is_some_and(|output| requested.as_ref().is_none_or(|r| output.owns(r)))
-        {
+        let output = match requested {
+            Some(resource) => self.scene.outputs().find(|o| o.owns(&resource)),
+            None => self.scene.output(),
+        };
+        let Some(output) = output.cloned() else {
             surface.send_close();
             return;
-        }
-        self.scene.layers.insert(surface);
+        };
+        self.scene.layers.insert(surface, output);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
@@ -53,7 +55,9 @@ impl Nagi {
         };
         match change {
             LayerChange::Initial => {
-                self.scene.arrange_layers();
+                if let Some(output) = self.scene.layer_output(root).cloned() {
+                    self.scene.arrange_layers_for(&output);
+                }
                 false
             }
             LayerChange::Content => self.layer_tree_changed(root),
@@ -61,7 +65,9 @@ impl Nagi {
                 if matches!(change, LayerChange::Unmap) {
                     self.retire_layer(root);
                 }
-                self.layers_changed();
+                if let Some(output) = self.scene.layer_output(root).cloned() {
+                    self.layers_changed(&output);
+                }
                 true
             }
         }
@@ -76,15 +82,23 @@ impl Nagi {
     }
 
     pub(super) fn remove_layer(&mut self, root: &WlSurface) {
-        if self.scene.remove_layer(root) {
+        if let Some(output) = self.scene.layers.remove(root) {
             self.retire_layer(root);
-            self.layers_changed();
+            self.layers_changed(&output);
             self.request_redraw();
         }
     }
 
-    fn layers_changed(&mut self) {
-        if self.scene.arrange_layers() {
+    fn layers_changed(&mut self, output: &smithay::output::Output) {
+        let changed = self.scene.arrange_layers_for(output);
+        if !self.scene.is_active_output(output) {
+            if changed && let Some(id) = self.scene.output_id(output).cloned() {
+                self.resize_output(&id);
+                self.invalidate_scene();
+            }
+            return;
+        }
+        if changed {
             self.finish_window_drag();
             self.scene.snap_to_target();
             self.resize_layout(None);
@@ -99,6 +113,13 @@ impl Nagi {
     pub(super) fn layer_tree_changed(&mut self, root: &WlSurface) -> bool {
         if !self.scene.layers.tree_changed(root) {
             return false;
+        }
+        if self
+            .scene
+            .layer_output(root)
+            .is_some_and(|o| !self.scene.is_active_output(o))
+        {
+            return true;
         }
         self.scene.invalidate_surface_input();
         self.invalidate_pointer();

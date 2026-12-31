@@ -128,10 +128,13 @@ impl Scene {
     }
 
     pub(super) fn leave_input_popup(&mut self, output: &smithay::output::Output) {
-        if let Some(popup) = &mut self.input_popup
-            && popup.synced.take().is_some()
-        {
-            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+        if let Some(popup) = &mut self.input_popup {
+            // A transfer can keep the very same text-input focus and caret;
+            // its old pixel origin is still invalid on the new output.
+            popup.synced_epoch = None;
+            if popup.synced.take().is_some() {
+                with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+            }
         }
     }
 

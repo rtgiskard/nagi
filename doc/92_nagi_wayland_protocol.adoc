@@ -38,10 +38,10 @@ extension type. Destroy it before requesting a replacement.
 
 === Output scope and standard protocols
 
-Desktop state and actions cover the primary output's workspace stack. Version 1
-does not associate a workspace or toplevel with a `wl_output`. Use `wl_output`
-and XDG Output for display information. A DRM output record is diagnostic
-data, not a membership event.
+Version 1 follows the active output's workspace stack. Version 2 reports all
+stacks, connector membership and output focus. Workspace indices are local
+to each output. Use `wl_output` and XDG Output for display information and geometry. A
+DRM output record is diagnostic data, not a membership event.
 
 Create panels and launchers with link:10_desktop.adoc#desktop-layers[Layer Shell],
 lock surfaces with `ext-session-lock-v1` and captures with
@@ -193,6 +193,30 @@ when a new `event-stream` cannot start.
 Destroy workspace and toplevel proxies promptly after `removed`. Nagi
 disconnects a client that accumulates more than 4096 such retired objects
 across both types. This limit is independent of the inspection row limit.
+
+== Multi-output state and actions
+
+Version 2 of the shell interface advertises the `outputs` capability. A root
+reports each connector with `output(identifier, active, primary)` and retires
+missing connectors with `output_removed`; `output_focus` identifies the output
+owning keyboard focus. These events are batched with workspace and toplevel
+changes and become visible at `done`. A workspace carries its owning connector
+name in its `output` event, and inspection rows repeat that association. Output
+names are stable connector identifiers, not Wayland object IDs.
+
+Use the version-2 `nagi_control_v1.output` request for output operations. Its
+string target is a connector name or one of `left`, `right`, `up`, `down`,
+`next`, and `previous`; its typed transfer is `focus`, `window`, `column`, or
+`workspace`. `focus` changes keyboard focus without moving layout objects; the
+other transfers move the selected object and report their result through the
+normal serial-correlated `result` event. The CLI spells these operations
+`focus-output`, `move-window-to-output`, `move-column-to-output`, and
+`move-workspace-to-output`.
+
+Older clients may bind version 1 and continue to receive the original events
+and requests. They do not receive output events or advertise the `outputs`
+capability; clients that need multi-output state should bind version 2 and
+check that capability before using these members.
 
 == Versioning and compatibility
 

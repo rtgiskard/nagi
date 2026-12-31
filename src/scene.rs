@@ -2,6 +2,7 @@ mod ime;
 pub(crate) use ime::PopupChange;
 mod layers;
 pub(crate) use layers::Change as LayerChange;
+mod outputs;
 mod overlay;
 mod overview;
 mod surfaces;
@@ -65,6 +66,7 @@ impl Scroll {
 pub(super) struct OutputState {
     id: OutputId,
     output: Output,
+    origin: Point<i32, Logical>,
     bounds: Rectangle<i32, Physical>,
     scale: f64,
     period: Duration,
@@ -82,6 +84,7 @@ impl OutputState {
         Self {
             id,
             output: output.clone(),
+            origin: output.current_location(),
             bounds: Rectangle::from_size(size),
             scale: output.current_scale().fractional_scale(),
             period,
@@ -92,6 +95,9 @@ impl OutputState {
 #[derive(Default)]
 struct OutputRegistry {
     states: Vec<OutputState>,
+    // The backend chooses a primary connector; only seat navigation or
+    // unplugging its current connector changes the desktop under the seat.
+    primary: Option<OutputId>,
     active: Option<OutputId>,
     // While detached, getters retain the last scale and frame period.
     detached: (f64, Duration),
@@ -119,17 +125,29 @@ impl OutputRegistry {
             self.states
                 .push(OutputState::configured(output, id.clone()));
         }
-        if primary || self.active.is_none() {
+        if primary || self.primary.is_none() {
+            self.primary = Some(id.clone());
+        }
+        if self.active.is_none() {
             self.active = Some(id);
         }
     }
 
     fn remove(&mut self, output: &Output) -> Option<OutputState> {
-        let id = Self::id(output);
-        let index = self.states.iter().position(|state| state.id == id)?;
+        let index = self
+            .states
+            .iter()
+            .position(|state| state.output == *output)?;
         let state = self.states.remove(index);
-        if self.active.as_ref() == Some(&id) {
-            self.active = None;
+        if self.primary.as_ref() == Some(&state.id) {
+            self.primary = self
+                .states
+                .iter()
+                .min_by_key(|state| state.order())
+                .map(|next| next.id.clone());
+        }
+        if self.active.as_ref() == Some(&state.id) {
+            self.active.clone_from(&self.primary);
             self.detached = (state.scale, state.period);
         }
         Some(state)
@@ -577,37 +595,23 @@ impl Scene {
     }
 
     pub(crate) fn attach_output(&mut self, output: &Output, primary: bool) {
-        for overlay in self.overlays_mut() {
-            overlay.dirty = true;
-        }
         let id = OutputRegistry::id(output);
-        let changed_primary = primary && self.outputs.active.as_ref() != Some(&id);
-        let previous_primary = changed_primary.then(|| self.output().cloned()).flatten();
-        if let Some(previous) = &previous_primary {
-            self.layers.leave_output(previous);
-            self.leave_input_popup(previous);
-            for overlay in self.overlays_mut() {
-                overlay.leave(previous);
-            }
-        }
         self.outputs.attach(output, primary);
-        self.layout.ensure_output(id.clone());
-        self.frames.entry(id.clone()).or_default().dirty = true;
-        // A primary-only workspace policy must not strand mapped windows in
-        // the previous active stack when the primary output changes.
-        if changed_primary && self.outputs.active.is_some() {
-            self.layout.detach_active_output();
-        }
-        // Layer reservations and layout geometry remain primary-output only;
-        // per-output layer state is a separate migration from composition.
-        if primary {
-            self.scroll = None;
-            if let Some(id) = self.outputs.active.clone() {
-                self.layout.bind_output(id);
+        if self.outputs.active.as_ref() == Some(&id) {
+            for overlay in self.overlays_mut() {
+                overlay.dirty = true;
             }
-            self.layers.output_changed();
-            self.arrange_layers();
+            self.layout.bind_output(id.clone());
+            self.scroll = None;
+            self.projection_dirty |= !self.layout.stack().is_empty();
+            self.invalidate_surface_input();
+        } else {
+            self.layout.ensure_output(id.clone());
         }
+        self.frames.entry(id).or_default().dirty = true;
+        self.layers.output_changed(output);
+        self.arrange_layers_for(output);
+        self.overlap_dirty = true;
     }
 
     pub(crate) fn scale_for(&self, output: &Output) -> Option<f64> {
@@ -639,8 +643,29 @@ impl Scene {
         self.outputs.states.iter().map(|state| &state.output)
     }
 
+    pub(crate) fn primary_output(&self) -> Option<&Output> {
+        let id = self.outputs.primary.as_ref()?;
+        self.outputs
+            .states
+            .iter()
+            .find(|state| &state.id == id)
+            .map(|state| &state.output)
+    }
+
     pub(crate) fn is_primary_output(&self, output: &Output) -> bool {
+        self.primary_output() == Some(output)
+    }
+
+    pub(crate) fn is_active_output(&self, output: &Output) -> bool {
         self.outputs.is_active(output)
+    }
+
+    pub(crate) fn output_id(&self, output: &Output) -> Option<&OutputId> {
+        self.outputs
+            .states
+            .iter()
+            .find(|state| state.output == *output)
+            .map(|state| &state.id)
     }
 
     pub fn physical_size(&self) -> Option<smithay::utils::Size<i32, Physical>> {
@@ -664,32 +689,31 @@ impl Scene {
             .filter(|&id| self.windows.covers_output(id))
     }
 
-    pub(crate) fn cover_area(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
-        let state = self.active_state()?;
-        Some(if self.windows.fullscreen(id) {
-            Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
-        } else {
-            self.layout.work_area()
+    pub(crate) fn visible_cover_area(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
+        self.outputs.states.iter().find_map(|state| {
+            let stack = self.layout.stack_for_output(&state.id)?;
+            (stack.focused_window() == Some(id)).then(|| self.cover_area(id, state, stack))
         })
     }
 
+    fn cover_area(
+        &self,
+        id: WindowId,
+        state: &OutputState,
+        stack: &WorkspaceStack,
+    ) -> Rectangle<f64, Logical> {
+        if self.windows.fullscreen(id) {
+            Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
+        } else {
+            stack.work_area()
+        }
+    }
+
     fn cover_rect(&self, id: WindowId) -> Rectangle<f64, Logical> {
-        let area = self.cover_area(id).expect("configured output");
-        let size = area.size;
-        let visual = self
-            .windows
-            .projected_window(id)
-            .geometry
-            .visual
-            .size
-            .to_f64();
-        Rectangle::new(
-            (
-                self.view_x() + area.loc.x + ((size.w - visual.w) * 0.5).max(0.),
-                area.loc.y + ((size.h - visual.h) * 0.5).max(0.),
-            )
-                .into(),
-            size,
+        self.cover_rect_for(
+            id,
+            self.active_state().expect("configured output"),
+            self.layout.stack(),
         )
     }
 
@@ -776,11 +800,7 @@ impl Scene {
         state: &OutputState,
         stack: &WorkspaceStack,
     ) -> Rectangle<f64, Logical> {
-        let area = if self.windows.fullscreen(id) {
-            Rectangle::from_size(state.bounds.size.to_f64().to_logical(state.scale))
-        } else {
-            stack.work_area()
-        };
+        let area = self.cover_area(id, state, stack);
         let size = area.size;
         let visual = self
             .windows
@@ -829,8 +849,9 @@ impl Scene {
                     })
                     .is_some();
         }
-        self.is_primary_output(output)
-            && self.panels(true).chain(self.panels(false)).any(|panel| {
+        self.panels_for(output, true)
+            .chain(self.panels_for(output, false))
+            .any(|panel| {
                 panel.root() == root.as_ref()
                     && panel
                         .trees(state.scale, |tree, origin| {
@@ -907,7 +928,7 @@ impl Scene {
             .find(|state| state.output == *output)
             .expect("registered output");
         let id = &state.id;
-        let primary = self.outputs.active.as_ref() == Some(id);
+        let active = self.outputs.active.as_ref() == Some(id);
         let stack = self
             .layout
             .stack_for_output(id)
@@ -931,7 +952,7 @@ impl Scene {
                     self.windows.clear_candidate(item.id);
                 }
             }
-            if primary && self.overview.visible() {
+            if active && self.overview.visible() {
                 self.for_each_preview(|item| {
                     self.windows.projected_window(item.id).mark_candidate();
                     candidates.push(item);
@@ -961,7 +982,7 @@ impl Scene {
             frame.departed = departed;
             frame.candidates = candidates;
             frame.dirty = false;
-            if primary {
+            if active {
                 self.projection_dirty = false;
             }
         }
@@ -982,7 +1003,7 @@ impl Scene {
                     viewport: item.viewport.unwrap_or(bounds),
                     policy,
                     decoration_commit,
-                    focused: focused == Some(item.id),
+                    focused: active && focused == Some(item.id),
                     urgent,
                     origin: item.origin,
                     bounds: item.visual,
@@ -1059,10 +1080,9 @@ impl Scene {
             return;
         };
         let (bounds, scale) = (state.bounds, state.scale);
-        // Layer reservations and overlay placement remain owned by the
-        // primary output; window surface membership is synchronized per output.
+        self.layers
+            .sync(output, bounds, scale, self.fullscreen_for(output));
         if self.outputs.is_active(output) {
-            self.layers.sync(output, bounds, scale, self.fullscreen());
             for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
                 overlay.sync(output, bounds, scale);
             }
@@ -1164,8 +1184,18 @@ impl Scene {
 
     pub fn remove_output(&mut self, output: &Output) {
         let active = self.outputs.is_active(output);
-        let id = OutputRegistry::id(output);
-        self.layout.remove_output(&id);
+        let Some(state) = self.outputs.remove(output) else {
+            return;
+        };
+        let id = state.id;
+        if active {
+            self.overview.reset();
+            self.layout.clear_workspace_previews();
+            self.leave_seat_output(output);
+            self.workspace_changed();
+        }
+        self.layout.remove_output(&id, self.outputs.active.as_ref());
+        self.layers.close(output);
         if let Some(frame) = self.frames.remove(&id) {
             for item in &frame.candidates {
                 let still_visible = self.frames.values().any(|other| {
@@ -1184,20 +1214,8 @@ impl Scene {
                     .with_surfaces(|surface, _| output.leave(surface));
             }
         }
-        self.outputs.remove(output);
-        if !active {
-            output.cleanup();
-            return;
-        }
-        self.overview.reset();
-        self.layout.clear_workspace_previews();
-        self.leave_input_popup(output);
-        self.layers.close(output);
-        for overlay in self.overlays_mut() {
-            overlay.leave(output);
-        }
         output.cleanup();
-        self.scroll = None;
+        self.reach.set(None);
         self.invalidate_layout();
     }
 }
@@ -1240,7 +1258,8 @@ mod tests {
         assert_eq!(scene.active_state().unwrap().id, id);
         assert_eq!(scene.outputs.states.len(), 1);
         scene.set_output(&output("DP-2"));
-        assert_ne!(scene.active_state().unwrap().id, id);
+        assert_eq!(scene.active_state().unwrap().id, id);
+        assert_ne!(scene.primary_output(), scene.output());
         assert_eq!(scene.outputs.states.len(), 2);
     }
 
@@ -1252,7 +1271,9 @@ mod tests {
         scene.set_output(&first);
         let first_id = scene.active_state().unwrap().id.clone();
         let first_period = scene.active_state().unwrap().period;
-        scene.set_output(&second);
+        scene.attach_output(&second, false);
+        scene.activate_output(&OutputRegistry::id(&second));
+        assert!(scene.is_primary_output(&first));
         assert_eq!(
             scene.active_state().unwrap().id,
             OutputRegistry::id(&second)
@@ -1276,8 +1297,14 @@ mod tests {
         scene.set_output(&first);
         scene.layout.insert_window(window, Default::default());
         scene.set_output(&second);
+        assert_eq!(scene.output(), Some(&first));
+        assert!(scene.is_primary_output(&second));
         assert_eq!(scene.layout.focused_window(), Some(window));
         assert!(scene.layout.geometry(window).is_some());
+        scene.activate_output(&OutputRegistry::id(&second));
+        assert_eq!(scene.layout.focused_window(), None);
+        scene.remove_output(&first);
+        assert_eq!(scene.layout.focused_window(), Some(window));
     }
 
     #[test]
@@ -1286,7 +1313,8 @@ mod tests {
         let first = output("DP-1");
         let second = output("DP-2");
         scene.set_output(&first);
-        scene.set_output(&second);
+        scene.attach_output(&second, false);
+        scene.activate_output(&OutputRegistry::id(&second));
         scene.remove_output(&first);
         assert_eq!(scene.output(), Some(&second));
         assert_eq!(scene.outputs.states.len(), 1);
@@ -1320,6 +1348,37 @@ mod tests {
                 .unwrap()
                 .focused_window()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn crossing_uses_local_coordinates_negative_origins_and_fractional_seams() {
+        let mut scene = Scene::default();
+        let left = output("DP-1");
+        let right = output("DP-2");
+        left.change_current_state(
+            None,
+            None,
+            Some(Scale::Fractional(1.75)),
+            Some((-858, 40).into()),
+        );
+        scene.set_output(&left);
+        scene.attach_output(&right, false);
+        let next = scene.resolve_output("right").unwrap();
+        assert_eq!(scene.resolve_output("next"), Some(next.clone()));
+        assert_eq!(scene.resolve_output("left"), None);
+        let width = 1500. / 1.75;
+        let (id, local) = scene.pointer_destination((width + 0.25, 150.).into());
+        assert_eq!(id.as_ref(), Some(&next));
+        assert_eq!(local, (0.25, 190.).into());
+        scene.activate_output(&next);
+        assert_eq!(
+            scene.pointer_destination((-0.25, 190.).into()),
+            (scene.resolve_output("DP-1"), (width - 0.25, 150.).into())
+        );
+        assert_eq!(
+            scene.pointer_destination((-0.25, 10.).into()),
+            (None, (0., 10.).into())
         );
     }
 

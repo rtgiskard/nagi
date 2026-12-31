@@ -1,9 +1,10 @@
 use crate::{
-    action::{Action, WindowTarget},
+    action::{Action, OutputTransfer, WindowTarget},
     layout::{
         ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceId, WorkspaceTarget,
         WorkspaceView,
     },
+    output::OutputId,
     scene::Scene,
     state::Nagi,
     window::{Mode, TagAction, WindowId},
@@ -39,7 +40,7 @@ pub fn register<D>(display: &DisplayHandle) -> GlobalId
 where
     D: GlobalDispatch<NagiShellV1, ()> + 'static,
 {
-    display.create_global::<D, NagiShellV1, _>(1, ())
+    display.create_global::<D, NagiShellV1, _>(2, ())
 }
 
 mod diagnostics;
@@ -164,6 +165,8 @@ struct Subscription {
     focus: Option<WindowId>,
     workspaces: HashMap<WorkspaceId, Workspace>,
     toplevels: HashMap<WindowId, Toplevel>,
+    outputs: HashMap<OutputId, (bool, bool)>,
+    output_focus: Option<OutputId>,
 }
 
 // A missing resource means the client opted out of this still-live object.
@@ -173,6 +176,7 @@ struct Workspace {
     index: usize,
     state: WorkspaceState,
     selected: Option<WindowId>,
+    output: Option<String>,
 }
 
 struct Toplevel {
@@ -183,6 +187,26 @@ struct Toplevel {
     metadata_dirty: bool,
     app_id: Option<String>,
     title: Option<String>,
+}
+
+fn each_workspace<'a, E>(
+    scene: &'a Scene,
+    version: u32,
+    mut f: impl FnMut(WorkspaceView<'a>, Option<&str>) -> Result<(), E>,
+) -> Result<(), E> {
+    if version < 2 || scene.output().is_none() {
+        for ws in scene.layout.workspaces() {
+            f(ws, None)?;
+        }
+    } else {
+        for output in scene.outputs() {
+            let id = scene.output_id(output).unwrap();
+            for ws in scene.layout.workspaces_for(id) {
+                f(ws, Some(id.0.as_ref()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Subscription {
@@ -209,6 +233,7 @@ impl Subscription {
         client: &Client,
         ws: WorkspaceView<'_>,
         urgent: bool,
+        output: Option<&str>,
     ) -> Result<(), InvalidId> {
         let item = match self.workspaces.entry(ws.id) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -226,6 +251,7 @@ impl Subscription {
                     index: 0,
                     state: WorkspaceState::empty(),
                     selected: None,
+                    output: None,
                 })
             }
         };
@@ -248,6 +274,10 @@ impl Subscription {
             resource.state(flags);
             item.state = flags;
         }
+        if item.output.as_deref() != output {
+            item.output = output.map(str::to_owned);
+            resource.output(item.output.clone());
+        }
         Ok(())
     }
 
@@ -259,21 +289,46 @@ impl Subscription {
         focused: Option<WindowId>,
         retired: &mut Retired,
     ) -> Result<(), InvalidId> {
-        for ws in scene.layout.workspaces() {
-            let urgent = ws.members().any(|(id, _)| scene.windows.urgent(id));
-            self.publish_workspace(display, client, ws, urgent)?;
+        let version = self.shell.version();
+        if version >= 2 {
+            for output in scene.outputs() {
+                let id = scene.output_id(output).unwrap();
+                let state = (
+                    scene.is_active_output(output),
+                    scene.is_primary_output(output),
+                );
+                if self.outputs.get(id) != Some(&state) {
+                    self.shell
+                        .output(id.0.to_string(), state.0.into(), state.1.into());
+                    self.outputs.insert(id.clone(), state);
+                }
+            }
+            self.outputs.retain(|id, _| {
+                if scene.layout.stack_for_output(id).is_some() {
+                    return true;
+                }
+                self.shell.output_removed(id.0.to_string());
+                false
+            });
+            let focus = scene.layout.active_output();
+            if self.serial == 0 || self.output_focus.as_ref() != focus {
+                self.shell.output_focus(focus.map(|id| id.0.to_string()));
+                self.output_focus = focus.cloned();
+            }
         }
 
-        for ws in scene.layout.workspaces() {
+        each_workspace(scene, version, |ws, output| {
+            let urgent = ws.members().any(|(id, _)| scene.windows.urgent(id));
+            self.publish_workspace(display, client, ws, urgent, output)
+        })?;
+
+        each_workspace(scene, version, |ws, _| {
             for (id, floating) in ws.members() {
                 let (item, new) = match self.toplevels.entry(id) {
                     Entry::Occupied(entry) => (entry.into_mut(), false),
                     Entry::Vacant(entry) => {
-                        let resource = client.create_resource::<NagiToplevelV1, _, Nagi>(
-                            display,
-                            self.shell.version(),
-                            id,
-                        )?;
+                        let resource =
+                            client.create_resource::<NagiToplevelV1, _, Nagi>(display, 1, id)?;
                         self.shell.toplevel(&resource);
                         resource.id(id.to_string());
                         let item = entry.insert(Toplevel {
@@ -338,12 +393,13 @@ impl Subscription {
                     item.workspace = Some(ws.id);
                 }
             }
-        }
+            Ok(())
+        })?;
 
-        for ws in scene.layout.workspaces() {
+        each_workspace(scene, version, |ws, _| {
             let selected = ws.selected();
             let Some(item) = self.workspaces.get_mut(&ws.id) else {
-                continue;
+                return Ok(());
             };
             if item.selected != selected {
                 let selected_resource = selected
@@ -354,7 +410,8 @@ impl Subscription {
                 }
                 item.selected = selected;
             }
-        }
+            Ok(())
+        })?;
 
         // Keep old workspace resources through all leaves, even if a move
         // removes the source workspace in this same batch.
@@ -509,6 +566,7 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             Capability::Control | Capability::Inspection | Capability::Overview
         };
         flags.set(Capability::Diagnostics, state.direct_session());
+        flags.set(Capability::Outputs, shell.version() >= 2);
         shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
@@ -523,6 +581,8 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             focus: None,
             workspaces: HashMap::new(),
             toplevels: HashMap::new(),
+            outputs: HashMap::new(),
+            output_focus: None,
         };
         if !desktop {
             sub.done();
@@ -783,6 +843,19 @@ fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Action
     Some(Action::Resize(change))
 }
 
+fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> Option<Action> {
+    if target.is_empty() {
+        return None;
+    }
+    let transfer = match transfer.into_result().ok()? {
+        control::OutputTransfer::Focus => OutputTransfer::Focus,
+        control::OutputTransfer::Window => OutputTransfer::Window,
+        control::OutputTransfer::Column => OutputTransfer::Column,
+        control::OutputTransfer::Workspace => OutputTransfer::Workspace,
+    };
+    Some(Action::Output { target, transfer })
+}
+
 impl Nagi {
     fn control_blocked(&self) -> bool {
         self.session_lock_active()
@@ -918,6 +991,11 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                 serial,
                 control_workspace(target, index_hi, index_lo, transfer),
             ),
+            Request::Output {
+                serial,
+                target,
+                transfer,
+            } => (serial, control_output(target, transfer)),
             Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
             Request::ActivateWorkspace { serial, index } => {
                 let action = (index as usize)
@@ -992,12 +1070,20 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                 if !active {
                     return;
                 }
-                let index = state
-                    .scene
-                    .layout
-                    .workspaces()
-                    .find(|w| w.id == *id)
-                    .map(|w| w.index);
+                let layout = &state.scene.layout;
+                let mut index = layout.workspaces().find(|w| w.id == *id).map(|w| w.index);
+                if index.is_none() && resource.version() >= 2 && !state.control_blocked() {
+                    let target = state.scene.outputs().find_map(|output| {
+                        let target = state.scene.output_id(output)?;
+                        let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
+                        Some((target.clone(), ws.index))
+                    });
+                    if let Some((target, number)) = target
+                        && state.navigate_output(&target, OutputTransfer::Focus)
+                    {
+                        index = Some(number);
+                    }
+                }
                 if let Some(index) = index {
                     state.apply_control(Action::Workspace {
                         target: WorkspaceTarget::Index(index.try_into().unwrap()),

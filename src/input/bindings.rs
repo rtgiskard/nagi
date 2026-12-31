@@ -2,7 +2,7 @@ use smithay::input::keyboard::{ModifiersState, keysyms};
 
 use super::{Binding, Chord, Key, Keybinds};
 use crate::{
-    action::{Action, WindowTarget},
+    action::{Action, OutputTransfer, WindowTarget},
     layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
     window::Mode,
 };
@@ -122,6 +122,22 @@ impl Keybinds {
 }
 
 fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
+    if mods.logo && mods.alt && matches!(raw, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) {
+        return Some(Action::Output {
+            target: if raw == keysyms::KEY_Page_Down {
+                "next"
+            } else {
+                "previous"
+            }
+            .into(),
+            transfer: match (mods.ctrl, mods.shift) {
+                (false, false) => OutputTransfer::Focus,
+                (false, true) => OutputTransfer::Window,
+                (true, false) => OutputTransfer::Column,
+                (true, true) => OutputTransfer::Workspace,
+            },
+        });
+    }
     if !mods.logo || mods.alt {
         return None;
     }

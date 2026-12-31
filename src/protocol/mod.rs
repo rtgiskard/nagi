@@ -120,8 +120,8 @@ impl OutputHandler for Nagi {}
 
 impl FractionalScaleHandler for Nagi {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        if self.scene.bounds().is_some() {
-            set_surface_scale(&surface, self.scene.scale());
+        if let Some(scale) = self.scene.surface_scale(&surface) {
+            set_surface_scale(&surface, scale);
         }
         self.fractional_surfaces.insert(surface);
     }

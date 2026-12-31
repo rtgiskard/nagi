@@ -13,6 +13,14 @@ pub(crate) enum WindowTarget {
     Previous,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OutputTransfer {
+    Focus,
+    Window,
+    Column,
+    Workspace,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Tag(TagAction),
@@ -42,6 +50,10 @@ pub enum Action {
     Workspace {
         target: WorkspaceTarget,
         transfer: Transfer,
+    },
+    Output {
+        target: String,
+        transfer: OutputTransfer,
     },
 }
 
@@ -88,6 +100,23 @@ impl Action {
             "set-column-full-width" => Self::Resize(Resize::FullWidth(state()?)),
             "focus-layer" if arg == "toggle" => Self::SwitchLayer,
             "focus-floating" if arg == "next" => Self::CycleFloating,
+            "focus-output"
+            | "move-window-to-output"
+            | "move-column-to-output"
+            | "move-workspace-to-output" => {
+                if arg.is_empty() || arg.trim() != arg || arg.contains(char::is_control) {
+                    return None;
+                }
+                Self::Output {
+                    target: arg.into(),
+                    transfer: match name {
+                        "focus-output" => OutputTransfer::Focus,
+                        "move-window-to-output" => OutputTransfer::Window,
+                        "move-column-to-output" => OutputTransfer::Column,
+                        _ => OutputTransfer::Workspace,
+                    },
+                }
+            }
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
                 let target = match arg {
                     "up" => WorkspaceTarget::Up,
@@ -205,6 +234,10 @@ impl Nagi {
                     | Action::SwitchLayer
                     | Action::CycleFloating
                     | Action::SetOverview(_)
+                    | Action::Output {
+                        transfer: OutputTransfer::Focus,
+                        ..
+                    }
                     | Action::Workspace {
                         transfer: Transfer::Focus,
                         ..
@@ -362,6 +395,12 @@ impl Nagi {
                     self.request_redraw();
                 }
                 return true;
+            }
+            Action::Output { target, transfer } => {
+                return self
+                    .scene
+                    .resolve_output(&target)
+                    .is_some_and(|id| self.navigate_output(&id, transfer));
             }
             Action::Workspace { target, transfer } => {
                 if self.scene.exclusive_layer().is_some() {

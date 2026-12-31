@@ -62,7 +62,7 @@ pub(crate) struct Rule {
     pub mode: Option<Mode>,
     scale: Option<f64>,
     pub transform: OutputTransform,
-    pub position: Position,
+    pub position: Option<Position>,
     pub variable_refresh_rate: bool,
 }
 
@@ -86,7 +86,7 @@ impl Rule {
                 "transform" => {
                     rule.transform = OutputTransform(setting.choice(OutputTransform::VALUES)?)
                 }
-                "position" => rule.position = Position::decode(setting)?,
+                "position" => rule.position = Some(Position::decode(setting)?),
                 "variable-refresh-rate" => rule.variable_refresh_rate = setting.flag()?,
                 _ => return Err(setting.unknown()),
             }
@@ -118,9 +118,11 @@ pub(crate) struct Position {
 }
 
 impl Position {
+    // Leave room for the output extent and relative coordinate arithmetic.
+    pub const LIMIT: i32 = i32::MAX / 2;
+
     fn decode(setting: Setting<'_>) -> Result<Self> {
-        // Leave room for the output extent and relative coordinate arithmetic.
-        const LIMIT: i32 = i32::MAX / 2;
+        let limit = Self::LIMIT;
         let (mut x, mut y) = (None, None);
         setting.properties(|key, span, entry| {
             let coordinate = match key {
@@ -133,11 +135,11 @@ impl Position {
                     .value()
                     .as_integer()
                     .and_then(|n| i32::try_from(n).ok())
-                    .filter(|n| (-LIMIT..=LIMIT).contains(n))
+                    .filter(|n| (-limit..=limit).contains(n))
                     .ok_or_else(|| {
                         error(
                             entry.span(),
-                            format!("`{}` must be an integer between -{LIMIT} and {LIMIT}", key),
+                            format!("`{}` must be an integer between -{limit} and {limit}", key),
                         )
                     })?,
             );
@@ -233,7 +235,7 @@ mod tests {
         assert_eq!(first.mode.unwrap().refresh_mhz, Some(59940));
         assert_eq!(first.scale(), 160.0 / 120.0);
         assert_eq!(first.transform.0, Transform::Flipped90);
-        assert_eq!(first.position, Position { x: -1200, y: 400 });
+        assert_eq!(first.position, Some(Position { x: -1200, y: 400 }));
         assert!(first.variable_refresh_rate);
         assert_eq!(rules[1].mode.unwrap().refresh_mhz, None);
         assert_eq!(rules[1].scale(), 2.0);
@@ -255,11 +257,20 @@ mod tests {
             panic!("expected two active rules")
         };
         assert_eq!(first.name, "DP-1");
-        assert_eq!(first.position, Position { x: -16, y: 0 });
+        assert_eq!(first.position, Some(Position { x: -16, y: 0 }));
         assert_eq!(first.transform.0, Transform::Flipped90);
         assert_eq!(first.scale(), 0.1);
         assert_eq!(second.name, "eDP-1");
         assert_eq!(second.scale(), 10.0);
+    }
+
+    #[test]
+    fn explicit_origin_does_not_request_automatic_placement() {
+        let config =
+            Config::parse("outputs { output DP-1 { position x=0 y=0; }; output DP-2; }".into())
+                .unwrap();
+        assert_eq!(config.outputs.0[0].position, Some(Position::default()));
+        assert_eq!(config.outputs.0[1].position, None);
     }
 
     #[test]

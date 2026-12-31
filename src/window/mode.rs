@@ -114,6 +114,36 @@ impl WindowState {
 }
 
 impl Nagi {
+    pub(crate) fn client_fullscreen(
+        &mut self,
+        surface: ToplevelSurface,
+        output: Option<&smithay::output::Output>,
+    ) {
+        let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let preferred = output
+            .and_then(|output| self.scene.output_id(output))
+            .cloned();
+        if !self.scene.windows.mapped(id) {
+            self.scene
+                .windows
+                .windows
+                .get_mut(&id)
+                .unwrap()
+                .fullscreen_output = preferred;
+        } else if let Some(output) = preferred
+            && self.focused_window() == Some(id)
+            && self.scene.layout.focused_window() == Some(id)
+            && self.scene.layout.active_output() != Some(&output)
+        {
+            // An output argument is a preference, not authority to activate a
+            // background client or break a seat grab. Fall back to this output.
+            self.navigate_output(&output, crate::action::OutputTransfer::Window);
+        }
+        self.set_mode(id, Mode::Fullscreen, Some(true));
+    }
+
     pub(crate) fn client_mode(&mut self, surface: ToplevelSurface, mode: Mode, enable: bool) {
         if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
             self.set_mode(id, mode, Some(enable));
@@ -134,6 +164,9 @@ impl Nagi {
         }
         let old = window.modes;
         window.modes.change(mode, enable);
+        if !window.modes.fullscreen {
+            window.fullscreen_output = None;
+        }
         if matches!(window.mapping, Mapping::AwaitingCommit) {
             return true;
         }
@@ -143,16 +176,28 @@ impl Nagi {
             }
             return true;
         }
-        let size = if window.modes.active() {
-            window.modes.size(&self.scene.layout)
-        } else if mapped {
-            self.scene.layout.target_size(id)
+        let layout = &mut self.scene.layout;
+        let size = if mapped {
+            layout.with_window(id, |layout| {
+                if window.modes.active() {
+                    window.modes.size(layout)
+                } else {
+                    layout.target_size(id)
+                }
+            })
+        } else if let Some(output) = &window.fullscreen_output
+            && layout.stack_for_output(output).is_some()
+        {
+            layout.with_output(output, |layout| window.modes.size(layout))
+        } else if window.modes.active() {
+            window.modes.size(layout)
         } else {
-            self.scene.layout.new_window_size(window.limits)
+            layout.new_window_size(window.limits)
         };
         window.configure_mode(size);
         if mapped && !focused {
-            self.desktop_changed();
+            self.invalidate_scene();
+            self.request_redraw();
         }
         if mapped && focused {
             self.scene.snap_to_target();

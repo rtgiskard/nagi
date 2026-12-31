@@ -421,10 +421,10 @@ outputs {
 
 Nagi can scan out several outputs on the primary GPU. Each output has an
 independent workspace stack and view; a newly attached secondary output starts
-empty rather than mirroring or migrating windows. The primary output still owns
-pointer/keyboard coordinates, panels, input-method popups and desktop IPC. In
-the example, DP-1 is tried first. If no compatible scanout path is available,
-Nagi tries eDP-1. Unlisted desktop outputs are
+empty rather than mirroring or migrating windows. See
+link:10_desktop.adoc#multiple-outputs[using several outputs] for moving
+between displays. In the example, DP-1 is tried first. If no compatible
+scanout path is available, Nagi tries eDP-1. Unlisted desktop outputs are
 eligible after listed ones. Use
 `output HDMI-A-1 { off; }` to exclude a connector. `off` must stand alone.
 Startup needs one usable output. A device error or an ambiguous KMS test
@@ -447,9 +447,11 @@ be nonempty and have no leading or trailing whitespace.
 * `scale` defaults to 1 and accepts 0.1 to 10, rounded to 1/120 steps.
   `transform` accepts `normal`, `"90"`, `"180"`, `"270"`, `flipped`,
   `flipped-90`, `flipped-180` or `flipped-270`.
-* `position x=0 y=0` sets the logical origin advertised to clients. Specify `x`
-  and `y` exactly once each, in either order. This does not enable an extended
-  desktop or move windows within the output.
+* `position x=0 y=0` sets the logical top-left corner. Specify `x` and `y`
+  exactly once each, in either order. Negative coordinates are allowed.
+  Outputs without a position form a row at `y=0`, in output priority order,
+  starting at `x=0` or the right edge of explicitly positioned outputs,
+  whichever is farther right. Widths account for rotation and scale.
 * `variable-refresh-rate` requests adaptive sync. If unsupported or rejected
   during setup, Nagi warns and retries at fixed refresh. Nagi rechecks the
   display's capability when the driver reports a connector change.

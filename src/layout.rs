@@ -5,6 +5,7 @@ mod interactive;
 pub(crate) use interactive::{Drag, Edges};
 mod layers;
 mod movement;
+mod outputs;
 mod overview;
 pub(crate) use overview::DropTarget;
 mod sizing;
@@ -410,63 +411,9 @@ pub struct LayoutState {
     default_stack: WorkspaceStack,
     stacks: std::collections::HashMap<OutputId, WorkspaceStack>,
     active_output: Option<OutputId>,
-    detached_stack: Option<WorkspaceStack>,
 }
 
 impl LayoutState {
-    pub(crate) fn ensure_output(&mut self, id: OutputId) {
-        if self.stacks.contains_key(&id) {
-            return;
-        }
-        let stack = if self.stacks.is_empty() && self.detached_stack.is_none() {
-            std::mem::take(&mut self.default_stack)
-        } else {
-            WorkspaceStack::default()
-        };
-        self.stacks.insert(id, stack);
-    }
-
-    pub(crate) fn bind_output(&mut self, id: OutputId) {
-        if self.stacks.contains_key(&id) {
-            // A removed primary leaves its stack detached until the next
-            // primary is selected. Reuse it only when the surviving output
-            // has no workspace of its own; never duplicate both stacks.
-            if self.stacks.get(&id).is_some_and(WorkspaceStack::is_empty)
-                && let Some(detached) = self.detached_stack.take()
-            {
-                self.stacks.insert(id.clone(), detached);
-            }
-            self.active_output = Some(id);
-            return;
-        }
-        let stack = self
-            .detached_stack
-            .take()
-            .or_else(|| {
-                self.stacks
-                    .is_empty()
-                    .then(|| std::mem::take(&mut self.default_stack))
-            })
-            .unwrap_or_default();
-        self.stacks.insert(id.clone(), stack);
-        self.active_output = Some(id);
-    }
-
-    pub(crate) fn detach_active_output(&mut self) {
-        let Some(id) = self.active_output.take() else {
-            return;
-        };
-        self.detached_stack = self.stacks.remove(&id);
-    }
-
-    pub(crate) fn remove_output(&mut self, id: &OutputId) {
-        if self.active_output.as_ref() == Some(id) {
-            self.detach_active_output();
-        } else {
-            self.stacks.remove(id);
-        }
-    }
-
     pub(crate) fn stack_for_output(&self, id: &OutputId) -> Option<&WorkspaceStack> {
         self.stacks.get(id)
     }
@@ -475,16 +422,13 @@ impl LayoutState {
         self.active_output
             .as_ref()
             .and_then(|id| self.stacks.get(id))
-            .or(self.detached_stack.as_ref())
             .unwrap_or(&self.default_stack)
     }
     fn stack_mut(&mut self) -> &mut WorkspaceStack {
-        if let Some(id) = self.active_output.clone() {
-            return self.stacks.get_mut(&id).expect("bound output stack");
+        if let Some(id) = &self.active_output {
+            return self.stacks.get_mut(id).expect("bound output stack");
         }
-        self.detached_stack
-            .as_mut()
-            .unwrap_or(&mut self.default_stack)
+        &mut self.default_stack
     }
 
     fn workspace(&self) -> &Workspace {
@@ -512,6 +456,7 @@ impl LayoutState {
         self.stack().viewport
     }
 
+    #[cfg(test)]
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
         self.set_output_geometry(viewport, Rectangle::from_size(viewport));
     }
@@ -521,8 +466,9 @@ impl LayoutState {
         viewport: Size<f64, Logical>,
         area: Rectangle<f64, Logical>,
     ) -> bool {
+        let changed = self.viewport() != viewport;
         self.stack_mut().viewport = viewport;
-        self.set_work_area(area)
+        self.set_work_area(area) || changed
     }
 
     pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
@@ -1189,13 +1135,17 @@ mod tests {
         assert_eq!(layout.focused_window(), Some(id(1)));
         layout.bind_output(output_b.clone());
         assert_eq!(layout.focused_window(), Some(id(2)));
-        layout.detach_active_output();
+        layout.remove_output(&output_b, Some(&output_a));
+        assert_eq!(layout.focused_window(), Some(id(1)));
+        assert!(layout.focus_hidden_window(id(2)));
+        layout.remove_output(&output_a, None);
         layout.bind_output(OutputId(std::sync::Arc::from("HDMI-1")));
         assert_eq!(layout.focused_window(), Some(id(2)));
+        assert!(layout.focus_hidden_window(id(1)));
     }
 
     #[test]
-    fn removing_output_drops_only_its_stack() {
+    fn removing_an_empty_output_does_not_displace_the_survivor() {
         let id = WindowId::from_raw;
         let output_a = OutputId(std::sync::Arc::from("DP-1"));
         let output_b = OutputId(std::sync::Arc::from("DP-2"));
@@ -1205,7 +1155,7 @@ mod tests {
         layout.ensure_output(output_b.clone());
         layout.bind_output(output_b.clone());
         assert!(layout.focused_window().is_none());
-        layout.remove_output(&output_b);
+        layout.remove_output(&output_b, Some(&output_a));
         layout.bind_output(output_a.clone());
         assert_eq!(layout.focused_window(), Some(id(1)));
         layout.ensure_output(output_b.clone());

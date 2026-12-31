@@ -1,0 +1,278 @@
+use super::{WindowId, WindowRegistry};
+use crate::{action::OutputTransfer, layout::LayoutState, output::OutputId, state::Nagi};
+use smithay::{backend::input::InputTime, output::Output, utils::SERIAL_COUNTER};
+
+impl WindowRegistry {
+    pub(super) fn resize_stack(&mut self, layout: &LayoutState, column: Option<usize>) {
+        let selected = layout.focused_window();
+        for (id, size) in layout.sizes(column) {
+            let window = self.windows.get_mut(&id).expect("mapped window");
+            if !window.modes.active() {
+                window.resize_to(size);
+            } else if selected == Some(id) {
+                window.resize_to(window.modes.size(layout));
+            } else {
+                // Only a change of selection *within this workspace* displaces
+                // its cover. Moving keyboard focus to another output doesn't.
+                window.restore_mode(size);
+            }
+        }
+    }
+}
+
+impl Nagi {
+    pub(crate) fn resize_output(&mut self, output: &OutputId) {
+        let windows = &mut self.scene.windows;
+        self.scene
+            .layout
+            .with_output(output, |layout| windows.resize_stack(layout, None));
+    }
+
+    pub(crate) fn attach_secondary_output(&mut self, output: &Output) {
+        self.configure_desktop_output(output, false);
+    }
+
+    pub(super) fn configure_desktop_output(&mut self, output: &Output, primary: bool) {
+        let active = self.scene.output().is_none() || self.scene.is_active_output(output);
+        if active {
+            self.finish_window_drag();
+            if !primary && self.direct_session() {
+                self.cancel_absolute_input();
+            }
+        }
+        let previous = self.scene.scale_for(output);
+        if primary {
+            self.scene.set_output(output);
+        } else {
+            self.scene.attach_output(output, false);
+        }
+        if previous != self.scene.scale_for(output) {
+            for surface in &self.fractional_surfaces {
+                if let Some(scale) = self.scene.surface_scale(surface) {
+                    crate::protocol::set_surface_scale(surface, scale);
+                }
+            }
+        }
+        let id = self.scene.output_id(output).unwrap().clone();
+        self.resize_output(&id);
+        if active {
+            self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
+        }
+        self.desktop_changed();
+        self.invalidate_pointer();
+        self.request_redraw();
+    }
+
+    pub(super) fn can_switch_output(&self) -> bool {
+        !self.session_lock_active()
+            && self.scene.exclusive_layer().is_none()
+            && !self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| !grab.has_ended())
+            && self.drag.is_none()
+            && !self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+            && !self.seat.get_touch().is_some_and(|t| t.is_grabbed())
+    }
+
+    // All selection edits have already succeeded. Publish the new seat owner
+    // once, without activating the previous selection of the destination first.
+    pub(super) fn enter_output(&mut self, output: &OutputId, center_pointer: bool) {
+        self.dismiss_overview();
+        self.finish_window_drag();
+        if self.direct_session() {
+            self.cancel_absolute_input();
+        }
+        self.scene.activate_output(output);
+        self.input_trigger = None;
+        self.focus_selection(SERIAL_COUNTER.next_serial());
+        self.desktop_changed();
+        self.invalidate_pointer();
+        if center_pointer {
+            let size = self.scene.physical_size().expect("active output");
+            let center = size
+                .to_f64()
+                .to_logical(self.scene.scale())
+                .to_point()
+                .downscale(2.);
+            self.pointer_absolute(InputTime::now(), center);
+        }
+        self.request_redraw();
+    }
+
+    // The real pointer event still owns its serial, time and relative delta.
+    pub(crate) fn switch_output(&mut self, output: &OutputId) -> bool {
+        if !self.can_switch_output() {
+            return false;
+        }
+        self.enter_output(output, false);
+        true
+    }
+
+    pub(crate) fn navigate_output(&mut self, output: &OutputId, transfer: OutputTransfer) -> bool {
+        if !self.can_switch_output() || !self.scene.layout.transfer_output(output, transfer) {
+            return false;
+        }
+        if transfer != OutputTransfer::Focus {
+            self.resize_layout(None);
+            self.resize_output(output);
+        }
+        self.enter_output(output, true);
+        true
+    }
+
+    pub(super) fn focus_other_output(&mut self, output: &OutputId, id: WindowId) -> bool {
+        if !self.can_switch_output()
+            || !self.scene.layout.with_output(output, |layout| {
+                layout.focus_window(id) || layout.focus_hidden_window(id)
+            })
+        {
+            return false;
+        }
+        self.resize_output(output);
+        self.enter_output(output, true);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{action::Action, protocol::ime::tests::Server};
+    use smithay::output::{Mode, PhysicalProperties, Scale, Subpixel};
+    use wayland_client::protocol::{wl_compositor, wl_output};
+    use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+
+    fn secondary(server: &mut Server) -> Output {
+        let output = Output::new(
+            "DP-2".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (900, 600).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(1.5)),
+            Some((800, 0).into()),
+        );
+        server.nagi.attach_secondary_output(&output);
+        output
+    }
+
+    #[test]
+    fn fullscreen_preference_and_background_unmap_use_the_windows_own_output() {
+        let (mut server, mut peer, _) = Server::new();
+        let first = peer.editor(&mut server);
+        let original = server.nagi.focused_window().unwrap();
+        let other = secondary(&mut server);
+        other.create_global::<Nagi>(&server.display.handle());
+        peer.sync(&mut server);
+        let output = peer.bind::<wl_output::WlOutput>();
+        let q = peer.queue.handle();
+        let root = peer
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        top.set_fullscreen(Some(&output));
+        root.commit();
+        peer.sync(&mut server);
+        assert_eq!(server.nagi.focused_window(), Some(original));
+        root.attach(Some(&peer.buffer()), 0, 0);
+        root.commit();
+        peer.sync(&mut server);
+        let fullscreen = server.nagi.focused_window().unwrap();
+        assert_ne!(fullscreen, original);
+        assert_eq!(server.nagi.scene.output(), Some(&other));
+        assert!(server.nagi.scene.windows.fullscreen(fullscreen));
+        assert_eq!(
+            server
+                .nagi
+                .scene
+                .visible_cover_area(fullscreen)
+                .unwrap()
+                .size,
+            (600., 400.).into()
+        );
+        assert!(server.nagi.focus_window_by_id(original));
+        assert_eq!(server.nagi.scene.output(), Some(&server.output));
+        assert!(server.nagi.scene.windows.fullscreen(fullscreen));
+        assert!(
+            server
+                .nagi
+                .execute_action(Action::parse("focus-output", Some("right"), None, None).unwrap())
+        );
+        assert_eq!(server.nagi.focused_window(), Some(fullscreen));
+        first.attach(None, 0, 0);
+        first.commit();
+        peer.sync(&mut server);
+        assert!(!server.nagi.focus_window_by_id(original));
+        server.nagi.remove_output(&other);
+        assert_eq!(server.nagi.focused_window(), Some(fullscreen));
+        assert_eq!(
+            server
+                .nagi
+                .scene
+                .visible_cover_area(fullscreen)
+                .unwrap()
+                .size,
+            (800., 600.).into()
+        );
+    }
+
+    #[test]
+    fn transferring_the_focused_client_moves_its_ime_popup_without_reactivation() {
+        use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+        use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+        let (mut server, mut app, mut ime) = Server::new();
+        let other = secondary(&mut server);
+        let q = ime.queue.handle();
+        let method = ime
+            .bind::<ZwpInputMethodManagerV2>()
+            .get_input_method(&ime.bind(), &q, ());
+        let popup = ime
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        method.get_input_popup_surface(&popup, &q, ());
+        popup.attach(Some(&ime.buffer()), 0, 0);
+        popup.commit();
+        ime.sync(&mut server);
+        let text = app.bind::<ZwpTextInputManagerV3>().get_text_input(
+            &app.bind(),
+            &app.queue.handle(),
+            (),
+        );
+        app.editor(&mut server);
+        text.enable();
+        text.set_cursor_rectangle(1000, 1000, 0, 16);
+        text.commit();
+        app.sync(&mut server);
+        let state = &mut server.nagi;
+        state.scene.sync_outputs();
+        let (surface, origin) = state.scene.input_popup_tree().unwrap();
+        let surface = surface.clone();
+        assert_eq!(origin, (840, 670).into());
+        let focus = state.seat.get_keyboard().unwrap().current_focus();
+        assert!(state.execute_action(
+            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+        ));
+        state.scene.sync_outputs();
+        assert_eq!(state.scene.output(), Some(&other));
+        assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), focus);
+        assert_eq!(
+            state.scene.input_popup_tree(),
+            Some((&surface, (708, 504).into()))
+        );
+        let hit = state.scene.hit((475., 340.).into()).unwrap();
+        assert_eq!(hit.surface, surface);
+        assert!(hit.target.is_none());
+    }
+}

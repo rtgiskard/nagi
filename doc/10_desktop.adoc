@@ -34,11 +34,8 @@ display variables set. You need a valid `XDG_RUNTIME_DIR`, libseat access
 through logind or seatd, and a usable output on the primary KMS card.
 Run `nagi --command foot` as the logged-in user, not as root.
 
-Outputs refresh independently and keep separate workspace stacks and views.
-A newly attached secondary output starts empty; it does not mirror or migrate
-windows from another output. The primary output still owns pointer/keyboard
-coordinates, panels, input-method popups and desktop IPC. Switching the primary
-output keeps each output's saved stack.
+Outputs refresh independently. See <<multiple-outputs,using several outputs>>
+for navigation and window placement.
 
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
 to exit Nagi. Closing the client does not end the session.
@@ -57,6 +54,53 @@ and resumes listening on the same display after a short delay. Relaunch
 affected X11 applications to reconnect. When compatibility is unavailable
 or link:12_configuration.adoc#xwayland[disabled], Nagi removes the host's
 `DISPLAY` from child commands, including in nested sessions.
+
+[[multiple-outputs]]
+== Using several outputs
+
+Each output has its own numbered workspaces, selection and scrolling view.
+The *primary* output is chosen at display setup. The *active* output is the
+one you are using: its selection receives keyboard focus, and new windows and
+workspace actions normally go there. Changing the primary does not move the
+active desktop. A newly connected output starts empty.
+
+Move the pointer across a shared edge to activate the neighboring display.
+The pointer stays on the current display during a grab or while browsing the
+overview. To reach a display separated by a gap, use `focus-output`.
+Keyboard and IPC output changes put the pointer at the destination's center.
+Switching outputs closes the overview. The input-method candidate popup
+follows the focused editor, including when you move it to a differently
+scaled display. Changing outputs does not cancel fullscreen on the other
+display. Panels reserve space only on their own output.
+
+[cols="2,3",options="header"]
+|===
+|Default shortcut |Action
+|Super+Alt+Page Up / Down |`focus-output previous` / `next`
+|Super+Alt+Shift+Page Up / Down |`move-window-to-output previous` / `next`
+|Super+Alt+Ctrl+Page Up / Down |`move-column-to-output previous` / `next`
+|Super+Alt+Ctrl+Shift+Page Up / Down |`move-workspace-to-output previous` / `next`
+|===
+
+`next` and `previous` cycle by logical position, left to right then top to
+bottom. You can also specify `left`, `right`, `up`, `down` or a connector
+name in a shortcut or `nagi msg action`, for example:
+
+[source,sh]
+----
+nagi msg action move-column-to-output DP-2
+nagi msg action focus-output left
+----
+
+Moves follow the selection. Windows and columns join the destination's
+current workspace. A whole workspace keeps its contents and selection and
+opens after the current workspace, replacing an empty slot. A floating
+window moves as a window, not a column. A focused application can request a
+particular display when going fullscreen; leaving fullscreen keeps it there.
+
+When a display disconnects, its occupied workspaces move to a remaining
+display without replacing existing windows. If every display disconnects,
+the session keeps the stack for the first display to return.
 
 [[window-actions]]
 == Arranging windows
@@ -114,7 +158,7 @@ report `applied: false`.
 [[overview]]
 === Overview
 
-Press Super+V to zoom out on the primary output. Each horizontal strip is a
+Press Super+V to zoom out on the active output. Each horizontal strip is a
 workspace. The columns on either side of its normal viewport become visible
 without rearranging the windows. Use `nagi msg action set-overview on` or
 `off` to request a specific state. See the
@@ -179,7 +223,7 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 |`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
 |`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window. Only `tag toggle transparent` has a default shortcut.
 |`tag clear` |Remove all its labels.
-|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
+|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces and outputs.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
 |`move-column-to-workspace INDEX` |Move the entire column and follow it.

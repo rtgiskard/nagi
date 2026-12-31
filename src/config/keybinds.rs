@@ -164,6 +164,26 @@ mod tests {
     }
 
     #[test]
+    fn output_shortcuts_preserve_connector_names_and_reject_blank_targets() {
+        let keys =
+            Config::parse(r#"keybinds { Super+o move-workspace-to-output "HDMI-A-2"; }"#.into())
+                .unwrap()
+                .keybinds;
+        let mods = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            keys.lookup(&mods, KEY_o),
+            Some(Some(Binding::once(Action::Output {
+                target: "HDMI-A-2".into(),
+                transfer: crate::action::OutputTransfer::Workspace,
+            })))
+        );
+        assert!(Config::parse(r#"keybinds { Super+o focus-output " "; }"#.into()).is_err());
+    }
+
+    #[test]
     fn cooldowns_belong_to_chords_and_do_not_slide_on_suppression() {
         let mut keys = Config::parse(
             "keybinds {

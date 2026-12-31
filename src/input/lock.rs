@@ -107,7 +107,7 @@ impl Nagi {
         );
         pointer.frame(self);
         if moved && let Some(Backend::Drm(direct)) = &mut self.backend {
-            direct.cursor_moved();
+            direct.cursor_moved(self.scene.layout.active_output());
         }
     }
 

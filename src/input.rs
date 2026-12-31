@@ -227,7 +227,7 @@ impl Nagi {
         let location = if let Some(bounds) = self.scene.bounds() {
             let p = position(current, bounds);
             if self.direct_session() {
-                clamp_pointer(p, self.scene.physical_size().unwrap(), self.scene.scale())
+                self.direct_pointer_position(&pointer, p, relative.is_some())
             } else {
                 p
             }
@@ -241,8 +241,32 @@ impl Nagi {
         if location != current
             && let Some(Backend::Drm(direct)) = &mut self.backend
         {
-            direct.cursor_moved();
+            direct.cursor_moved(self.scene.layout.active_output());
         }
+    }
+
+    fn direct_pointer_position(
+        &mut self,
+        pointer: &PointerHandle<Self>,
+        position: Point<f64, Logical>,
+        relative: bool,
+    ) -> Point<f64, Logical> {
+        if relative
+            && !pointer.is_grabbed()
+            && self.drag.is_none()
+            && !self.scene.overview.open()
+            && !self.shortcuts_blocked()
+        {
+            let (output, destination) = self.scene.pointer_destination(position);
+            if output.is_none_or(|id| self.switch_output(&id)) {
+                return destination;
+            }
+        }
+        clamp_pointer(
+            position,
+            self.scene.physical_size().unwrap(),
+            self.scene.scale(),
+        )
     }
 
     fn dispatch_pointer(

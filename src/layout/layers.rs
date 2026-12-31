@@ -17,7 +17,6 @@ impl LayoutState {
     pub(crate) fn is_floating(&self, id: WindowId) -> bool {
         self.stacks
             .values()
-            .chain(&self.detached_stack)
             .chain([&self.default_stack])
             .any(|stack| {
                 std::iter::once(&stack.workspace)

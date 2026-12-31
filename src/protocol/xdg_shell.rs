@@ -112,8 +112,11 @@ impl XdgShellHandler for Nagi {
         self.client_mode(surface, Mode::Maximize, false);
     }
 
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
-        self.client_mode(surface, Mode::Fullscreen, true);
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        let requested = output
+            .as_ref()
+            .and_then(smithay::output::Output::from_resource);
+        self.client_fullscreen(surface, requested.as_ref());
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
@@ -225,9 +228,8 @@ impl Nagi {
     ) -> Option<smithay::utils::Rectangle<i32, Logical>> {
         let kind = PopupKind::Xdg(popup.clone());
         let root = find_popup_root_surface(&kind).ok()?;
-        let origin = self.scene.panel_position(&root)? + get_popup_toplevel_coords(&kind);
-        let mut bounds = self.scene.bounds()?;
-        bounds.loc -= origin;
+        let mut bounds = self.scene.panel_bounds(&root)?;
+        bounds.loc -= get_popup_toplevel_coords(&kind);
         Some(bounds)
     }
 

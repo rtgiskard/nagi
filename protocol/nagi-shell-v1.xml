@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="nagi_shell_v1">
-  <interface name="nagi_shell_v1" version="1">
+  <interface name="nagi_shell_v1" version="2">
     <description summary="batched desktop state and actions">
       On bind, the compositor sends capabilities once, creates objects before
       referencing them, and sends properties, memberships and focus followed
@@ -24,6 +24,7 @@
       <entry name="control" value="0x100"/>
       <entry name="inspection" value="0x200"/>
       <entry name="diagnostics" value="0x400" summary="direct DRM session diagnostics"/>
+      <entry name="outputs" value="0x800" summary="output membership and focus" since="2"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -77,9 +78,24 @@
       </description>
       <arg name="diagnostics" type="new_id" interface="nagi_diagnostics_v1"/>
     </request>
+    <event name="output" since="2">
+      <description summary="published output and its focus state">
+        The identifier is the connector name. Active identifies the seat's
+        output; primary identifies the compositor's primary output.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="active" type="uint"/>
+      <arg name="primary" type="uint"/>
+    </event>
+    <event name="output_removed" since="2">
+      <arg name="identifier" type="string"/>
+    </event>
+    <event name="output_focus" since="2">
+      <arg name="identifier" type="string" allow-null="true" summary="output owning keyboard focus"/>
+    </event>
   </interface>
 
-  <interface name="nagi_workspace_v1" version="1">
+  <interface name="nagi_workspace_v1" version="2">
     <enum name="state" bitfield="true">
       <entry name="active" value="0x01"/>
       <entry name="urgent" value="0x02"/>
@@ -105,6 +121,9 @@
     </event>
     <request name="activate"/>
     <request name="destroy" type="destructor"/>
+    <event name="output" since="2">
+      <arg name="identifier" type="string" allow-null="true" summary="connector name, or null while detached"/>
+    </event>
   </interface>
 
   <interface name="nagi_toplevel_v1" version="1">
@@ -143,7 +162,7 @@
     <request name="destroy" type="destructor"/>
   </interface>
 
-  <interface name="nagi_control_v1" version="1">
+  <interface name="nagi_control_v1" version="2">
     <description summary="typed compositor actions with correlated results">
       Each action gets one result with the supplied serial, independent of
       shell done serials. Applied reports action dispatch, not a subsequent
@@ -217,6 +236,12 @@
       <entry name="focus" value="0"/>
       <entry name="window" value="1"/>
       <entry name="column" value="2"/>
+    </enum>
+    <enum name="output_transfer" since="2">
+      <entry name="focus" value="0"/>
+      <entry name="window" value="1"/>
+      <entry name="column" value="2"/>
+      <entry name="workspace" value="3"/>
     </enum>
     <event name="result">
       <arg name="serial" type="uint"/>
@@ -310,9 +335,19 @@
       <arg name="serial" type="uint"/>
       <arg name="state" type="uint" enum="state"/>
     </request>
+    <request name="output" since="2">
+      <description summary="focus or transfer the selection to an output">
+        The target is an output connector name, left, right, up, down, next,
+        or previous. Focus transfers the keyboard focus; window, column and
+        workspace transfer the corresponding layout object.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="target" type="string"/>
+      <arg name="transfer" type="uint" enum="output_transfer"/>
+    </request>
   </interface>
 
-  <interface name="nagi_inspect_v1" version="1">
+  <interface name="nagi_inspect_v1" version="2">
     <description summary="one coherent desktop catalog independent of the shell stream">
       Each workspace starts a group of zero or more toplevels in layout order.
       A toplevel belongs to the current workspace; all its properties follow
@@ -417,6 +452,9 @@
       <description summary="the root subscription has stopped"/>
     </event>
     <request name="destroy" type="destructor"/>
+    <event name="workspace_output" since="2">
+      <arg name="identifier" type="string" allow-null="true" summary="connector name owning this workspace"/>
+    </event>
   </interface>
 
   <interface name="nagi_diagnostics_v1" version="1">

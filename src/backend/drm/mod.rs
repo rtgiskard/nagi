@@ -437,11 +437,19 @@ impl Direct {
         }
     }
 
-    pub(crate) fn cursor_moved(&mut self) {
+    pub(crate) fn cursor_moved(&mut self, output: Option<&OutputId>) {
+        // Crossing already invalidates both desktops. Ordinary pointer motion
+        // only changes the cursor plane on the display containing the seat.
         if self.devices.tablets.pen().is_none()
             && !matches!(self.cursor.image, CursorImageStatus::Hidden)
+            && let Some(id) = output
+            && let Some(slot) = self
+                .active
+                .as_mut()
+                .and_then(|active| active.slots.get_mut(id))
+            && let Some(scanout) = &mut slot.scanout
         {
-            self.request_redraw();
+            scanout.dirty = true;
         }
     }
 
@@ -698,7 +706,7 @@ impl Nagi {
     }
 
     fn commit_outputs(&mut self, staged: impl Iterator<Item = StagedOutput>) {
-        let previous = self.scene.output().cloned();
+        let previous = self.scene.primary_output().cloned();
         let active = self.direct().active.as_mut().expect("active DRM session");
         let mut old = std::mem::take(&mut active.slots);
         let mut slots = HashMap::with_capacity(staged.size_hint().1.unwrap_or_default());
@@ -761,10 +769,14 @@ impl Nagi {
             unreachable!()
         };
         let active = direct.active.as_ref().expect("active DRM session");
-        for (id, slot) in &active.slots {
-            if Some(id) != active.primary.as_ref() {
-                self.scene.attach_output(&slot.monitor.output, false);
-            }
+        let secondary: Vec<_> = active
+            .slots
+            .iter()
+            .filter(|(id, _)| Some(*id) != active.primary.as_ref())
+            .map(|(_, slot)| slot.monitor.output.clone())
+            .collect();
+        for output in secondary {
+            self.attach_secondary_output(&output);
         }
         self.sync_pointer_output();
     }

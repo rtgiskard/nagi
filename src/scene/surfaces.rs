@@ -77,6 +77,15 @@ pub(super) fn sync_tree(
                 .map(pixels)
                 .is_some_and(|r| !r.is_empty() && bounds.overlaps(r))
             {
+                if let Some(fractional) =
+                    states
+                        .data_map
+                        .get::<smithay::wayland::fractional_scale::FractionalScaleStateUserData>()
+                {
+                    fractional
+                        .borrow_mut()
+                        .set_preferred_scale(output.current_scale().fractional_scale());
+                }
                 output.enter(surface);
             } else {
                 output.leave(surface);

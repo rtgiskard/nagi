@@ -897,6 +897,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
+ "wayland-protocols-wlr",
  "wayland-scanner",
  "wayland-server",
 ]

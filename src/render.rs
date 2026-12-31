@@ -89,8 +89,8 @@ pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut Ren
     elements.clear();
 }
 
-pub(crate) fn background(scene: &crate::scene::Scene) -> [f32; 4] {
-    if scene.fullscreen() {
+pub(crate) fn background(scene: &crate::scene::Scene, output: &Output) -> [f32; 4] {
+    if scene.fullscreen_for(output) {
         [0., 0., 0., 1.]
     } else {
         [32. / 255., 34. / 255., 40. / 255., 1.]
@@ -139,9 +139,9 @@ pub(crate) fn append_scene(
         }
         return;
     }
-    let primary = scene.is_primary_output(output);
-    let overview = primary && scene.overview.visible();
-    if primary {
+    let active = scene.is_active_output(output);
+    let overview = active && scene.overview.visible();
+    if active {
         if let Some(icon) = scene.drag_icon() {
             append_tree(
                 renderer,
@@ -155,12 +155,12 @@ pub(crate) fn append_scene(
         if !overview && let Some((root, origin)) = scene.input_popup_tree() {
             append_tree(renderer, elements, root, origin, scale, 1.0);
         }
-        for panel in scene.panels(true) {
-            panel.trees(scale, |root, origin| {
-                append_tree(renderer, elements, root, origin, scale, 1.0);
-                None::<()>
-            });
-        }
+    }
+    for panel in scene.panels_for(output, true) {
+        panel.trees(scale, |root, origin| {
+            append_tree(renderer, elements, root, origin, scale, 1.0);
+            None::<()>
+        });
     }
     if overview
         && let Some(drag) = scene.overview.drag
@@ -256,13 +256,11 @@ pub(crate) fn append_scene(
             None
         });
     }
-    if primary {
-        for panel in scene.panels(false) {
-            panel.trees(scale, |root, origin| {
-                append_tree(renderer, elements, root, origin, scale, 1.0);
-                None::<()>
-            });
-        }
+    for panel in scene.panels_for(output, false) {
+        panel.trees(scale, |root, origin| {
+            append_tree(renderer, elements, root, origin, scale, 1.0);
+            None::<()>
+        });
     }
 }
 

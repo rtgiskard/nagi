@@ -4,6 +4,7 @@ mod geometry;
 pub(crate) use geometry::{apply_popup_geometry, popup_origin, popups, track_geometry};
 mod lifecycle;
 mod mode;
+mod outputs;
 mod tags;
 pub(crate) use lifecycle::WindowCommit;
 pub(crate) use mode::Mode;
@@ -104,6 +105,7 @@ struct WindowState {
     policy: crate::config::windows::WindowPolicy,
     decoration_commit: CommitCounter,
     modes: mode::Modes,
+    fullscreen_output: Option<OutputId>,
     limits: crate::layout::Limits,
     root_surface: RootSurface,
     geometry: Option<WindowGeometry>,
@@ -178,6 +180,7 @@ impl WindowRegistry {
                     .policy(crate::config::windows::WindowMatch::default()),
                 decoration_commit: Default::default(),
                 modes: Default::default(),
+                fullscreen_output: None,
                 limits: Default::default(),
                 root_surface: RootSurface::Single,
                 geometry: None,

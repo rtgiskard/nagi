@@ -32,6 +32,10 @@ use super::client::{
 #[derive(Debug, PartialEq)]
 enum Event {
     Capabilities,
+    Output(String, u32, u32),
+    OutputFocus(Option<String>),
+    OutputRemoved(String),
+    OnOutput(usize, Option<String>),
     Workspace(usize),
     Toplevel(usize),
     Focus(usize),
@@ -59,6 +63,7 @@ enum Event {
 
 #[derive(Default)]
 struct Peer {
+    version: u32,
     globals: HashMap<String, u32>,
     shell: Option<NagiShellV1>,
     workspaces: Vec<NagiWorkspaceV1>,
@@ -111,7 +116,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Peer {
         } = event
         {
             if interface == NagiShellV1::interface().name {
-                peer.shell = Some(registry.bind(name, 1, queue, ()));
+                peer.shell = Some(registry.bind(name, peer.version, queue, ()));
             }
             peer.globals.insert(interface, name);
         }
@@ -141,6 +146,10 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 assert!(flags.contains(shell::Capability::Inspection));
                 assert!(!flags.contains(shell::Capability::Diagnostics));
                 assert!(flags.contains(shell::Capability::Overview));
+                assert_eq!(
+                    flags.contains(shell::Capability::Outputs),
+                    peer.version >= 2
+                );
                 Event::Capabilities
             }
             shell::Event::Workspace { workspace } => {
@@ -155,6 +164,13 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 toplevel: Some(top),
             } => Event::Focus(object(&peer.toplevels, &top)),
             shell::Event::Focus { toplevel: None } => Event::NoFocus,
+            shell::Event::Output {
+                identifier,
+                active,
+                primary,
+            } => Event::Output(identifier, active, primary),
+            shell::Event::OutputFocus { identifier } => Event::OutputFocus(identifier),
+            shell::Event::OutputRemoved { identifier } => Event::OutputRemoved(identifier),
             shell::Event::Done { serial } => Event::Done(serial),
             shell::Event::Finished => Event::Finished,
             other => panic!("unexpected shell event {other:?}"),
@@ -195,11 +211,47 @@ impl Dispatch<NagiOverviewV1, ()> for Peer {
 }
 
 #[test]
-fn overview_state_is_batched_and_destroy_does_not_close_it() {
+fn second_output_can_be_activated_by_workspace_identity() {
+    let (mut nagi, mut session) = setup_version(2);
+    nagi.scene.set_output(&monitor("A"));
+    let b = monitor("B");
+    nagi.attach_secondary_output(&b);
+    let events = session.sync(&mut nagi);
+    assert!(events.contains(&Event::Output("B".into(), 0, 0)));
+    let ws = events
+        .iter()
+        .find_map(|e| match e {
+            Event::OnOutput(index, Some(name)) if name == "B" => Some(*index),
+            _ => None,
+        })
+        .unwrap();
+    session.peer.workspaces[ws].activate();
+    let events = session.sync(&mut nagi);
+    assert!(events.contains(&Event::OutputFocus(Some("B".into()))));
+    assert_eq!(nagi.scene.output(), Some(&b));
+    let shell = session.peer.shell.as_ref().unwrap();
+    shell.inspect(&session.queue.handle(), ());
+    session.sync(&mut nagi);
+    assert!(
+        session
+            .peer
+            .inspection
+            .iter()
+            .any(|e| matches!(e, Inspection::WorkspaceOutput {identifier:Some(name)} if name=="B"))
+    );
+    nagi.scene.remove_output(&b);
+    nagi.nagi_shell.changed();
+    assert!(
+        session
+            .sync(&mut nagi)
+            .contains(&Event::OutputRemoved("B".into()))
+    );
+}
+
+fn monitor(name: &str) -> smithay::output::Output {
     use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-    let (mut nagi, mut session) = setup();
     let output = Output::new(
-        "nested".into(),
+        name.into(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -217,7 +269,13 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
         None,
         None,
     );
-    nagi.scene.set_output(&output);
+    output
+}
+
+#[test]
+fn overview_state_is_batched_and_destroy_does_not_close_it() {
+    let (mut nagi, mut session) = setup();
+    nagi.scene.set_output(&monitor("nested"));
     session.sync(&mut nagi);
     let shell = session.peer.shell.clone().unwrap();
     let obj = shell.overview(&session.queue.handle(), ());
@@ -281,6 +339,7 @@ impl Dispatch<NagiWorkspaceV1, ()> for Peer {
         let ws = object(&peer.workspaces, resource);
         peer.events.push(match event {
             workspace::Event::Id { identifier } => Event::Id(ws, identifier),
+            workspace::Event::Output { identifier } => Event::OnOutput(ws, identifier),
             workspace::Event::Name { name } => Event::Name(ws, name),
             workspace::Event::Index { index } => Event::Index(ws, index),
             workspace::Event::State {
@@ -369,6 +428,10 @@ impl Session {
 }
 
 fn setup() -> (Nagi, Session) {
+    setup_version(1)
+}
+
+fn setup_version(version: u32) -> (Nagi, Session) {
     let display = Display::<Nagi>::new().unwrap();
     let mut handle = display.handle();
     let events = EventLoop::try_new().unwrap();
@@ -392,7 +455,10 @@ fn setup() -> (Nagi, Session) {
         connection,
         registry,
         queue,
-        peer: Peer::default(),
+        peer: Peer {
+            version,
+            ..Peer::default()
+        },
     };
     assert!(session.sync(&mut nagi).is_empty());
     (nagi, session)
@@ -427,8 +493,14 @@ fn shell_workspace_object_survives_reorder() {
     assert!(layout.move_workspace(false));
     let moved = layout.workspaces().find(|ws| ws.id == first).unwrap();
     let sub = &mut nagi.nagi_shell.subscriptions[0];
-    sub.publish_workspace(&session.display.handle(), &session.client, moved, false)
-        .unwrap();
+    sub.publish_workspace(
+        &session.display.handle(),
+        &session.client,
+        moved,
+        false,
+        None,
+    )
+    .unwrap();
     sub.done();
     assert_eq!(
         session.sync(&mut nagi),

@@ -122,13 +122,30 @@ impl Direct {
             }
         }
     }
+}
 
-    fn project(
+enum AbsoluteDevice {
+    Pointer,
+    Touch,
+    Tablet,
+}
+
+impl Nagi {
+    fn project_absolute(
         &self,
         event: &impl AbsolutePositionEvent<Libinput>,
-        mapping: Option<&str>,
+        device: AbsoluteDevice,
     ) -> Option<Point<f64, Logical>> {
-        let target = &self.primary_monitor()?.target;
+        let Some(crate::backend::Backend::Drm(direct)) = &self.backend else {
+            return None;
+        };
+        let output = self.scene.layout.active_output()?;
+        let target = &direct.active.as_ref()?.slots.get(output)?.monitor.target;
+        let mapping = match device {
+            AbsoluteDevice::Pointer => None,
+            AbsoluteDevice::Touch => direct.config.input.touch.map_to_output.as_deref(),
+            AbsoluteDevice::Tablet => direct.config.input.tablet.absolute.map_to_output.as_deref(),
+        };
         if mapping.is_some_and(|name| !target.matches(name)) {
             return None;
         }
@@ -140,13 +157,6 @@ impl Direct {
             target.transform,
             target.scale,
         ))
-    }
-
-    fn touch_position(
-        &self,
-        event: &impl AbsolutePositionEvent<Libinput>,
-    ) -> Option<Point<f64, Logical>> {
-        self.project(event, self.config.input.touch.map_to_output.as_deref())
     }
 }
 
@@ -234,12 +244,12 @@ impl Nagi {
         match event {
             event if self.session_lock_active() => match event {
                 InputEvent::TouchDown { event } => {
-                    if let Some(position) = self.direct().touch_position(&event) {
+                    if let Some(position) = self.project_absolute(&event, AbsoluteDevice::Touch) {
                         self.lock_touch_down(event.seat_slot(), position, event.time());
                     }
                 }
                 InputEvent::TouchMotion { event } => {
-                    if let Some(position) = self.direct().touch_position(&event) {
+                    if let Some(position) = self.project_absolute(&event, AbsoluteDevice::Touch) {
                         self.lock_touch_motion(event.seat_slot(), position, event.time());
                     }
                 }
@@ -257,7 +267,7 @@ impl Nagi {
                     }
                 }
                 InputEvent::PointerMotionAbsolute { event } => {
-                    if let Some(location) = self.direct().project(&event, None) {
+                    if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Pointer) {
                         self.lock_motion(location, event.time());
                     }
                 }
@@ -298,17 +308,17 @@ impl Nagi {
                 self.send_axis(frame, device);
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                if let Some(position) = self.direct().project(&event, None) {
+                if let Some(position) = self.project_absolute(&event, AbsoluteDevice::Pointer) {
                     self.pointer_absolute(event.time(), position);
                 }
             }
             InputEvent::TouchDown { event } => {
-                if let Some(location) = self.direct().touch_position(&event) {
+                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
                     self.touch_down(event.device(), event.seat_slot(), location, event.time());
                 }
             }
             InputEvent::TouchMotion { event } => {
-                if let Some(location) = self.direct().touch_position(&event) {
+                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
                     self.touch_motion(event.seat_slot(), location, event.time());
                 }
             }
@@ -344,11 +354,7 @@ impl Nagi {
         event: &(impl TabletToolEvent<Libinput> + TabletToolEventTrait),
         change: Change,
     ) {
-        let direct = self.direct();
-        let Some(position) = direct.project(
-            event,
-            direct.config.input.tablet.absolute.map_to_output.as_deref(),
-        ) else {
+        let Some(position) = self.project_absolute(event, AbsoluteDevice::Tablet) else {
             return;
         };
         let target = self.scene.hit(position).map(|hit| {
