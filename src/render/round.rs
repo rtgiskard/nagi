@@ -204,11 +204,11 @@ impl Element for RoundedSurface {
         _scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.surface.damage_since(self.scale, commit)
+        super::surface::surface_damage(&self.surface, self.scale, commit)
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        let opaque = self.surface.opaque_regions(self.scale);
+        let opaque = super::surface::surface_opaque(&self.surface, self.scale);
         self.shape
             .opaque_strips()
             .filter_map(|strip| match self.band {

@@ -113,8 +113,7 @@ impl<'a> Layers<'a> {
         let mask = Mask::new(region, element.view().dst, area, output)?;
         let bounds = mask.bounds();
         let local = Area::new(bounds.loc - area.loc, bounds.size);
-        if element
-            .opaque_regions(self.scale.into())
+        if super::surface::surface_opaque(element, self.scale.into())
             .iter()
             .any(|r| r.contains_rect(local))
         {

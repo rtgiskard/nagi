@@ -59,6 +59,121 @@ pub(super) fn sample_bounds(src: Source, size: Size<i32, Buffer>, inverted: bool
     ]
 }
 
+pub(super) fn surface_damage(
+    surface: &WaylandSurfaceRenderElement<GlesRenderer>,
+    scale: Scale<f64>,
+    commit: Option<CommitCounter>,
+) -> DamageSet<i32, Physical> {
+    let damage = surface.damage_since(scale, commit);
+    if damage.is_empty() {
+        return damage;
+    }
+    let dst = surface.geometry(scale).size;
+    if damage[..] == [Area::from_size(dst)] {
+        return damage;
+    }
+    filtered_damage(damage, surface.src(), surface.transform(), dst)
+}
+
+fn filtered_damage(
+    damage: DamageSet<i32, Physical>,
+    src: Source,
+    transform: Transform,
+    dst: Size<i32, Physical>,
+) -> DamageSet<i32, Physical> {
+    let src = transform.transform_size(src.size);
+    if f64::from(dst.w) <= src.w && f64::from(dst.h) <= src.h {
+        return damage;
+    }
+    // Smithay rounds projected damage outwards. Linear filtering reaches
+    // another half source texel, but the next pixel center is already half
+    // a destination pixel beyond that rounded edge.
+    let pad = |d: i32, s: f64| ((f64::from(d) / s - 1.) * 0.5).ceil() as i32;
+    let pad = smithay::utils::Point::from((pad(dst.w, src.w), pad(dst.h, src.h)));
+    let bounds = Area::from_size(dst);
+    damage
+        .into_iter()
+        .map(|r| {
+            Area::from_extremities(
+                (r.loc - pad).constrain(bounds),
+                (r.loc + r.size + pad).constrain(bounds),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn surface_opaque(
+    surface: &WaylandSurfaceRenderElement<GlesRenderer>,
+    scale: Scale<f64>,
+) -> OpaqueRegions<i32, Physical> {
+    // At fractional scales Smithay rounds the origin and extent separately.
+    // Use unit-scale regions and project both edges onto the actual pixels.
+    let opaque = surface.opaque_regions(1.0.into());
+    if opaque.is_empty() {
+        return opaque;
+    }
+    let unit = surface.geometry(1.0.into()).size;
+    let dst = surface.geometry(scale).size;
+    if opaque[..] == [Area::from_size(unit)] {
+        return OpaqueRegions::from_slice(&[Area::from_size(dst)]);
+    }
+    // Rounding a negative half-pixel origin and a positive end away from
+    // zero can add a pixel even at unit scale. Don't trust partial extents.
+    if unit != surface.view().dst.to_physical(1) {
+        return OpaqueRegions::default();
+    }
+    project_opaque(opaque, unit, dst, surface.src(), surface.transform())
+}
+
+fn project_opaque(
+    opaque: OpaqueRegions<i32, Physical>,
+    unit: Size<i32, Physical>,
+    dst: Size<i32, Physical>,
+    src: Source,
+    transform: Transform,
+) -> OpaqueRegions<i32, Physical> {
+    let aligned = src.loc.x.fract() == 0. && src.loc.y.fract() == 0.;
+    let texels = transform.transform_size(src.size);
+    let axis = |logical: i32, pixels: i32, texels: f64| {
+        let scale = f64::from(pixels) / f64::from(logical);
+        // Across an integral texel edge, the last transparent texel can
+        // influence half a texel inside. For a fractional edge allow a full
+        // texel. Outer edges are clamped by the sampler or crop shader.
+        let reach = if aligned && texels % f64::from(logical) == 0. {
+            0.5
+        } else {
+            1.
+        };
+        let inset = (reach * f64::from(pixels) / texels - 0.5).max(0.);
+        move |start: i32, len: i32| {
+            let end = start + len;
+            let first = if start == 0 {
+                0
+            } else {
+                (f64::from(start) * scale + inset).ceil() as i32
+            };
+            let last = if end == logical {
+                pixels
+            } else {
+                (f64::from(end) * scale - inset).floor() as i32
+            };
+            (first, last)
+        }
+    };
+    let x = axis(unit.w, dst.w, texels.w);
+    let y = axis(unit.h, dst.h, texels.h);
+    opaque
+        .iter()
+        .filter_map(|r| {
+            let (left, right) = x(r.loc.x, r.size.w);
+            let (top, bottom) = y(r.loc.y, r.size.h);
+            (left < right && top < bottom)
+                .then(|| Area::from_extremities((left, top), (right, bottom)))
+        })
+        .take(16)
+        .collect()
+}
+
 pub(crate) struct Surface(WaylandSurfaceRenderElement<GlesRenderer>);
 
 impl From<WaylandSurfaceRenderElement<GlesRenderer>> for FrameElement {
@@ -121,7 +236,7 @@ impl RenderElement<GlesRenderer> for Surface {
     }
 }
 
-// Keep Smithay's surface identity, damage history and plane metadata intact.
+// Keep Smithay's surface identity, commit history and plane metadata intact.
 impl Element for Surface {
     fn id(&self) -> &Id {
         self.0.id()
@@ -148,11 +263,11 @@ impl Element for Surface {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.0.damage_since(scale, commit)
+        surface_damage(&self.0, scale, commit)
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        self.0.opaque_regions(scale)
+        surface_opaque(&self.0, scale)
     }
 
     fn alpha(&self) -> f32 {
@@ -168,6 +283,79 @@ impl Element for Surface {
 mod tests {
     use super::*;
     use smithay::utils::Logical;
+
+    #[test]
+    fn partial_damage_covers_every_interpolated_column_without_repainting_the_surface() {
+        // Only source columns 4..8 change. At 125%, projected columns 5..10
+        // miss the two neighbors that still sample those texels.
+        for width in [15, 96] {
+            let src = Source::from_size((12., 12.).into());
+            let patch = Area::new((width / 3, 0).into(), (width / 3, 12).into());
+            let damage = filtered_damage(
+                DamageSet::from_slice(&[patch]),
+                src,
+                Transform::Normal,
+                (width, 12).into(),
+            );
+            for x in 0..width {
+                let sample = (f64::from(x) + 0.5) * 12. / f64::from(width);
+                let changed = sample > 3.5 && sample < 8.5;
+                assert_eq!(damage.iter().any(|r| r.contains((x, 6))), changed);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_uses_the_rotated_crop_and_stays_inside_the_destination() {
+        let src = Source::new((0.25, 0.5).into(), (8., 12.).into());
+        let damage = |height| {
+            let patch = Area::new((3, height - 4).into(), (4, 4).into());
+            filtered_damage(
+                DamageSet::from_slice(&[patch]),
+                src,
+                Transform::Flipped90,
+                (12, height).into(),
+            )
+        };
+        assert_eq!(&damage(8)[..], &[Area::new((3, 4).into(), (4, 4).into())]);
+        assert_eq!(&damage(16)[..], &[Area::new((3, 11).into(), (4, 5).into())]);
+    }
+
+    #[test]
+    fn partial_opacity_excludes_translucent_samples_but_keeps_clamped_edges() {
+        let strip = Area::new((2, 0).into(), (2, 12).into());
+        let regions = |width| {
+            project_opaque(
+                OpaqueRegions::from_slice(&[strip]),
+                (12, 12).into(),
+                (width, 15).into(),
+                Source::from_size((12., 12.).into()),
+                Transform::Normal,
+            )
+        };
+        // At 125%, x=4 and x=5 both mix in the transparent texel at x=4.
+        assert_eq!(
+            &regions(15)[..],
+            &[Area::new((3, 0).into(), (1, 15).into())]
+        );
+        assert_eq!(
+            &regions(12)[..],
+            &[Area::new((2, 0).into(), (2, 15).into())]
+        );
+    }
+
+    #[test]
+    fn rotated_viewport_does_not_hide_the_backdrop_under_filtered_edges() {
+        let strip = Area::new((2, 2).into(), (8, 8).into());
+        let opaque = project_opaque(
+            OpaqueRegions::from_slice(&[strip]),
+            (12, 12).into(),
+            (12, 12).into(),
+            Source::new((0.5, 0.).into(), (6., 24.).into()),
+            Transform::_90,
+        );
+        assert_eq!(&opaque[..], &[Area::new((2, 4).into(), (8, 4).into())]);
+    }
 
     #[test]
     fn cursor_plane_copy_requires_the_whole_buffer_even_at_the_origin() {
