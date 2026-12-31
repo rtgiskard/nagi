@@ -57,13 +57,42 @@ impl WindowState {
             resize.latest = size;
             return;
         }
-        let toplevel = self.toplevel();
-        toplevel.with_pending_state(|pending| pending.size = size);
-        if let Some(serial) = toplevel.send_pending_configure() {
-            self.resize = Some(Resize {
+        self.toplevel()
+            .with_pending_state(|pending| pending.size = size);
+        self.send_resize(size);
+    }
+
+    fn send_resize(&mut self, size: Option<Size<i32, Logical>>) {
+        self.resize = self
+            .toplevel()
+            .send_pending_configure()
+            .map(|serial| Resize {
                 serial,
                 latest: size,
             });
+    }
+
+    fn configure_placement(&mut self, layout: &crate::layout::LayoutState, id: WindowId) {
+        // Metadata, opening rules or the connector may have changed since
+        // initial configure. Hidden dialogs defer their size until entry.
+        let target = layout.target_size(id);
+        let size = if target.is_some() && self.modes.active() {
+            self.modes.size(layout)
+        } else {
+            target
+        };
+        let toplevel = self.toplevel();
+        let changed = toplevel.with_pending_state(|pending| {
+            if target.is_some() {
+                pending.size = size;
+            }
+            self.modes.apply(pending)
+        });
+        if changed {
+            // A mode change need not be followed by a buffer commit.
+            toplevel.send_configure();
+        } else if target.is_some() {
+            self.send_resize(size);
         }
     }
 
@@ -342,17 +371,9 @@ impl Nagi {
                     }
                     windows.place_window(layout, id, parent, limits, policy);
                     windows.refresh_policy(id, layout.is_floating(id));
-                    // Constraints and output dimensions may have changed since
-                    // the initial configure. Hidden dialogs resize on entry.
                     let window = windows.windows.get_mut(&id).unwrap();
                     window.fullscreen_output = None;
-                    if let Some(size) = layout.target_size(id) {
-                        window.resize_to(if window.modes.active() {
-                            window.modes.size(layout)
-                        } else {
-                            Some(size)
-                        });
-                    }
+                    window.configure_placement(layout, id);
                 };
                 if let Some(output) = output.filter(|o| layout.active_output() != Some(o)) {
                     layout.with_output(&output, place);

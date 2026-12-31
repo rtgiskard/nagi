@@ -58,6 +58,7 @@ pub(crate) struct Events {
     depressed: u32,
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
+    toplevel_states: Vec<u8>,
     pub(crate) scales: Vec<(wl_surface::WlSurface, u32)>,
 }
 
@@ -84,7 +85,6 @@ ignore!(
     wl_subsurface::WlSubsurface,
     WpFractionalScaleManagerV1,
     XdgWmBase,
-    xdg_toplevel::XdgToplevel,
     ZwpTextInputManagerV3,
     ZwpTextInputV3,
     ZwpInputMethodManagerV2,
@@ -141,6 +141,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
         } = event
         {
             s.globals.insert(interface, name);
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { states, .. } = event {
+            s.toplevel_states = states;
         }
     }
 }
@@ -386,6 +401,58 @@ impl Server {
         self.nagi
             .finish_frame(Instant::now(), &self.output, &states, None);
         assert!(self.nagi.scanout_settled(&self.output));
+    }
+}
+
+#[test]
+fn opening_modes_follow_the_rule_at_map_even_after_initial_configure() {
+    use xdg_toplevel::State::{Fullscreen, Maximized};
+    let (mut server, mut app, _) = Server::new();
+    server.nagi.scene.windows.rules = crate::config::Config::for_test(
+        r#"windows {
+            rule { match app-id=wide; open { maximized #true; } }
+            rule { match app-id=movie; open { fullscreen #true; } }
+        }"#,
+    )
+    .windows;
+    let q = app.queue.handle();
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let wm = app.bind::<XdgWmBase>();
+    let modes = |events: &Events| {
+        let has = |mode: xdg_toplevel::State| {
+            events
+                .toplevel_states
+                .as_chunks::<4>()
+                .0
+                .contains(&(mode as u32).to_ne_bytes())
+        };
+        (has(Maximized), has(Fullscreen))
+    };
+    for (initial, mapped, before, after) in [
+        ("plain", "wide", (false, false), (true, false)),
+        ("wide", "movie", (true, false), (false, true)),
+        ("movie", "plain", (false, true), (false, false)),
+    ] {
+        let root = compositor.create_surface(&q, ());
+        let xdg = wm.get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        top.set_app_id(initial.into());
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(modes(&app.events), before);
+        top.set_app_id(mapped.into());
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(modes(&app.events), after);
+        let scene = &server.nagi.scene;
+        let id = scene.layout.focused_window().unwrap();
+        assert_eq!(scene.windows.fullscreen(id), after.1);
+        assert_eq!(scene.windows.covers_output(id), after.0 || after.1);
+        top.destroy();
+        xdg.destroy();
+        root.destroy();
+        app.sync(&mut server);
     }
 }
 

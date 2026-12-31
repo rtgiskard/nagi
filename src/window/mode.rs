@@ -47,17 +47,19 @@ impl Modes {
         *flag = enable.unwrap_or(!*flag);
     }
 
-    pub(super) fn apply(self, state: &mut ToplevelState) {
+    pub(super) fn apply(self, state: &mut ToplevelState) -> bool {
+        let mut changed = false;
         for (flag, set) in [
             (State::Fullscreen, self.fullscreen),
             (State::Maximized, self.maximized && !self.fullscreen),
         ] {
-            if set {
-                state.states.set(flag);
+            changed |= if set {
+                state.states.set(flag)
             } else {
-                state.states.unset(flag);
-            }
+                state.states.unset(flag)
+            };
         }
+        changed
     }
 }
 
