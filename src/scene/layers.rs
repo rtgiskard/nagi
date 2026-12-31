@@ -127,6 +127,15 @@ impl Panel {
         &self.policy
     }
 
+    pub(crate) fn tree_style(&self, root: &WlSurface) -> (&crate::config::layers::LayerStyle, f32) {
+        let policy = &self.policy;
+        if root == self.root() {
+            (&policy.style, policy.style.opacity)
+        } else {
+            (&policy.popups, policy.style.opacity * policy.popups.opacity)
+        }
+    }
+
     pub(crate) fn is_background(&self) -> bool {
         self.state
             .as_ref()

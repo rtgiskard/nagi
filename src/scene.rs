@@ -918,6 +918,9 @@ impl Scene {
             return enabled(output)
                 && panel
                     .trees(state.scale, |tree, origin| {
+                        if panel.tree_style(tree).1 == 0. {
+                            return None;
+                        }
                         surfaces::find_tree(tree, origin, state.scale, |s, _, area, _| {
                             (s == surface && state.bounds.overlaps(area)).then_some(())
                         })

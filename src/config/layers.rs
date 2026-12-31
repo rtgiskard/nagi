@@ -16,20 +16,17 @@ pub(crate) struct LayerMatch<'a> {
     pub layer: Layer,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct LayerPolicy {
-    pub opacity: f32,
-    pub corner_radius: f32,
-    pub shadow: Shadow,
-    pub background_effect: BackgroundEffect,
+    pub style: LayerStyle,
     pub block_out_from_capture: bool,
     pub place_within_backdrop: bool,
     pub focus_on_type_in_overview: bool,
-    pub popups: PopupPolicy,
+    pub popups: LayerStyle,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct PopupPolicy {
+pub(crate) struct LayerStyle {
     pub opacity: f32,
     pub corner_radius: f32,
     pub shadow: Shadow,
@@ -55,28 +52,13 @@ impl Default for BackgroundEffect {
     }
 }
 
-impl Default for PopupPolicy {
+impl Default for LayerStyle {
     fn default() -> Self {
         Self {
             opacity: 1.0,
             corner_radius: 0.0,
             shadow: Shadow::default(),
             background_effect: BackgroundEffect::default(),
-        }
-    }
-}
-
-impl Default for LayerPolicy {
-    fn default() -> Self {
-        Self {
-            opacity: 1.0,
-            corner_radius: 0.0,
-            shadow: Shadow::default(),
-            background_effect: BackgroundEffect::default(),
-            block_out_from_capture: false,
-            place_within_backdrop: false,
-            focus_on_type_in_overview: false,
-            popups: PopupPolicy::default(),
         }
     }
 }
@@ -104,20 +86,9 @@ impl Layers {
             if !rule.applies(surface) {
                 continue;
             }
-            rule.style.apply(
-                &mut policy.opacity,
-                &mut policy.corner_radius,
-                &mut policy.shadow,
-                &mut policy.background_effect,
-            );
+            rule.style.apply(&mut policy.style);
             if let Some(style) = &rule.popups {
-                let popup = &mut policy.popups;
-                style.apply(
-                    &mut popup.opacity,
-                    &mut popup.corner_radius,
-                    &mut popup.shadow,
-                    &mut popup.background_effect,
-                );
+                style.apply(&mut policy.popups);
             }
             policy.block_out_from_capture |= rule.block_out_from_capture;
             if let Some(place) = rule.place_within_backdrop {
@@ -180,17 +151,12 @@ impl StyleRule {
         Ok(())
     }
 
-    fn apply(
-        &self,
-        opacity: &mut f32,
-        corner_radius: &mut f32,
-        shadow: &mut Shadow,
-        effect: &mut BackgroundEffect,
-    ) {
-        *opacity = self.opacity.unwrap_or(*opacity);
-        *corner_radius = self.corner_radius.unwrap_or(*corner_radius);
+    fn apply(&self, style: &mut LayerStyle) {
+        style.opacity = self.opacity.unwrap_or(style.opacity);
+        style.corner_radius = self.corner_radius.unwrap_or(style.corner_radius);
+        let effect = &mut style.background_effect;
         if let Some(rule) = &self.shadow {
-            rule.apply(shadow);
+            rule.apply(&mut style.shadow);
         }
         effect.blur = self.blur.or(effect.blur);
         effect.xray = self.xray.unwrap_or(effect.xray);
@@ -318,7 +284,8 @@ mod tests {
             }"#,
         )
         .layers;
-        let opacity = |namespace, layer| layers.policy(LayerMatch { namespace, layer }).opacity;
+        let opacity =
+            |namespace, layer| layers.policy(LayerMatch { namespace, layer }).style.opacity;
         assert_eq!(opacity("waybar", Layer::Top), 0.9);
         assert_eq!(opacity("waybar", Layer::Bottom), 1.0);
         assert_eq!(opacity("waybar-extra", Layer::Top), 1.0);
@@ -340,7 +307,8 @@ mod tests {
             }"#,
         )
         .layers;
-        let opacity = |namespace, layer| layers.policy(LayerMatch { namespace, layer }).opacity;
+        let opacity =
+            |namespace, layer| layers.policy(LayerMatch { namespace, layer }).style.opacity;
         assert_eq!(opacity("other", Layer::Top), 0.8);
         assert_eq!(opacity("waybar", Layer::Top), 0.5);
         assert_eq!(opacity("other", Layer::Overlay), 0.5);
@@ -362,11 +330,11 @@ mod tests {
             namespace: "launcher",
             layer: Layer::Overlay,
         });
-        assert_eq!(policy.corner_radius, 10.0);
-        assert!(policy.shadow.enabled);
-        assert_eq!(policy.shadow.softness, 20.0);
+        assert_eq!(policy.style.corner_radius, 10.0);
+        assert!(policy.style.shadow.enabled);
+        assert_eq!(policy.style.shadow.softness, 20.0);
         assert_eq!(
-            policy.shadow.color.0,
+            policy.style.shadow.color.0,
             [
                 0x11 as f32 / 255.0,
                 0x22 as f32 / 255.0,
@@ -411,16 +379,16 @@ mod tests {
             })
         };
         let top = policy(Layer::Top);
-        assert!(top.place_within_backdrop && top.background_effect.xray);
-        assert_eq!(top.background_effect.saturation, 1.0);
+        assert!(top.place_within_backdrop && top.style.background_effect.xray);
+        assert_eq!(top.style.background_effect.saturation, 1.0);
         let overlay = policy(Layer::Overlay);
         assert!(!overlay.place_within_backdrop);
         assert!(overlay.focus_on_type_in_overview && overlay.block_out_from_capture);
-        assert_eq!(overlay.opacity, 1.0);
-        assert_eq!(overlay.corner_radius, 0.0);
-        assert!(!overlay.shadow.enabled);
+        assert_eq!(overlay.style.opacity, 1.0);
+        assert_eq!(overlay.style.corner_radius, 0.0);
+        assert!(!overlay.style.shadow.enabled);
         assert_eq!(
-            overlay.background_effect,
+            overlay.style.background_effect,
             super::BackgroundEffect {
                 blur: Some(true),
                 xray: false,

@@ -318,6 +318,10 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
         scene.hit((300., 32.).into()).and_then(|hit| hit.target),
         Some(Target::Layer(_))
     ));
+    let rules = crate::config::Config::for_test("layers { rule { opacity 0; } }").layers;
+    scene.layers.recompute_rules(&rules);
+    assert!(!scene.surface_visible_on(&root, |_| true));
+    assert!(scene.layer_input(&root).is_some());
     panel.destroy();
     peer.sync(&mut server);
     server.nagi.scene.sync_outputs();

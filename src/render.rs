@@ -202,29 +202,20 @@ fn append_panel(
     let policy = panel.policy();
     let private = policy.block_out_from_capture;
     panel.trees(scale, |root, origin| {
-        let (opacity, radius, shadow, effect) = if root == panel.root() {
-            (
-                policy.opacity,
-                policy.corner_radius,
-                &policy.shadow,
-                &policy.background_effect,
-            )
-        } else {
-            let popup = &policy.popups;
-            (
-                policy.opacity * popup.opacity,
-                popup.corner_radius,
-                &popup.shadow,
-                &popup.background_effect,
-            )
-        };
-        let area =
-            layers.append_tree(renderer, elements, root, origin, opacity, (effect, private))?;
+        let (style, opacity) = panel.tree_style(root);
+        let area = layers.append_tree(
+            renderer,
+            elements,
+            root,
+            origin,
+            opacity,
+            (&style.background_effect, private),
+        )?;
         if let Some(shadow) = make_shadow(
             root,
             area,
-            radius * scale as f32,
-            shadow,
+            style.corner_radius * scale as f32,
+            &style.shadow,
             opacity,
             scale,
             None,
