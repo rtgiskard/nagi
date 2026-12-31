@@ -155,6 +155,24 @@ report `applied: false`.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
 
+=== Games, virtual machines and remote desktops
+
+A focused application can lock the pointer in place or confine it to a
+region of its surface. A lock stops cursor motion, not relative mouse events,
+clicks or scrolling. In a nested session the host still controls the outer
+cursor. Relative motion comes from consecutive positions inside the host
+window, not from an unbounded hardware mouse stream.
+
+An application can also request keyboard shortcuts while it has keyboard
+focus. For example, Super+V then goes to the application rather than opening
+the overview. Pointer shortcuts are separate. In a direct session the VT
+switch and exit combinations under <<direct-session>> remain available.
+
+Press *Super+Escape* to release both the pointer and keyboard shortcuts.
+This combination is reserved only during capture. Requests from that focus
+stay disabled until keyboard focus changes. Switching away also releases
+capture; persistent requests can take effect again when you return.
+
 [[overview]]
 === Overview
 

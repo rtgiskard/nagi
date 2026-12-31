@@ -39,6 +39,7 @@ pub struct Nagi {
     pub(crate) idle: crate::protocol::idle::Idle,
     pub scene: Scene,
     pub pointer_state: PointerState,
+    pub(crate) client_input: crate::protocol::pointer::ClientInput,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Self>>,
     pub(crate) input_trigger: Option<crate::input::InputTrigger>,
@@ -142,6 +143,7 @@ impl Nagi {
                 scene
             },
             pointer_state: PointerState::default(),
+            client_input: crate::protocol::pointer::ClientInput::new(&display_handle),
             popups: PopupManager::default(),
             popup_grab: None,
             input_trigger: None,

@@ -153,16 +153,20 @@ impl Nagi {
         }
     }
 
+    pub(crate) fn keyboard_root_surface(&self) -> Option<WlSurface> {
+        match &self.keyboard_root {
+            Some(Target::Layer(root)) => Some(root.clone()),
+            Some(Target::Window(id)) => self.scene.windows.focus_surface(*id),
+            None => None,
+        }
+    }
+
     pub(crate) fn restore_keyboard_root(&mut self, serial: Serial) {
         if let Some(pending) = &mut self.deferred_focus {
             pending.keyboard = Some(serial);
             return;
         }
-        let focus: Option<WlSurface> = match &self.keyboard_root {
-            Some(Target::Layer(root)) => Some(root.clone()),
-            Some(Target::Window(id)) => self.scene.windows.focus_surface(*id),
-            None => None,
-        };
+        let focus = self.keyboard_root_surface();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         if focus.is_none() {
             // Smithay reports keyboard entry but not the transition to None.

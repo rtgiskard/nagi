@@ -87,6 +87,7 @@ struct HeldButton {
 pub struct PointerState {
     overview: overview::Controls,
     hit: Option<Hit>,
+    host_position: Option<Point<f64, Logical>>,
     refresh: Refresh,
     tablets_dirty: bool,
     buttons: Vec<HeldButton>,
@@ -159,11 +160,15 @@ impl Nagi {
         self.pointer_state.refresh = Refresh::Reroute;
     }
 
-    pub fn invalidate_pointer(&mut self) {
+    pub(crate) fn recheck_pointer(&mut self) {
         // A geometry change must not downgrade a pending grab transition.
         if self.pointer_state.refresh == Refresh::Current {
             self.pointer_state.refresh = Refresh::HitTest;
         }
+    }
+
+    pub fn invalidate_pointer(&mut self) {
+        self.recheck_pointer();
         self.pointer_state.tablets_dirty = true;
         self.touch_drag_dirty = self.touch_drag().is_some();
     }
@@ -223,7 +228,19 @@ impl Nagi {
             return;
         }
         let pointer = self.seat.get_pointer().expect("pointer device");
+        if self.pointer_state.refresh != Refresh::Current
+            && (self.client_input.constrained() || self.pending_constraint(&pointer))
+        {
+            self.refresh_pointer();
+        }
         let current = pointer.current_location();
+        if let Some(target) = self.client_input.locked_target(current) {
+            if let Some(relative) = relative {
+                pointer.relative_motion(self, Some(target), &relative);
+                pointer.frame(self);
+            }
+            return;
+        }
         let location = if let Some(bounds) = self.scene.bounds() {
             let p = position(current, bounds);
             if self.direct_session() {
@@ -234,6 +251,7 @@ impl Nagi {
         } else {
             current
         };
+        let location = self.confine_pointer(&pointer, current, location);
         if self.scene.overview.open() {
             self.overview_motion(location);
         }
@@ -252,6 +270,7 @@ impl Nagi {
         relative: bool,
     ) -> Point<f64, Logical> {
         if relative
+            && !self.client_input.constrained()
             && !pointer.is_grabbed()
             && self.drag.is_none()
             && !self.scene.overview.open()
@@ -286,25 +305,30 @@ impl Nagi {
             }
             _ => false,
         }) == Some(true);
-        let hit = if pressed {
+        let hit = if pressed && time.is_some() && !self.pending_constraint(pointer) {
             None
         } else {
             self.scene.hit(location)
         };
         let refresh = std::mem::replace(&mut self.pointer_state.refresh, Refresh::Current);
+        if time.is_none() && self.retain_lock(pointer, hit.as_ref(), location) {
+            self.pointer_state.hit = hit;
+            return;
+        }
         if time.is_none()
             && !pressed
             && refresh != Refresh::Reroute
             && hit == self.pointer_state.hit
             && pointer.current_focus().as_ref() == hit.as_ref().map(|h| &h.surface)
         {
+            if let Some(hit) = &hit {
+                self.activate_constraint(pointer, hit, location);
+            }
             return;
         }
-        self.pointer_state.hit = hit;
-        let target = self
-            .pointer_state
-            .hit
+        let target = hit
             .as_ref()
+            .filter(|_| !pressed)
             .filter(|h| {
                 !matches!(&self.drag, Some(crate::protocol::SeatDrag::Pointer(drag)) if !drag.allows(&h.surface))
             })
@@ -324,6 +348,15 @@ impl Nagi {
             pointer.motion(self, target, &motion);
         }
         pointer.frame(self);
+        if let Some(hit) = &hit {
+            self.activate_constraint(pointer, hit, location);
+        }
+        self.pointer_state.hit = if pressed { None } else { hit };
+    }
+
+    pub(crate) fn pointer_relative(&mut self, event: RelativeMotionEvent) {
+        let delta = event.delta;
+        self.pointer_motion(event.time, Some(event), |current, _| current + delta);
     }
 
     pub(crate) fn pointer_absolute(&mut self, time: InputTime, position: Point<f64, Logical>) {
@@ -346,7 +379,7 @@ impl Nagi {
 
     fn start_key_repeat(&mut self, code: Keycode, mods: ModifiersState, binding: Binding) {
         let (rate, delay) = self.seat.get_keyboard().unwrap().repeat_info();
-        if rate == 0 || self.shortcuts_blocked() {
+        if rate == 0 || self.shortcuts_blocked() || self.client_input.inhibited() {
             return;
         }
         let period = Duration::from_secs_f64(1. / f64::from(rate));
@@ -435,24 +468,39 @@ impl Nagi {
             return;
         }
         match event {
-            InputEvent::Keyboard { event, .. } => self.process_keyboard_event::<I>(event),
+            InputEvent::Keyboard { event, .. } => {
+                self.process_keyboard_event(event.key_code(), event.state(), event.time());
+            }
             InputEvent::PointerMotion { event, .. } => {
-                let delta = event.delta();
-                let time = event.time();
-                self.pointer_motion(
-                    time,
-                    Some(RelativeMotionEvent {
-                        delta,
-                        delta_unaccel: event.delta_unaccel(),
-                        time,
-                    }),
-                    |current, _| current + delta,
-                );
+                self.pointer_relative(RelativeMotionEvent {
+                    delta: event.delta(),
+                    delta_unaccel: event.delta_unaccel(),
+                    time: event.time(),
+                });
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                self.pointer_motion(event.time(), None, |_, bounds| {
-                    event.position_transformed(bounds.size) + bounds.loc.to_f64()
-                });
+                let Some(bounds) = self.scene.bounds() else {
+                    return;
+                };
+                let position = event.position_transformed(bounds.size) + bounds.loc.to_f64();
+                // Winit only reports host positions. Never derive deltas from
+                // the virtual pointer, which may be clipped, locked or warped.
+                let relative = if self.direct_session() {
+                    None
+                } else {
+                    self.pointer_state
+                        .host_position
+                        .replace(position)
+                        .map(|previous| {
+                            let delta = position - previous;
+                            RelativeMotionEvent {
+                                delta,
+                                delta_unaccel: delta,
+                                time: event.time(),
+                            }
+                        })
+                };
+                self.pointer_motion(event.time(), relative, |_, _| position);
             }
             InputEvent::PointerButton { event, .. } => {
                 self.refresh_pointer();
@@ -625,6 +673,7 @@ impl Nagi {
         self.cancel_overview_input();
         self.input_trigger = None;
         self.pointer_state.scroll = ScrollScale::default();
+        self.pointer_state.host_position = None;
         self.cancel_pointer_drag();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let time = InputTime::from_millis(0);
@@ -665,82 +714,88 @@ impl Nagi {
         pointer.frame(self);
     }
 
-    fn process_keyboard_event<I>(&mut self, event: I::KeyboardKeyEvent)
-    where
-        I: InputBackend,
-    {
-        let code = event.key_code();
+    pub(crate) fn process_keyboard_event(
+        &mut self,
+        code: Keycode,
+        key_state: KeyState,
+        time: InputTime,
+    ) {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let serial = SERIAL_COUNTER.next_serial();
-        let time = event.time();
-        let pressed = event.state() == KeyState::Pressed;
+        let pressed = key_state == KeyState::Pressed;
         let direct = self.direct_session();
         let mut filtered_press = false;
         let mut overview_key = None;
-        let action = keyboard.input(
-            self,
-            code,
-            event.state(),
-            serial,
-            time,
-            |state, mods, key| {
-                // Smithay calls the filter only for actual key transitions.
-                if state
-                    .key_repeat
-                    .as_ref()
-                    .is_some_and(|held| pressed || held.code == code || held.mods != *mods)
-                {
-                    state.cancel_key_repeat();
-                }
-                if let Some(index) = state.consumed_keys.iter().position(|key| *key == code) {
-                    if !pressed {
-                        state.consumed_keys.swap_remove(index);
-                    }
-                    return FilterResult::Intercept(None);
-                }
+        let action = keyboard.input(self, code, key_state, serial, time, |state, mods, key| {
+            // Smithay calls the filter only for actual key transitions.
+            if state
+                .key_repeat
+                .as_ref()
+                .is_some_and(|held| pressed || held.code == code || held.mods != *mods)
+            {
+                state.cancel_key_repeat();
+            }
+            if let Some(index) = state.consumed_keys.iter().position(|key| *key == code) {
                 if !pressed {
-                    return FilterResult::Forward;
+                    state.consumed_keys.swap_remove(index);
                 }
-                filtered_press = true;
-                state.input_trigger = None;
-                // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n, and
-                // Shift changes the symbols for punctuation shortcuts.
-                let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
-                    return FilterResult::Forward;
-                };
-                let raw = sym.raw();
-                if direct && mods.ctrl && mods.alt && reserved_key(raw) {
-                    if raw == keysyms::KEY_BackSpace {
-                        state.loop_signal.stop();
-                    } else {
-                        state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
-                    }
-                    state.consumed_keys.push(code);
-                    return FilterResult::Intercept(None);
-                }
-                if state.shortcuts_blocked() {
-                    return FilterResult::Forward;
-                }
-                if let Some(binding) = bindings::resolve(&state.keybinds, mods, raw) {
-                    state.consumed_keys.push(code);
-                    FilterResult::Intercept(Some((binding, *mods)))
-                } else if state.scene.overview.open() && state.keyboard_root.is_none() {
-                    if !(mods.logo
-                        || mods.shift
-                        || mods.alt
-                        || mods.ctrl
-                        || mods.iso_level3_shift
-                        || mods.iso_level5_shift)
-                    {
-                        overview_key = Some(raw);
-                    }
-                    state.consumed_keys.push(code);
-                    FilterResult::Intercept(None)
+                return FilterResult::Intercept(None);
+            }
+            if !pressed {
+                return FilterResult::Forward;
+            }
+            filtered_press = true;
+            state.input_trigger = None;
+            // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n, and
+            // Shift changes the symbols for punctuation shortcuts.
+            let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
+                return FilterResult::Forward;
+            };
+            let raw = sym.raw();
+            if direct && mods.ctrl && mods.alt && reserved_key(raw) {
+                if raw == keysyms::KEY_BackSpace {
+                    state.loop_signal.stop();
                 } else {
-                    FilterResult::Forward
+                    state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
                 }
-            },
-        );
+                state.consumed_keys.push(code);
+                return FilterResult::Intercept(None);
+            }
+            if raw == keysyms::KEY_Escape
+                && state.popup_grab.is_none()
+                && mods.logo
+                && !(mods.ctrl
+                    || mods.alt
+                    || mods.shift
+                    || mods.iso_level3_shift
+                    || mods.iso_level5_shift)
+                && state.release_client_input()
+            {
+                state.consumed_keys.push(code);
+                return FilterResult::Intercept(None);
+            }
+            if state.shortcuts_blocked() || state.client_input.inhibited() {
+                return FilterResult::Forward;
+            }
+            if let Some(binding) = bindings::resolve(&state.keybinds, mods, raw) {
+                state.consumed_keys.push(code);
+                FilterResult::Intercept(Some((binding, *mods)))
+            } else if state.scene.overview.open() && state.keyboard_root.is_none() {
+                if !(mods.logo
+                    || mods.shift
+                    || mods.alt
+                    || mods.ctrl
+                    || mods.iso_level3_shift
+                    || mods.iso_level5_shift)
+                {
+                    overview_key = Some(raw);
+                }
+                state.consumed_keys.push(code);
+                FilterResult::Intercept(None)
+            } else {
+                FilterResult::Forward
+            }
+        });
         if let Some(raw) = overview_key {
             self.overview_key(raw);
             return;

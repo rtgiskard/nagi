@@ -9,6 +9,7 @@ mod layer;
 pub(crate) mod nagi_shell;
 mod offer;
 pub(crate) mod output_power;
+pub(crate) mod pointer;
 pub(crate) mod presentation;
 mod primary;
 pub(crate) mod screencopy;
@@ -48,7 +49,6 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
         selection::{
             SelectionHandler,
             data_device::{
@@ -83,6 +83,7 @@ impl SeatHandler for Nagi {
         self.set_pointer_image(image);
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.client_input_focus(focused);
         if let Some(keys) = &mut self.ime_keys {
             keys.entered();
         }
@@ -113,8 +114,6 @@ impl Nagi {
         }
     }
 }
-
-impl PointerConstraintsHandler for Nagi {}
 
 impl OutputHandler for Nagi {}
 
