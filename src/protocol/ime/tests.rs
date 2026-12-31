@@ -54,6 +54,8 @@ pub(crate) struct Events {
     globals: HashMap<String, u32>,
     frames: usize,
     pub(crate) keys: Vec<u32>,
+    pub(crate) entered_keys: Option<Vec<u8>>,
+    depressed: u32,
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
     pub(crate) scales: Vec<(wl_surface::WlSurface, u32)>,
@@ -182,8 +184,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key { key, .. } = event {
-            s.keys.push(key);
+        match event {
+            wl_keyboard::Event::Key { key, .. } => s.keys.push(key),
+            wl_keyboard::Event::Enter { keys, .. } => s.entered_keys = Some(keys),
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => s.depressed = mods_depressed,
+            _ => (),
         }
     }
 }
@@ -250,6 +255,20 @@ impl Peer {
             &self.queue.handle(),
             (),
         )
+    }
+
+    pub(crate) fn input_method(&self) -> (ZwpInputMethodV2, ZwpVirtualKeyboardV1) {
+        let q = self.queue.handle();
+        let seat = self.bind::<wl_seat::WlSeat>();
+        let method = self
+            .bind::<ZwpInputMethodManagerV2>()
+            .get_input_method(&seat, &q, ());
+        let keyboard = self
+            .bind::<ZwpVirtualKeyboardManagerV1>()
+            .create_virtual_keyboard(&seat, &q, ());
+        let fd = memfd_create("seat-keymap", MemfdFlags::CLOEXEC).unwrap();
+        keyboard.keymap(0, fd.as_fd(), 0);
+        (method, keyboard)
     }
 
     pub(crate) fn track_scale(&self, surface: &wl_surface::WlSurface) {
@@ -470,15 +489,7 @@ fn only_private_keyboard_can_return_keys_and_does_not_change_physical_modifiers(
         .get_keyboard(&app.queue.handle(), ());
     app.editor(&mut server);
     let q = ime.queue.handle();
-    let seat = ime.bind::<wl_seat::WlSeat>();
-    let method = ime
-        .bind::<ZwpInputMethodManagerV2>()
-        .get_input_method(&seat, &q, ());
-    let keyboard = ime
-        .bind::<ZwpVirtualKeyboardManagerV1>()
-        .create_virtual_keyboard(&seat, &q, ());
-    let fd = memfd_create("seat-keymap", MemfdFlags::CLOEXEC).unwrap();
-    keyboard.keymap(0, fd.as_fd(), 0);
+    let (method, keyboard) = ime.input_method();
     keyboard.key(1, 30, 1);
     keyboard.key(2, 30, 0);
     method.grab_keyboard(&q, ());
@@ -499,6 +510,61 @@ fn only_private_keyboard_can_return_keys_and_does_not_change_physical_modifiers(
     ime.sync(&mut server);
     app.sync(&mut server);
     assert_eq!(app.events.keys, [42, 42]);
+}
+
+#[test]
+fn keyboard_removal_after_ungrab_retires_only_authorized_holds() {
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let (method, keyboard) = ime.input_method();
+    let grab = method.grab_keyboard(&ime.queue.handle(), ());
+    keyboard.key(1, 42, 1);
+    keyboard.modifiers(1, 0, 0, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42]);
+    assert_eq!(app.events.depressed, 1);
+
+    grab.release();
+    keyboard.key(2, 30, 1);
+    keyboard.destroy();
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42, 42]);
+    assert_eq!(app.events.depressed, 0);
+}
+
+#[test]
+fn physical_and_returned_keys_release_once_in_either_teardown_order() {
+    use smithay::backend::input::{KeyState, Keycode};
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let (method, keyboard) = ime.input_method();
+    let grab = method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(&mut server);
+    let physical = |server: &mut Server, code: u32, state| {
+        server
+            .nagi
+            .process_keyboard_event(Keycode::from(code + 8), state, InputTime::now());
+    };
+    for code in [30, 31] {
+        physical(&mut server, code, KeyState::Pressed);
+        keyboard.key(1, code, 1);
+    }
+    grab.release();
+    ime.sync(&mut server);
+    physical(&mut server, 30, KeyState::Released);
+    keyboard.destroy();
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [30, 31, 30]);
+    physical(&mut server, 31, KeyState::Released);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [30, 31, 30, 31]);
 }
 
 #[test]

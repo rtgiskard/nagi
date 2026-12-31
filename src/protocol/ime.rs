@@ -216,11 +216,11 @@ impl VirtualKeyboardHandler for Nagi {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         match event {
             InputEvent::Keyboard { event } => {
-                if !returning(&event.device())
-                    || !self
-                        .ime_keys
-                        .as_mut()
-                        .is_some_and(|keys| keys.forward(event.key_code(), event.state()))
+                let device = event.device();
+                if !returning(&device)
+                    || !self.ime_keys.as_mut().is_some_and(|keys| {
+                        keys.forward(device.source(), event.key_code(), event.state())
+                    })
                 {
                     return;
                 }
@@ -250,6 +250,7 @@ impl VirtualKeyboardHandler for Nagi {
                 // A delayed virtual mask belongs to the client, not to the
                 // physical keyboard used to resolve the next shortcut.
                 if let Some(focus) = keyboard.current_focus() {
+                    self.ime_keys.as_mut().unwrap().modifiers = Some(device.source());
                     let mut mods = keyboard.modifier_state();
                     mods.serialized.depressed = mods_depressed;
                     mods.serialized.latched = mods_latched;
@@ -258,6 +259,7 @@ impl VirtualKeyboardHandler for Nagi {
                     focus.modifiers(&self.seat.clone(), self, mods, SERIAL_COUNTER.next_serial());
                 }
             }
+            InputEvent::DeviceRemoved { device } => self.release_ime_keys(Some(device.source())),
             _ => (),
         }
     }

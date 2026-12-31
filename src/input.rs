@@ -685,22 +685,9 @@ impl Nagi {
                 self.lock_key(code, KeyState::Released, time);
                 continue;
             }
-            keyboard.input(
-                self,
-                code,
-                KeyState::Released,
-                SERIAL_COUNTER.next_serial(),
-                time,
-                |state, _, _| {
-                    if state.consumed_keys.contains(&code) {
-                        FilterResult::Intercept(())
-                    } else {
-                        FilterResult::Forward
-                    }
-                },
-            );
+            self.process_keyboard_event(code, KeyState::Released, time);
         }
-
+        self.release_ime_keys(None);
         self.consumed_keys.clear();
         let pointer = self.seat.get_pointer().expect("pointer device");
         while let Some(button) = self.pointer_state.buttons.pop() {
@@ -726,7 +713,7 @@ impl Nagi {
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = key_state == KeyState::Pressed;
         let direct = self.direct_session();
-        let mut filtered_press = false;
+        let mut filtered = false;
         let mut overview_key = None;
         let action = keyboard.input(self, code, key_state, serial, time, |state, mods, key| {
             // Smithay calls the filter only for actual key transitions.
@@ -743,10 +730,10 @@ impl Nagi {
                 }
                 return FilterResult::Intercept(None);
             }
+            filtered = true;
             if !pressed {
                 return FilterResult::Forward;
             }
-            filtered_press = true;
             state.input_trigger = None;
             // XKB may translate Ctrl+Alt+Fn to XF86Switch_VT_n, and
             // Shift changes the symbols for punctuation shortcuts.
@@ -804,14 +791,17 @@ impl Nagi {
         }
         // A popup keyboard grab can change focus while forwarding this key.
         // Absorbed repeats never ran our filter; don't mint a serial for them.
-        if filtered_press && action.is_none() {
-            if let Some(keys) = &mut self.ime_keys
-                && keyboard.with_grab(|_, g| {
+        if filtered && action.is_none() {
+            if let Some(keys) = &mut self.ime_keys {
+                let grabbed = keyboard.with_grab(|_, g| {
                     g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
-                }) == Some(true)
-            {
-                keys.sent(code);
-            } else {
+                }) == Some(true);
+                keys.physical(code, key_state, grabbed);
+                if grabbed {
+                    return;
+                }
+            }
+            if pressed {
                 self.input_trigger = keyboard
                     .current_focus()
                     .and_then(|surface| self.scene.owner(&surface))

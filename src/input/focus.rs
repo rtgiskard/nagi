@@ -1,39 +1,134 @@
 use crate::{scene::Target, state::Nagi, window::WindowId};
 use smithay::{
-    backend::input::{KeyState, Keycode},
-    input::SeatHandler,
+    backend::input::{InputTime, KeyState, Keycode},
+    input::{SeatHandler, keyboard::KeyboardSource},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::Serial,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::shell::wlr_layer::KeyboardInteractivity,
 };
 
-// Some IMEs return a release even when they consumed the matching press.
-// Track only unresolved keycodes in this focus, never the typed text.
+// A physical release sent to the grab clears Smithay's enter set before the
+// editor sees the matching virtual release. Only that focus still needs it.
+#[derive(PartialEq)]
+enum Hold {
+    Physical,
+    Virtual,
+    Releasing,
+}
+
+struct ImeKey {
+    code: Keycode,
+    hold: Hold,
+    // None while the IME may still consume the press.
+    delivered_by: Option<KeyboardSource>,
+}
+
 #[derive(Default)]
-pub(crate) struct ImeKeys(Vec<Keycode>);
+pub(crate) struct ImeKeys {
+    keys: Vec<ImeKey>,
+    pub(crate) modifiers: Option<KeyboardSource>,
+}
 
 impl ImeKeys {
-    pub(crate) fn sent(&mut self, code: Keycode) {
-        if !self.0.contains(&code) {
-            self.0.push(code);
+    fn press(&mut self, key: ImeKey) {
+        if let Some(old) = self.keys.iter_mut().find(|old| old.code == key.code) {
+            *old = key;
+        } else {
+            self.keys.push(key);
         }
     }
 
-    pub(crate) fn forward(&mut self, code: Keycode, state: KeyState) -> bool {
-        if let Some(index) = self.0.iter().position(|key| *key == code) {
-            self.0.swap_remove(index);
-            return state == KeyState::Pressed;
+    pub(super) fn physical(&mut self, code: Keycode, state: KeyState, grabbed: bool) {
+        if state == KeyState::Pressed {
+            self.press(ImeKey {
+                code,
+                hold: Hold::Physical,
+                delivered_by: (!grabbed).then_some(KeyboardSource::MAIN),
+            });
+        } else if let Some(i) = self.keys.iter().position(|key| key.code == code) {
+            if grabbed && self.keys[i].delivered_by.is_some() {
+                self.keys[i].hold = Hold::Releasing;
+            } else {
+                self.keys.swap_remove(i);
+            }
+        }
+    }
+
+    pub(crate) fn forward(
+        &mut self,
+        source: KeyboardSource,
+        code: Keycode,
+        state: KeyState,
+    ) -> bool {
+        let index = self.keys.iter().position(|key| key.code == code);
+        if state == KeyState::Released {
+            let Some(i) = index else { return false };
+            let owner = self.keys[i].delivered_by;
+            if owner.is_some_and(|owner| owner != source && owner != KeyboardSource::MAIN) {
+                return false;
+            }
+            self.keys.swap_remove(i);
+            return owner.is_some();
+        }
+        if let Some(i) = index {
+            let key = &mut self.keys[i];
+            if key.hold == Hold::Releasing {
+                key.hold = Hold::Virtual;
+            }
+            key.delivered_by = Some(source);
+        } else {
+            self.keys.push(ImeKey {
+                code,
+                hold: Hold::Virtual,
+                delivered_by: Some(source),
+            });
         }
         true
     }
 
     pub(crate) fn entered(&mut self) {
-        // wl_keyboard.enter carries keys still down across a focus transfer.
-        self.0.clear();
+        self.modifiers = None;
+        self.keys.retain_mut(|key| {
+            // wl_keyboard.enter carries keys still down across a focus transfer.
+            key.delivered_by.get_or_insert(KeyboardSource::MAIN);
+            key.hold != Hold::Releasing
+        });
     }
 }
 
 impl Nagi {
+    // A grab can disappear before the virtual keyboard's synthetic releases.
+    // Retire only previously delivered keys, never trust a defunct sender.
+    pub(crate) fn release_ime_keys(&mut self, source: Option<KeyboardSource>) {
+        let Some(mut keys) = self.ime_keys.take() else {
+            return;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keys.keys.retain_mut(|key| {
+            if source.is_some() && key.delivered_by != source {
+                return true;
+            }
+            if key.hold == Hold::Physical {
+                key.delivered_by = Some(KeyboardSource::MAIN);
+                return true;
+            }
+            keyboard.input_forward_bypassing_grab(
+                self,
+                key.code,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                InputTime::now(),
+                false,
+            );
+            false
+        });
+        if keys.modifiers.is_some() && (source.is_none() || keys.modifiers == source) {
+            keys.modifiers = None;
+            keyboard.advertise_modifier_state(self);
+        }
+        self.ime_keys = Some(keys);
+    }
+
     // The layout retains its selection while a launcher owns the keyboard.
     // An exclusive layer always wins, including over newly mapped windows.
     pub(crate) fn focus_input_target(&mut self, target: Option<Target>, serial: Serial) {
@@ -185,16 +280,35 @@ mod tests {
         let mut keys = ImeKeys::default();
         let letter = Keycode::from(38u32);
         let ctrl = Keycode::from(37u32);
-        keys.sent(ctrl);
-        assert!(keys.forward(ctrl, KeyState::Pressed));
-        keys.sent(letter);
-        assert!(!keys.forward(letter, KeyState::Released));
-        assert!(keys.forward(ctrl, KeyState::Released));
-        keys.sent(letter);
-        assert!(keys.forward(letter, KeyState::Pressed));
-        assert!(keys.forward(letter, KeyState::Released));
-        keys.sent(ctrl);
+        let source = KeyboardSource::new_auxiliary();
+        keys.physical(ctrl, KeyState::Pressed, true);
+        assert!(keys.forward(source, ctrl, KeyState::Pressed));
+        keys.physical(letter, KeyState::Pressed, true);
+        assert!(!keys.forward(source, letter, KeyState::Released));
+        assert!(keys.forward(source, ctrl, KeyState::Released));
+        keys.physical(letter, KeyState::Pressed, true);
+        assert!(keys.forward(source, letter, KeyState::Pressed));
+        assert!(keys.forward(source, letter, KeyState::Released));
+        keys.physical(ctrl, KeyState::Pressed, true);
         keys.entered();
-        assert!(keys.forward(ctrl, KeyState::Released));
+        assert!(keys.forward(source, ctrl, KeyState::Released));
+    }
+
+    #[test]
+    fn only_inherited_keys_can_be_released_to_the_next_focus() {
+        let mut keys = ImeKeys::default();
+        let source = KeyboardSource::new_auxiliary();
+        let other = KeyboardSource::new_auxiliary();
+        let released = Keycode::from(38u32);
+        let held = Keycode::from(39u32);
+        for code in [released, held] {
+            keys.physical(code, KeyState::Pressed, true);
+            assert!(keys.forward(source, code, KeyState::Pressed));
+        }
+        keys.physical(released, KeyState::Released, true);
+        keys.entered();
+        assert!(!keys.forward(source, released, KeyState::Released));
+        assert!(!keys.forward(other, held, KeyState::Released));
+        assert!(keys.forward(source, held, KeyState::Released));
     }
 }

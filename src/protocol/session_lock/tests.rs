@@ -355,6 +355,12 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     let editor = server.nagi.focused_window().unwrap();
     let q = peer.queue.handle();
     peer.bind::<wl_seat::WlSeat>().get_keyboard(&q, ());
+    let (method, keyboard) = peer.input_method();
+    method.grab_keyboard(&q, ());
+    keyboard.key(1, 31, 1);
+    peer.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(std::mem::take(&mut app.events.keys), [31]);
     let (lock, _) = lock(&mut peer, &mut server);
     let root = peer
         .bind::<wl_compositor::WlCompositor>()
@@ -405,6 +411,7 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     peer.sync(&mut server);
     app.sync(&mut server);
     assert_eq!(*sizes.lock().unwrap(), [(800, 600), (1000, 600)]);
+    assert_eq!(peer.events.entered_keys, Some(Vec::new()));
     assert_eq!(peer.events.keys, [30, 30]);
     assert!(app.events.keys.is_empty());
     role.destroy();
