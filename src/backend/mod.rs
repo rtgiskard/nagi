@@ -49,6 +49,14 @@ impl Nagi {
         }
     }
 
+    pub(crate) fn request_active_redraw(&mut self) {
+        if matches!(self.backend, Some(Backend::Winit(_))) {
+            self.request_redraw();
+        } else if let Some(output) = self.scene.output().cloned() {
+            self.request_output_redraw(&output);
+        }
+    }
+
     pub(crate) fn request_output_redraw(&mut self, output: &Output) {
         if let Some(clock) = self.output_frame_clocks.get_mut(output) {
             clock.settled = false;

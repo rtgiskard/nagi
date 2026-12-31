@@ -734,8 +734,25 @@ impl Nagi {
         time: InputTime,
     ) {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
-        let serial = SERIAL_COUNTER.next_serial();
         let pressed = key_state == KeyState::Pressed;
+        // Finish the previous editor press before Smithay adds the new one
+        // to wl_keyboard.enter. A late IME release must not clear that set.
+        if pressed
+            && self
+                .ime_keys
+                .as_mut()
+                .is_some_and(|keys| keys.take_pending_release(code))
+        {
+            keyboard.input_forward_bypassing_grab(
+                self,
+                code,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                false,
+            );
+        }
+        let serial = SERIAL_COUNTER.next_serial();
         let direct = self.direct_session();
         let mut filtered = false;
         let mut overview_key = None;

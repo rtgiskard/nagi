@@ -38,6 +38,18 @@ impl ImeKeys {
         }
     }
 
+    pub(super) fn take_pending_release(&mut self, code: Keycode) -> bool {
+        let Some(i) = self
+            .keys
+            .iter()
+            .position(|k| k.code == code && k.hold == Hold::Releasing)
+        else {
+            return false;
+        };
+        self.keys.swap_remove(i);
+        true
+    }
+
     pub(super) fn physical(&mut self, code: Keycode, state: KeyState, grabbed: bool) {
         if state == KeyState::Pressed {
             self.press(ImeKey {
@@ -63,12 +75,14 @@ impl ImeKeys {
         let index = self.keys.iter().position(|key| key.code == code);
         if state == KeyState::Released {
             let Some(i) = index else { return false };
-            let owner = self.keys[i].delivered_by;
-            if owner.is_some_and(|owner| owner != source && owner != KeyboardSource::MAIN) {
+            let Some(owner) = self.keys[i].delivered_by else {
+                return false;
+            };
+            if owner != source && owner != KeyboardSource::MAIN {
                 return false;
             }
             self.keys.swap_remove(i);
-            return owner.is_some();
+            return true;
         }
         if let Some(i) = index {
             let key = &mut self.keys[i];

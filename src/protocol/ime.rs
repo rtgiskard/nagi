@@ -119,7 +119,7 @@ impl Nagi {
     fn input_popup_changed(&mut self) {
         self.scene.invalidate_surface_input();
         self.invalidate_pointer();
-        self.request_redraw();
+        self.request_active_redraw();
     }
 
     pub(super) fn input_popup_commit(&mut self, root: &WlSurface, commit: PopupCommit) {
@@ -144,7 +144,7 @@ impl Nagi {
             self.invalidate_pointer();
         }
         if repaint || matches!(change, PopupChange::Sampling) {
-            self.request_redraw();
+            self.request_active_redraw();
         } else if callbacks {
             if let Some(output) = with_states(root, |s| surface_primary_scanout_output(root, s))
                 && self.scene.output() == Some(&output)
@@ -154,7 +154,7 @@ impl Nagi {
                     self.fail(error);
                 }
             } else {
-                self.request_redraw();
+                self.request_active_redraw();
             }
         }
     }

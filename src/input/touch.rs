@@ -289,7 +289,7 @@ impl Nagi {
         if let Some(crate::protocol::SeatDrag::Touch(drag)) = &mut self.drag {
             drag.target_changed(focus.as_ref().map(|(surface, _)| surface));
             if self.scene.move_icon(location) {
-                self.request_redraw();
+                self.request_active_redraw();
             }
         }
         self.touch_drag_dirty = false;

@@ -231,13 +231,13 @@ impl Drag {
 impl Nagi {
     pub(crate) fn move_pointer_icon(&mut self, position: Point<f64, Logical>) {
         if matches!(self.drag, Some(SeatDrag::Pointer(_))) && self.scene.move_icon(position) {
-            self.request_redraw();
+            self.request_active_redraw();
         }
     }
 
     fn end_icon(&mut self) {
         if self.scene.end_icon() {
-            self.request_redraw();
+            self.request_active_redraw();
         }
     }
 
@@ -336,7 +336,7 @@ impl WaylandDndGrabHandler for Nagi {
                 };
                 if let Some(icon) = icon {
                     self.scene.start_icon(icon, pointer.current_location());
-                    self.request_redraw();
+                    self.request_active_redraw();
                 }
                 let source = CheckedSource {
                     source,
@@ -362,7 +362,7 @@ impl WaylandDndGrabHandler for Nagi {
                 };
                 if let Some(icon) = icon {
                     self.scene.start_icon(icon, start.location);
-                    self.request_redraw();
+                    self.request_active_redraw();
                 }
                 let source = CheckedSource {
                     source,

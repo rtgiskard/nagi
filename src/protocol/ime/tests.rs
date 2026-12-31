@@ -58,6 +58,7 @@ pub(crate) struct Events {
     globals: HashMap<String, u32>,
     pub(crate) frames: usize,
     pub(crate) keys: Vec<u32>,
+    key_states: Vec<wl_keyboard::KeyState>,
     pub(crate) entered_keys: Option<Vec<u8>>,
     depressed: u32,
     pub(crate) touch: Vec<TouchNotice>,
@@ -204,7 +205,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { key, .. } => s.keys.push(key),
+            wl_keyboard::Event::Key { key, state, .. } => {
+                s.keys.push(key);
+                s.key_states.push(state.into_result().unwrap());
+            }
             wl_keyboard::Event::Enter { keys, .. } => s.entered_keys = Some(keys),
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => s.depressed = mods_depressed,
             _ => (),
@@ -822,6 +826,46 @@ fn keyboard_removal_after_ungrab_retires_only_authorized_holds() {
 }
 
 #[test]
+fn repress_finishes_the_previous_editor_key_before_a_delayed_ime_release() {
+    use smithay::backend::input::{KeyState, Keycode};
+    use wl_keyboard::KeyState::{Pressed, Released};
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let (method, keyboard) = ime.input_method();
+    method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(&mut server);
+    let physical = |server: &mut Server, state| {
+        server
+            .nagi
+            .process_keyboard_event(Keycode::from(38u32), state, InputTime::now());
+    };
+    physical(&mut server, KeyState::Pressed);
+    keyboard.key(1, 30, 1);
+    ime.sync(&mut server);
+    physical(&mut server, KeyState::Released);
+    physical(&mut server, KeyState::Pressed);
+    keyboard.key(2, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.key_states, [Pressed, Released]);
+
+    // This press was consumed, but a new focus inherits the physical hold.
+    app.editor(&mut server);
+    app.sync(&mut server);
+    assert_eq!(
+        app.events.entered_keys.as_deref(),
+        Some(30u32.to_ne_bytes().as_slice())
+    );
+    physical(&mut server, KeyState::Released);
+    keyboard.key(3, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.key_states, [Pressed, Released, Released]);
+}
+
+#[test]
 fn physical_and_returned_keys_release_once_in_either_teardown_order() {
     use smithay::backend::input::{KeyState, Keycode};
     let (mut server, mut app, mut ime) = Server::new();
@@ -883,6 +927,12 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
         app.sync(server);
     };
     enable(&mut app, &mut server);
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(server.output.current_mode(), None, None, None);
+    server.nagi.attach_secondary_output(&other);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &other, &Default::default(), None);
     server.draw_popup();
     let first = server
         .nagi
@@ -925,7 +975,11 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
 
     // VT pause leaves primary-output hints in place. A callback-only commit
     // must wait for a new frame rather than starting a clock from that hint.
+    assert!(server.nagi.scanout_settled(&other));
     server.nagi.cancel_frame_timer();
+    server
+        .nagi
+        .finish_frame(Instant::now(), &other, &Default::default(), None);
     popup.frame(&q, true);
     popup.commit();
     ime.sync(&mut server);
@@ -968,6 +1022,7 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     ime.sync(&mut server);
     assert!(!server.nagi.scanout_settled(&server.output));
     assert_ne!(server.nagi.scene.geometry_epoch(), epoch);
+    assert!(server.nagi.scanout_settled(&other));
     sub.destroy();
     popup.attach(None, 0, 0);
     popup.commit();
