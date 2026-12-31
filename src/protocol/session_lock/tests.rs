@@ -2,7 +2,7 @@ use super::*;
 use crate::protocol::ime::tests::{Events, Peer, Server, TouchNotice};
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState, Keycode},
-    output::{Mode, PhysicalProperties, Subpixel},
+    output::{Mode, PhysicalProperties, Scale, Subpixel},
     reexports::rustix::{
         fs::{MemfdFlags, ftruncate, memfd_create},
         net::{Shutdown, shutdown},
@@ -14,7 +14,7 @@ use std::{
 };
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
-    protocol::{wl_compositor, wl_output, wl_seat, wl_shm},
+    protocol::{wl_compositor, wl_output, wl_seat, wl_shm, wl_subcompositor},
 };
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -74,6 +74,61 @@ fn present(server: &mut Server, output: &Output) {
     let request = server.nagi.session_lock.frame_request(output).unwrap();
     server.nagi.session_lock.presented(output, request);
     server.nagi.refresh_session_lock();
+}
+
+#[test]
+fn lock_tree_prefers_its_own_output_before_the_first_buffer() {
+    let (mut server, mut peer, _) = Server::new();
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(
+        server.output.current_mode(),
+        None,
+        Some(Scale::Fractional(1.5)),
+        None,
+    );
+    other.create_global::<Nagi>(&server.display.handle());
+    server.nagi.attach_secondary_output(&other);
+    let (lock, _) = lock(&mut peer, &mut server);
+    let q = peer.queue.handle();
+    let compositor = peer.bind::<wl_compositor::WlCompositor>();
+    let root = compositor.create_surface(&q, ());
+    peer.track_scale(&root);
+    let sizes = Sizes::default();
+    lock.get_lock_surface(&root, &peer.bind(), &q, sizes.clone());
+    let sub = peer.bind::<wl_subcompositor::WlSubcompositor>();
+    let child = compositor.create_surface(&q, ());
+    sub.get_subsurface(&child, &root, &q, ());
+    peer.track_scale(&child);
+    let early = compositor.create_surface(&q, ());
+    peer.track_scale(&early);
+    sub.get_subsurface(&early, &root, &q, ());
+    peer.sync(&mut server);
+    assert_eq!(*sizes.lock().unwrap(), [(667, 500)]);
+    let scales = |peer: &Peer, surface: &_| {
+        peer.events
+            .scales
+            .iter()
+            .filter_map(|(s, scale)| (s == surface).then_some(*scale))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scales(&peer, &root), [150, 180]);
+    assert_eq!(scales(&peer, &child), [180]);
+    assert_eq!(scales(&peer, &early), [150, 180]);
+    peer.events.scales.clear();
+    other.change_current_state(None, None, Some(Scale::Fractional(1.75)), None);
+    server.nagi.configure_lock_output(&other);
+    server.nagi.attach_secondary_output(&other);
+    peer.sync(&mut server);
+    for surface in [&root, &child, &early] {
+        assert_eq!(scales(&peer, surface), [210]);
+    }
+    peer.events.scales.clear();
+    server
+        .output
+        .change_current_state(None, None, Some(Scale::Fractional(2.0)), None);
+    server.nagi.set_output(&server.output);
+    peer.sync(&mut server);
+    assert!(peer.events.scales.is_empty());
 }
 
 #[test]

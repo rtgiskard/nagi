@@ -34,6 +34,9 @@ impl WlrLayerShellHandler for Nagi {
             surface.send_close();
             return;
         };
+        super::set_tree_scale(surface.wl_surface(), || {
+            Some(output.current_scale().fractional_scale())
+        });
         self.scene.layers.insert(surface, output);
     }
 

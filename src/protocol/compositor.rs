@@ -154,11 +154,12 @@ impl CompositorHandler for Nagi {
         super::client_compositor_state(client)
     }
 
-    fn new_subsurface(&mut self, _surface: &WlSurface, parent: &WlSurface) {
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
         with_states(parent, |states| {
             let count = &states.data_map.get_or_insert(SubsurfaceCount::default).0;
             count.set(count.get() + 1);
         });
+        self.inherit_scale(surface, parent);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -229,7 +230,7 @@ impl CompositorHandler for Nagi {
                 _ => None,
             };
             let root = tree_root(surface);
-            if self.session_lock.owns_root(&root) {
+            if self.session_lock.output_for_root(&root).is_some() {
                 true
             } else if let Some(id) = self.scene.windows.id_for_surface(&root) {
                 self.update_window_tree(id)
@@ -345,7 +346,7 @@ impl Nagi {
             }
         } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
             self.input_popup_commit(&root, super::ime::PopupCommit::Tree);
-        } else if self.session_lock.owns_root(&root)
+        } else if self.session_lock.output_for_root(&root).is_some()
             || self.layer_tree_changed(&root)
             || self.scene.overlay_changed(&root, None)
         {

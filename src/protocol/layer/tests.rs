@@ -61,6 +61,7 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
     let surface = peer
         .bind::<wl_compositor::WlCompositor>()
         .create_surface(&q, ());
+    peer.track_scale(&surface);
     let panel =
         shell.get_layer_surface(&surface, Some(&output), Layer::Top, "panel".into(), &q, ());
     panel.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
@@ -68,6 +69,7 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
     panel.set_exclusive_zone(64);
     surface.commit();
     peer.sync(&mut server);
+    assert_eq!(peer.events.scales.last(), Some(&(surface.clone(), 180)));
     surface.attach(Some(&peer.buffer()), 0, 0);
     surface.commit();
     peer.sync(&mut server);

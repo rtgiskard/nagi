@@ -128,6 +128,7 @@ impl XdgShellHandler for Nagi {
         let popup = PopupKind::Xdg(surface);
         if let Ok(root) = find_popup_root_surface(&popup) {
             remember_root(popup.wl_surface(), &root);
+            self.inherit_scale(popup.wl_surface(), &root);
         }
         let _ = self.popups.track_popup(popup);
     }
@@ -217,6 +218,7 @@ impl XdgShellHandler for Nagi {
 impl Nagi {
     pub(super) fn attach_layer_popup(&mut self, root: &WlSurface, popup: PopupSurface) {
         remember_root(popup.wl_surface(), root);
+        self.inherit_scale(popup.wl_surface(), root);
         // Transfer from Smithay's parentless list before an explicit grab can
         // be denied or dismissed, even before the first wl_surface.commit.
         self.popups.commit(popup.wl_surface());

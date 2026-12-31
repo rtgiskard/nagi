@@ -28,6 +28,10 @@ use wayland_client::{
     },
 };
 use wayland_protocols::{
+    wp::fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self as fractional, WpFractionalScaleV1},
+    },
     wp::text_input::zv3::client::{
         zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
     },
@@ -52,6 +56,7 @@ pub(crate) struct Events {
     pub(crate) keys: Vec<u32>,
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
+    pub(crate) scales: Vec<(wl_surface::WlSurface, u32)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -75,6 +80,7 @@ ignore!(
     wl_region::WlRegion,
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
+    WpFractionalScaleManagerV1,
     XdgWmBase,
     xdg_toplevel::XdgToplevel,
     ZwpTextInputManagerV3,
@@ -86,6 +92,21 @@ ignore!(
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1,
 );
+
+impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for Events {
+    fn event(
+        events: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: fractional::Event,
+        surface: &wl_surface::WlSurface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let fractional::Event::PreferredScale { scale } = event {
+            events.scales.push((surface.clone(), scale));
+        }
+    }
+}
 
 impl Dispatch<wl_surface::WlSurface, ()> for Events {
     fn event(
@@ -229,6 +250,11 @@ impl Peer {
             &self.queue.handle(),
             (),
         )
+    }
+
+    pub(crate) fn track_scale(&self, surface: &wl_surface::WlSurface) {
+        self.bind::<WpFractionalScaleManagerV1>()
+            .get_fractional_scale(surface, &self.queue.handle(), surface.clone());
     }
 
     pub(crate) fn buffer(&self) -> wl_buffer::WlBuffer {

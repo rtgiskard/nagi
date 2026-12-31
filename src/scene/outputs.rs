@@ -130,12 +130,11 @@ impl Scene {
         Some(destination.id.clone())
     }
 
-    pub(crate) fn surface_scale(
+    pub(crate) fn scale_for_root(
         &self,
-        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<f64> {
-        let root = crate::window::tree_root(surface);
-        if let Some(window) = self.windows.id_for_surface(&root)
+        if let Some(window) = self.windows.id_for_surface(root)
             && let Some(id) = self.layout.output_for_window(window)
         {
             return self
@@ -145,7 +144,7 @@ impl Scene {
                 .find(|s| &s.id == id)
                 .map(|s| s.scale);
         }
-        self.layer_output(&root)
+        self.layer_output(root)
             .and_then(|output| self.scale_for(output))
             .or_else(|| self.active_state().map(|s| s.scale))
     }

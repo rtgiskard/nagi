@@ -49,9 +49,7 @@ impl Nagi {
         self.capture.output_changed(output);
         if previous != self.scene.scale_for(output) {
             for surface in &self.fractional_surfaces {
-                if let Some(scale) = self.scene.surface_scale(surface) {
-                    crate::protocol::set_surface_scale(surface, scale);
-                }
+                self.refresh_surface_scale(surface);
             }
         }
         let id = self.scene.output_id(output).unwrap().clone();

@@ -49,7 +49,9 @@ use smithay::{
     wayland::{
         compositor::CompositorClientState,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
-        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        fractional_scale::{
+            FractionalScaleHandler, FractionalScaleStateUserData, with_fractional_scale,
+        },
         output::OutputHandler,
         selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
     },
@@ -118,16 +120,49 @@ impl smithay::wayland::background_effect::ExtBackgroundEffectHandler for Nagi {}
 
 impl FractionalScaleHandler for Nagi {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        if let Some(scale) = self.scene.surface_scale(&surface) {
-            set_surface_scale(&surface, scale);
-        }
+        self.refresh_surface_scale(&surface);
         self.fractional_surfaces.insert(surface);
     }
 }
 
-pub(crate) fn set_surface_scale(surface: &WlSurface, scale: f64) {
-    smithay::wayland::compositor::with_states(surface, |states| {
-        with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+impl Nagi {
+    fn preferred_scale(&self, root: &WlSurface) -> Option<f64> {
+        self.session_lock
+            .output_for_root(root)
+            .map(|output| output.current_scale().fractional_scale())
+            .or_else(|| self.scene.scale_for_root(root))
+    }
+
+    fn inherit_scale(&self, surface: &WlSurface, parent: &WlSurface) {
+        if self.fractional_surfaces.is_empty() {
+            return;
+        }
+        set_tree_scale(surface, || {
+            self.preferred_scale(&crate::window::tree_root(parent))
+        });
+    }
+
+    pub(crate) fn refresh_surface_scale(&self, surface: &WlSurface) {
+        if let Some(scale) = self.preferred_scale(&crate::window::tree_root(surface)) {
+            smithay::wayland::compositor::with_states(surface, |states| {
+                with_fractional_scale(states, |state| state.set_preferred_scale(scale));
+            });
+        }
+    }
+}
+
+// A client can bind fractional scale before assigning a role. Give it the
+// target output's scale before it allocates the first buffer, including for
+// lock surfaces which are not part of desktop membership synchronization.
+fn set_tree_scale(root: &WlSurface, scale: impl FnOnce() -> Option<f64>) {
+    // Resolve the owner at most once, and only for a subscribed tree.
+    let scale = std::cell::LazyCell::new(scale);
+    smithay::desktop::utils::with_surfaces_surface_tree(root, |_, states| {
+        if let Some(data) = states.data_map.get::<FractionalScaleStateUserData>()
+            && let Some(scale) = *scale
+        {
+            data.borrow_mut().set_preferred_scale(scale);
+        }
     });
 }
 

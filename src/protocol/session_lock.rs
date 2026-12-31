@@ -43,10 +43,10 @@ impl SessionLock {
         matches!(self.phase, Phase::Locked(_) | Phase::Abandoned)
     }
 
-    pub(super) fn owns_root(&self, root: &WlSurface) -> bool {
+    pub(super) fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
         self.surfaces
             .iter()
-            .any(|(_, lock)| lock.wl_surface() == root)
+            .find_map(|(output, lock)| (lock.wl_surface() == root).then_some(output))
     }
 
     fn owner(&self) -> Option<&ExtSessionLockV1> {
@@ -105,11 +105,10 @@ impl SessionLock {
         let Some(mode) = output.current_mode() else {
             return;
         };
+        let scale = output.current_scale().fractional_scale();
+        super::set_tree_scale(surface.wl_surface(), || Some(scale));
         let physical = output.current_transform().transform_size(mode.size);
-        let logical = physical
-            .to_f64()
-            .to_logical(output.current_scale().fractional_scale())
-            .to_i32_ceil::<i32>();
+        let logical = physical.to_f64().to_logical(scale).to_i32_ceil::<i32>();
         let size: Size<u32, Logical> = (logical.w as u32, logical.h as u32).into();
         surface.with_pending_state(|state| state.size = Some(size));
         surface.send_configure();
