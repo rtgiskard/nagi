@@ -169,6 +169,35 @@ mod tests {
     }
 
     #[test]
+    fn destination_draw_before_source_retirement_keeps_the_window_live() {
+        let (mut server, mut peer, _) = Server::new();
+        peer.editor(&mut server);
+        let id = server.nagi.focused_window().unwrap();
+        let other = secondary(&mut server);
+        let source = &server.output;
+        assert_eq!(server.nagi.scene.render_candidates_for(source).count(), 1);
+        assert!(server.nagi.execute_action(
+            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+        ));
+        let scene = &mut server.nagi.scene;
+        assert_eq!(scene.render_candidates_for(&other).count(), 1);
+        assert_eq!(scene.render_candidates_for(source).count(), 0);
+        assert!(scene.affects_frame(id));
+        assert_eq!(scene.callback_windows(source).count(), 0);
+        // Rebuild once before collecting feedback, as on a failed submit.
+        scene.invalidate_layout();
+        assert_eq!(scene.render_candidates_for(source).count(), 0);
+        let window = scene.windows.get(id).clone();
+        assert_eq!(scene.take_feedback_windows(source).next(), Some(&window));
+        assert_eq!(scene.render_candidates_for(source).count(), 0);
+        assert_eq!(scene.take_feedback_windows(source).count(), 0);
+        assert_eq!(
+            scene.callback_windows(&other).next(),
+            Some(scene.windows.get(id))
+        );
+    }
+
+    #[test]
     fn fullscreen_preference_and_background_unmap_use_the_windows_own_output() {
         let (mut server, mut peer, _) = Server::new();
         let first = peer.editor(&mut server);

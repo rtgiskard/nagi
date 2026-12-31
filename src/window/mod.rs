@@ -369,6 +369,10 @@ impl WindowRegistry {
         matches!(self.windows[&id].mapping, Mapping::Mapped)
     }
 
+    pub(crate) fn is_candidate(&self, id: WindowId) -> bool {
+        self.windows[&id].render_candidate.get()
+    }
+
     pub(crate) fn clear_candidate(&self, id: WindowId) {
         self.windows[&id].render_candidate.set(false);
     }

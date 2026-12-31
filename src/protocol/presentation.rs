@@ -33,7 +33,7 @@ impl Nagi {
             }
             return;
         }
-        for window in self.scene.feedback_windows(output, false) {
+        for window in self.scene.callback_windows(output) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
         for panel in self
@@ -81,12 +81,12 @@ impl Nagi {
         submitted_at: Option<Time<Monotonic>>,
     ) {
         let (mut feedback, pending) = collect_feedback(
-            &self.scene,
+            &mut self.scene,
             output,
             render_states,
             &CursorImageStatus::Hidden,
-            self.session_lock_active(),
-            self.session_lock_surface(output),
+            self.session_lock.active(),
+            self.session_lock.surface_for(output),
         );
         if let Err(error) = self.finish_tick(
             output,
@@ -112,7 +112,7 @@ impl Nagi {
 }
 
 pub(crate) fn collect_feedback(
-    scene: &crate::scene::Scene,
+    scene: &mut crate::scene::Scene,
     output: &Output,
     render_states: &RenderElementStates,
     cursor: &CursorImageStatus,
@@ -178,7 +178,7 @@ pub(crate) fn collect_feedback(
             take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags)
         });
     }
-    for window in scene.feedback_windows(output, true) {
+    for window in scene.take_feedback_windows(output) {
         window.take_presentation_feedback(&mut feedback, primary, flags);
     }
     (feedback, pending.get())

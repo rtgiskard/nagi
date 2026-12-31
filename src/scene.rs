@@ -739,23 +739,32 @@ impl Scene {
         )
     }
 
-    pub fn feedback_windows(
-        &self,
-        output: &Output,
-        include_departed: bool,
-    ) -> impl Iterator<Item = &Window> {
-        let frame = self.output_id(output).and_then(|id| self.frames.get(id));
-        let candidates = frame
+    pub fn callback_windows(&self, output: &Output) -> impl Iterator<Item = &Window> {
+        self.output_id(output)
+            .and_then(|id| self.frames.get(id))
             .into_iter()
-            .flat_map(|frame| frame.candidates.iter().map(|item| item.id));
-        let departed = if include_departed {
-            frame.map_or(&[][..], |frame| frame.departed.as_slice())
-        } else {
-            &[]
-        };
-        candidates
-            .chain(departed.iter().copied())
-            .map(|id| self.windows.get(id))
+            .flat_map(|frame| &frame.candidates)
+            .map(|item| self.windows.get(item.id))
+    }
+
+    pub fn take_feedback_windows(&mut self, output: &Output) -> impl Iterator<Item = &Window> {
+        let windows = &self.windows;
+        self.outputs
+            .states
+            .iter()
+            .find(|s| &s.output == output)
+            .and_then(|state| self.frames.get_mut(&state.id))
+            .into_iter()
+            .flat_map(|frame| {
+                // A failed submission can be rebuilt before feedback runs.
+                // Retire old scanout owners once, not on every stable frame.
+                frame
+                    .candidates
+                    .iter()
+                    .map(|item| item.id)
+                    .chain(frame.departed.drain(..))
+            })
+            .map(|id| windows.get(id))
     }
 
     pub(crate) fn period_for(&self, output: &Output) -> Duration {
@@ -970,12 +979,15 @@ impl Scene {
     }
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
-        self.active_state().is_some()
-            && (self.projection_dirty
-                || self
-                    .frames
-                    .values()
-                    .any(|frame| frame.candidates.iter().any(|candidate| candidate.id == id)))
+        self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
+    }
+
+    // During a handoff the destination may already have drawn a window that
+    // the source is retiring. Restore those marks in one pass over other outputs.
+    fn restore_candidates(&self) {
+        for item in self.frames.values().flat_map(|frame| &frame.candidates) {
+            self.windows.projected_window(item.id).mark_candidate();
+        }
     }
 
     fn for_each_projection(&self, state: &OutputState, mut visit: impl FnMut(Projection)) {
@@ -1021,33 +1033,24 @@ impl Scene {
             .stack_for_output(id)
             .expect("bound output stack");
         let bounds = state.bounds;
-        let rebuild = self.frames.get(id).is_none_or(|frame| frame.dirty);
-        if rebuild {
-            let frame = self.frames.entry(id.clone()).or_default();
+        let frame = self.frames.get_mut(id).expect("attached output");
+        if frame.dirty {
             let mut candidates = std::mem::take(&mut frame.candidates);
             let mut departed = std::mem::take(&mut frame.departed);
-            departed.clear();
-            for item in candidates.drain(..) {
-                departed.push(item.id);
-                let still_visible = self.frames.values().any(|frame| {
-                    frame
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.id == item.id)
-                });
-                if !still_visible {
-                    self.windows.clear_candidate(item.id);
-                }
+            // Reuse the candidate bit for this set difference. No other draw
+            // or callback can observe it until the other outputs are restored.
+            departed.extend(candidates.drain(..).map(|item| item.id));
+            for &id in &departed {
+                self.windows.clear_candidate(id);
             }
             self.for_each_projection(state, |item| {
                 self.windows.projected_window(item.id).mark_candidate();
                 candidates.push(item);
             });
-            departed.retain(|window_id| {
-                !candidates
-                    .iter()
-                    .any(|candidate| candidate.id == *window_id)
-            });
+            departed.retain(|&id| !self.windows.is_candidate(id));
+            if !departed.is_empty() {
+                self.restore_candidates();
+            }
             let frame = self.frames.get_mut(id).expect("frame state");
             frame.departed = departed;
             frame.candidates = candidates;
@@ -1233,16 +1236,11 @@ impl Scene {
         self.layout.remove_output(&id, self.outputs.active.as_ref());
         self.layers.close(output);
         if let Some(frame) = self.frames.remove(&id) {
-            for item in &frame.candidates {
-                let still_visible = self.frames.values().any(|other| {
-                    other
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.id == item.id)
-                });
-                if !still_visible {
+            if !frame.candidates.is_empty() {
+                for item in &frame.candidates {
                     self.windows.clear_candidate(item.id);
                 }
+                self.restore_candidates();
             }
             for window_id in frame.synced.into_keys() {
                 self.windows
