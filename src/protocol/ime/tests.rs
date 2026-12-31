@@ -52,7 +52,7 @@ use wayland_protocols_misc::{
 #[derive(Default)]
 pub(crate) struct Events {
     globals: HashMap<String, u32>,
-    frames: usize,
+    pub(crate) frames: usize,
     pub(crate) keys: Vec<u32>,
     pub(crate) entered_keys: Option<Vec<u8>>,
     depressed: u32,

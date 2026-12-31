@@ -201,6 +201,74 @@ fn owner_loss_cancels_only_unconfirmed_requests() {
 }
 
 #[test]
+fn only_the_lockers_cursor_receives_frames_during_lock() {
+    use smithay::input::pointer::CursorImageStatus;
+    use wayland_client::Proxy;
+    let (mut server, mut peer, mut other) = Server::new();
+    let output = server.output.clone();
+    output.create_global::<Nagi>(&server.display.handle());
+    peer.sync(&mut server);
+    other.editor(&mut server);
+    let desktop_client = server
+        .nagi
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .current_focus()
+        .unwrap()
+        .client()
+        .unwrap();
+    let (lock, _) = lock(&mut peer, &mut server);
+    let q = peer.queue.handle();
+    let root = peer
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    lock.get_lock_surface(
+        &root,
+        &peer.bind::<wl_output::WlOutput>(),
+        &q,
+        Sizes::default(),
+    );
+    peer.sync(&mut server);
+    present(&mut server, &output);
+    let locker = server.nagi.session_lock_surface(&output).unwrap().clone();
+    let lock_client = locker.wl_surface().client().unwrap();
+    for (peer, client, expected) in [(&mut other, desktop_client, 0), (&mut peer, lock_client, 1)] {
+        let q = peer.queue.handle();
+        let cursor = peer
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        cursor.attach(Some(&peer.buffer()), 0, 0);
+        cursor.frame(&q, true);
+        cursor.commit();
+        peer.sync(&mut server);
+        let surface = client
+            .object_from_protocol_id::<WlSurface>(
+                &server.display.handle(),
+                cursor.id().protocol_id(),
+            )
+            .unwrap();
+        server
+            .nagi
+            .scene
+            .set_cursor_tree(Some((&surface, Default::default())));
+        let states = crate::protocol::ime::tests::presented(&surface);
+        let (_, pending) = crate::protocol::presentation::collect_feedback(
+            &mut server.nagi.scene,
+            &output,
+            &states,
+            &CursorImageStatus::Surface(surface),
+            true,
+            Some(&locker),
+        );
+        assert!(pending);
+        server.nagi.send_callbacks(&output);
+        peer.sync(&mut server);
+        assert_eq!(peer.events.frames, expected);
+    }
+}
+
+#[test]
 fn destroying_the_lock_role_retires_input_before_its_replacement() {
     let (mut server, mut peer, _) = Server::new();
     server.nagi.seat.add_touch();

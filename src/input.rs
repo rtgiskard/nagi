@@ -176,14 +176,14 @@ impl Nagi {
     }
 
     pub(crate) fn refresh_input_targets(&mut self) {
-        if self.session_lock_active() {
-            return;
+        if !self.session_lock_active() {
+            self.refresh_pointer();
+            if std::mem::take(&mut self.pointer_state.tablets_dirty) {
+                self.refresh_tablets();
+            }
+            self.refresh_touch_drag();
         }
-        self.refresh_pointer();
-        if std::mem::take(&mut self.pointer_state.tablets_dirty) {
-            self.refresh_tablets();
-        }
-        self.refresh_touch_drag();
+        // The lock client can install and animate its own cursor.
         self.sync_cursor_output();
     }
 

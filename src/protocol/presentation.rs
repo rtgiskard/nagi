@@ -10,7 +10,10 @@ use smithay::{
     },
     input::pointer::CursorImageStatus,
     output::Output,
-    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    reexports::{
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+        wayland_server::Resource,
+    },
     utils::{Monotonic, Time},
     wayland::compositor::SurfaceAttributes,
     wayland::presentation::Refresh,
@@ -30,6 +33,18 @@ impl Nagi {
                     None,
                     surface_primary_scanout_output,
                 );
+                if self.scene.is_active_output(output)
+                    && let Some(cursor) = self.scene.cursor_surface()
+                    && cursor.id().same_client_as(&lock.wl_surface().id())
+                {
+                    send_frames_surface_tree(
+                        cursor,
+                        output,
+                        elapsed,
+                        None,
+                        surface_primary_scanout_output,
+                    );
+                }
             }
             return;
         }

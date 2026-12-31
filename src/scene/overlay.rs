@@ -55,8 +55,14 @@ impl Scene {
         self.icon.as_ref()
     }
 
+    pub(crate) fn cursor_surface(&self) -> Option<&WlSurface> {
+        self.cursor.as_ref().map(|o| &o.surface)
+    }
+
     pub fn overlay_surfaces(&self) -> impl Iterator<Item = &WlSurface> {
-        self.cursor.iter().chain(&self.icon).map(|o| &o.surface)
+        self.cursor_surface()
+            .into_iter()
+            .chain(self.icon.iter().map(|o| &o.surface))
     }
 
     pub(super) fn overlays_mut(&mut self) -> impl Iterator<Item = &mut Overlay> {
