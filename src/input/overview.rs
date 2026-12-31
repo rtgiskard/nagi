@@ -7,6 +7,7 @@ use crate::{
     layout::{FocusDirection, Transfer, WorkspaceId, WorkspaceTarget},
     window::WindowId,
 };
+use smithay::reexports::input::Device;
 
 type Position = Point<f64, Logical>;
 const LEFT: u32 = 0x110;
@@ -17,7 +18,7 @@ enum Press {
     Select {
         start: Position,
         workspace: WorkspaceId,
-        window: Option<(WindowId, Position)>,
+        window: Option<crate::overview::Drag>,
     },
     Pan {
         workspace: WorkspaceId,
@@ -28,8 +29,17 @@ enum Press {
 #[derive(Default)]
 pub(super) struct Controls {
     press: Option<Press>,
-    scroll: (bool, f64),
+    pub(super) scroll: Option<Scroll>,
+    swipe: Option<Device>,
     edge: Option<RegistrationToken>,
+}
+
+pub(super) struct Scroll {
+    device: Option<Device>,
+    source: Option<AxisSource>,
+    columns: bool,
+    step: f64,
+    pending: f64,
 }
 
 impl Controls {
@@ -38,8 +48,42 @@ impl Controls {
     }
 }
 impl Nagi {
+    pub(crate) fn start_device_swipe(&mut self, device: Device) {
+        if !self.pointer_state.overview.pressed()
+            && self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| self.overview_pointer_free(&pointer))
+            && !self
+                .seat
+                .get_touch()
+                .is_some_and(|touch| touch.is_grabbed())
+            && self.overview_swipe_begin()
+        {
+            self.pointer_state.overview.swipe = Some(device);
+        }
+    }
+
+    pub(crate) fn owns_device_swipe(&self, device: &Device) -> bool {
+        self.pointer_state.overview.swipe.as_ref() == Some(device)
+    }
+
+    pub(crate) fn forget_overview_device(&mut self, device: &Device) {
+        if self.owns_device_swipe(device) {
+            self.overview_swipe_end(true);
+        }
+        let scroll = &mut self.pointer_state.overview.scroll;
+        if scroll.as_ref().and_then(|s| s.device.as_ref()) == Some(device) {
+            *scroll = None;
+        }
+    }
+
+    pub(crate) fn clear_swipe_device(&mut self) {
+        self.pointer_state.overview.swipe = None;
+    }
+
     pub(crate) fn forget_overview_window(&mut self, id: WindowId) {
-        if matches!(self.pointer_state.overview.press, Some(Press::Select { window: Some((pressed, _)), .. }) if pressed == id)
+        if matches!(self.pointer_state.overview.press, Some(Press::Select { window: Some(drag), .. }) if drag.id == id)
         {
             self.cancel_overview_input();
         }
@@ -69,11 +113,6 @@ impl Nagi {
     }
 
     fn overview_direction(&mut self, direction: FocusDirection) {
-        let active = self.scene.layout.active_workspace_id();
-        if self.scene.overview.pan.remove(&active).is_some() {
-            self.scene.invalidate_layout();
-            self.request_redraw();
-        }
         if !self.execute_action(Action::Focus {
             direction,
             wrap: false,
@@ -101,9 +140,15 @@ impl Nagi {
             _ => (),
         }
     }
+}
 
-    pub(super) fn overview_axis(&mut self, frame: AxisFrame) {
-        let shift = self.seat.get_keyboard().unwrap().modifier_state().shift;
+impl Controls {
+    fn scroll_step(
+        &mut self,
+        frame: AxisFrame,
+        device: Option<Device>,
+        shift: bool,
+    ) -> Option<FocusDirection> {
         let (x, y, step) = if let Some((x, y)) = frame.v120 {
             (f64::from(x), f64::from(y), 120.)
         } else {
@@ -120,23 +165,50 @@ impl Nagi {
         let horizontal = x.abs() > y.abs();
         let delta = if horizontal { x } else { y };
         let columns = horizontal || shift;
-        let pending = &mut self.pointer_state.overview.scroll;
-        if pending.0 != columns || pending.1 * delta < 0. || delta == 0. {
-            *pending = (columns, 0.);
+        let scroll = &mut self.scroll;
+        let previous = scroll
+            .as_ref()
+            .filter(|s| {
+                s.device == device
+                    && s.source == frame.source
+                    && s.step == step
+                    && s.columns == columns
+                    && s.pending * delta > 0.
+            })
+            .map_or(0., |s| s.pending);
+        let total = previous + delta;
+        let pending = total % step;
+        *scroll = (pending != 0.).then_some(Scroll {
+            device,
+            source: frame.source,
+            columns,
+            step,
+            pending,
+        });
+        if total.abs() < step {
+            return None;
         }
-        pending.1 += delta;
-        if pending.1.abs() < step {
-            return;
-        }
-        pending.1 %= step;
-        if columns {
-            self.overview_direction(if delta > 0. {
-                FocusDirection::Right
-            } else {
-                FocusDirection::Left
-            });
-        } else {
-            self.overview_step(delta > 0.);
+        Some(match (columns, delta > 0.) {
+            (true, true) => FocusDirection::Right,
+            (true, false) => FocusDirection::Left,
+            (false, true) => FocusDirection::Down,
+            (false, false) => FocusDirection::Up,
+        })
+    }
+}
+
+impl Nagi {
+    pub(super) fn overview_axis(&mut self, frame: AxisFrame, device: Option<Device>) {
+        let shift = self.seat.get_keyboard().unwrap().modifier_state().shift;
+        match self
+            .pointer_state
+            .overview
+            .scroll_step(frame, device, shift)
+        {
+            Some(FocusDirection::Up) => self.overview_step(false),
+            Some(FocusDirection::Down) => self.overview_step(true),
+            Some(direction) => self.overview_direction(direction),
+            None => (),
         }
     }
 
@@ -178,20 +250,23 @@ impl Nagi {
         if event.button != LEFT {
             return;
         }
-        if let Some((id, offset, _)) = self.scene.overview.drag {
+        if let Some(drag) = self.scene.overview.drag {
             let target = self.scene.overview_drop(point);
             self.cancel_overview_input();
             if let Some(drop) = target {
-                let origin = drop.local - offset.downscale(self.scene.overview.scale());
+                let origin = drop.local - drag.offset.downscale(self.scene.overview.scale());
                 self.change_workspace(event.serial, |layout| {
-                    layout.drop_window(id, drop.target, origin)
+                    layout.drop_window(drag.id, drop.target, origin)
                 });
             }
             return;
         }
         self.cancel_overview_input();
-        let selected = if let Some((id, _)) = window {
-            self.scene.overview_hit(point).is_some_and(|w| w.0 == id) && self.focus_window_by_id(id)
+        let selected = if let Some(drag) = window {
+            self.scene
+                .overview_hit(point)
+                .is_some_and(|w| w.id == drag.id)
+                && self.focus_window_by_id(drag.id)
         } else {
             self.scene.overview_workspace(point) == Some(workspace)
                 && self.change_workspace(event.serial, |layout| layout.select_workspace(workspace))
@@ -213,14 +288,15 @@ impl Nagi {
             }
             Some(Press::Select {
                 start,
-                window: Some((id, offset)),
+                window: Some(drag),
                 ..
             }) => {
                 let delta = point - *start;
                 if self.scene.overview.drag.is_none() && delta.x.hypot(delta.y) < 6. {
                     return;
                 }
-                self.scene.overview.drag = Some((*id, *offset, point));
+                drag.point = point;
+                self.scene.overview.drag = Some(*drag);
                 self.update_drag_edge();
             }
             _ => return,
@@ -232,7 +308,7 @@ impl Nagi {
     // Scroll the preview, not the actual workspace selection. No timer runs
     // with a stationary drag in the interior or after the last reachable row.
     fn drag_edge(&self) -> Option<(f64, f64)> {
-        let (_, _, point) = self.scene.overview.drag?;
+        let point = self.scene.overview.drag?.point;
         let size = self.scene.bounds()?.size.to_f64();
         let speed = |p: f64, span: f64| ((p - 28.).min(0.) + (p - span + 28.).max(0.)) / 28.;
         let dx = speed(point.x, size.w);
@@ -263,7 +339,7 @@ impl Nagi {
                     .scene
                     .overview
                     .drag
-                    .and_then(|(_, _, p)| state.scene.overview_workspace(p))
+                    .and_then(|drag| state.scene.overview_workspace(drag.point))
                     .is_some_and(|ws| state.scene.pan_overview(ws, dx * 30.));
             if !vertical && !horizontal {
                 state.pointer_state.overview.edge = None;
@@ -277,5 +353,37 @@ impl Nagi {
             Ok(token) => self.pointer_state.overview.edge = Some(token),
             Err(err) => self.fail(err.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::input::{Axis, InputTime};
+
+    #[test]
+    fn overview_scroll_does_not_mix_units_axes_or_stopped_gestures() {
+        let mut controls = Controls::default();
+        let wheel = |ticks| {
+            AxisFrame::new(InputTime::from_millis(0))
+                .source(AxisSource::Wheel)
+                .v120(Axis::Vertical, ticks)
+        };
+        let finger = |value| {
+            AxisFrame::new(InputTime::from_millis(0))
+                .source(AxisSource::Finger)
+                .value(Axis::Vertical, value)
+        };
+        let mut step = |frame, shift| controls.scroll_step(frame, None, shift);
+        assert_eq!(step(wheel(100), false), None);
+        assert_eq!(step(finger(20.), false), None);
+        assert_eq!(step(finger(0.), false), None);
+        assert_eq!(step(finger(40.), false), None);
+        assert_eq!(step(finger(20.), false), Some(FocusDirection::Down));
+        assert_eq!(step(wheel(90), true), None);
+        assert_eq!(step(wheel(40), false), None);
+        assert_eq!(step(wheel(-80), false), None);
+        assert_eq!(step(wheel(-60), false), Some(FocusDirection::Up));
+        assert_eq!(step(wheel(-100), false), Some(FocusDirection::Up));
     }
 }

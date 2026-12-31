@@ -12,6 +12,15 @@ use smithay::utils::SERIAL_COUNTER;
 
 type Position = smithay::utils::Point<f64, smithay::utils::Logical>;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Drag {
+    pub id: crate::window::WindowId,
+    // Offset and pointer are in output space; retain the pressed preview's scale.
+    pub offset: Position,
+    pub point: Position,
+    pub scale: f64,
+}
+
 struct Transition {
     start: Instant,
     duration: Duration,
@@ -36,8 +45,7 @@ pub(crate) struct Overview {
     pub options: crate::config::Overview,
     pub offset_y: f64,
     pub pan: HashMap<WorkspaceId, f64>,
-    // Window, grab offset within the preview and current pointer, all in output space.
-    pub drag: Option<(crate::window::WindowId, Position, Position)>,
+    pub drag: Option<Drag>,
     open: bool,
     progress: f64,
     zooming: Option<Transition>,
@@ -143,6 +151,7 @@ impl Nagi {
                     .popup_grab
                     .as_ref()
                     .is_some_and(|grab| !grab.has_ended())
+                || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
                 || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()))
         {
             return false;
@@ -177,6 +186,9 @@ impl Nagi {
     }
 
     pub(crate) fn overview_swipe_begin(&mut self) -> bool {
+        if self.scene.overview.swipe_origin.is_some() {
+            return false;
+        }
         let open = self.scene.overview.open();
         let progress = self.scene.overview.progress;
         if !open && !self.set_overview(Some(true)) {
@@ -203,7 +215,7 @@ impl Nagi {
     }
 
     pub(crate) fn overview_swipe_end(&mut self, cancelled: bool) {
-        let Some(origin) = self.scene.overview.swipe_origin.take() else {
+        let Some(origin) = self.scene.overview.swipe_origin else {
             return;
         };
         let open = if cancelled {
@@ -212,23 +224,32 @@ impl Nagi {
             self.scene.overview.progress >= 0.5
         };
         if open {
-            self.scene
-                .overview
-                .transition(true, &self.scene.layout.options);
-            self.invalidate_placement();
-            self.request_redraw();
+            self.settle_overview_swipe();
         } else {
             self.set_overview(Some(false));
         }
     }
+
+    // A press takes over the visible overview. A late swipe end must not
+    // close it underneath the new grab.
+    pub(crate) fn settle_overview_swipe(&mut self) {
+        if self.scene.overview.swipe_origin.is_none() {
+            return;
+        }
+        self.clear_swipe_device();
+        self.scene
+            .overview
+            .transition(true, &self.scene.layout.options);
+        self.invalidate_placement();
+        self.request_redraw();
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn cancelled_swipe_returns_to_its_origin_and_dismissal_revokes_it() {
+    pub(crate) fn with_output(test: impl FnOnce(&mut Nagi)) {
         use smithay::{
             output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
             reexports::{calloop::EventLoop, wayland_server::Display},
@@ -263,28 +284,44 @@ mod tests {
         );
         state.scene.set_output(&output);
         state.scene.layout.options.animation_duration_ms = 0;
-        assert!(state.overview_swipe_begin());
-        state.overview_swipe_update(240.);
-        assert!((state.scene.overview.options.zoom..1.).contains(&state.scene.overview.scale()));
-        state.overview_swipe_end(true);
-        assert!(!state.scene.overview.visible());
-        assert!(state.overview_swipe_begin());
-        state.overview_swipe_update(240.);
-        state.overview_swipe_end(false);
-        assert!(state.scene.overview.open());
-        assert!(state.overview_swipe_begin());
-        state.overview_swipe_update(-210.);
-        state.overview_swipe_end(true);
-        assert_eq!(
-            state.scene.overview.scale(),
-            state.scene.overview.options.zoom
-        );
-        assert!(state.overview_swipe_begin());
-        state.dismiss_overview();
-        state.overview_swipe_update(300.);
-        state.overview_swipe_end(false);
-        assert!(!state.scene.overview.visible());
+        test(&mut state);
     }
+
+    #[test]
+    fn cancelled_swipe_returns_to_its_origin_and_dismissal_revokes_it() {
+        with_output(|state| {
+            assert!(state.overview_swipe_begin());
+            state.overview_swipe_update(240.);
+            assert!(!state.overview_swipe_begin());
+            assert!(
+                (state.scene.overview.options.zoom..1.).contains(&state.scene.overview.scale())
+            );
+            state.overview_swipe_end(true);
+            assert!(!state.scene.overview.visible());
+            assert!(state.overview_swipe_begin());
+            state.overview_swipe_update(240.);
+            state.overview_swipe_end(false);
+            assert!(state.scene.overview.open());
+            assert!(state.overview_swipe_begin());
+            state.overview_swipe_update(-210.);
+            state.overview_swipe_end(true);
+            assert_eq!(
+                state.scene.overview.scale(),
+                state.scene.overview.options.zoom
+            );
+            assert!(state.overview_swipe_begin());
+            state.overview_swipe_update(-240.);
+            state.settle_overview_swipe();
+            state.overview_swipe_end(false);
+            assert!(state.scene.overview.open());
+            assert!(state.overview_swipe_begin());
+            state.dismiss_overview();
+            state.overview_swipe_update(300.);
+            state.overview_swipe_end(false);
+            assert!(!state.scene.overview.visible());
+        });
+    }
+
     #[test]
     fn reverse_from_current_projection_and_stop_after_exit() {
         let mut overview = Overview::default();

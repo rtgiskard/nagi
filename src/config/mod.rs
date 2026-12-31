@@ -52,13 +52,7 @@ impl Group for Overview {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "selection" => self.selection = Some(paint::Paint::block(decoder, setting)?),
-            "zoom" => {
-                let zoom = setting.number(0.0..=0.75)?;
-                if zoom == 0.0 {
-                    return Err(setting.invalid("zoom must be greater than 0"));
-                }
-                self.zoom = zoom;
-            }
+            "zoom" => self.zoom = setting.number(0.1..=0.75)?,
             _ => return Err(setting.unknown()),
         }
         Ok(())
@@ -322,6 +316,17 @@ impl Group for Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, CursorMode};
+
+    #[test]
+    fn overview_zoom_bounds() {
+        let parse = |zoom: f64| Config::parse(format!("overview {{ zoom {zoom}; }}"));
+        for zoom in [0.1, 0.75] {
+            assert_eq!(parse(zoom).unwrap().overview.zoom, zoom);
+        }
+        for zoom in [0.099, 0.751] {
+            assert!(parse(zoom).is_err());
+        }
+    }
 
     #[test]
     fn xwayland_policy() {

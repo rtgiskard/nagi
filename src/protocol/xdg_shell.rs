@@ -179,6 +179,10 @@ impl XdgShellHandler for Nagi {
             .popups
             .grab_popup::<Self>(root, popup, &self.seat, serial)
         {
+            if self.scene.overview.open() {
+                self.settle_overview_swipe();
+                self.cancel_overview_input();
+            }
             // Retire the old keyboard grab before its pointer counterpart can
             // restore root focus or unset a submenu using the same serial.
             let keyboard = self.seat.get_keyboard().expect("keyboard device");

@@ -163,11 +163,12 @@ pub(crate) fn append_scene(
         }
     }
     if overview
-        && let Some((_, _, current)) = scene.overview.drag
-        && let Some(drop) = scene.overview_drop(current)
+        && let Some(drag) = scene.overview.drag
+        && let Some(drop) = scene.overview_drop(drag.point)
+        && let Some(marker) = drop.marker
     {
         static MARKER: LazyLock<Id> = LazyLock::new(Id::new);
-        let rect = drop.marker.to_physical_precise_round(scale);
+        let rect = marker.to_physical_precise_round(scale);
         let viewport = drop.viewport.to_physical_precise_round(scale);
         let marker = round::Border::new(
             &MARKER,

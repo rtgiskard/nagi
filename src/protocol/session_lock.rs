@@ -62,27 +62,6 @@ impl SessionLock {
         (logical.w > 0 && logical.h > 0).then(|| (logical.w as u32, logical.h as u32).into())
     }
 
-    fn try_confirm(&mut self, state: &mut Nagi) {
-        if self.locked || !self.all_outputs_cleared(state) {
-            return;
-        }
-        let Some(locker) = self.pending.take() else {
-            return;
-        };
-        self.active_lock = Some(locker.ext_session_lock().clone());
-        locker.lock();
-        self.locked = true;
-        state.focus_session_lock_surface();
-    }
-
-    fn frame_submitted(&mut self, state: &mut Nagi, output: &Output, submitted: bool) {
-        if !submitted || !self.active() {
-            return;
-        }
-        self.cleared.insert(OutputId(output.name().into()));
-        self.try_confirm(state);
-    }
-
     fn remove_output(&mut self, output: &Output) {
         let id = OutputId(output.name().into());
         self.surfaces.remove(&id);
@@ -124,23 +103,23 @@ impl Nagi {
         if !pending_dead && !active_dead {
             return;
         }
-        let was_locked = self.session_lock.locked;
-        self.session_lock.pending = None;
-        self.session_lock.locked = false;
-        self.session_lock.active_lock = None;
-        self.session_lock.surfaces.clear();
-        self.session_lock.cleared.clear();
-        if was_locked {
-            self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
-        }
-        self.invalidate_pointer();
-        self.request_redraw();
+        self.unlock();
     }
 
     pub(crate) fn session_lock_frame_submitted(&mut self, output: &Output, submitted: bool) {
-        let mut lock = std::mem::take(&mut self.session_lock);
-        lock.frame_submitted(self, output, submitted);
-        self.session_lock = lock;
+        if !submitted || self.session_lock.pending.is_none() {
+            return;
+        }
+        self.session_lock
+            .cleared
+            .insert(OutputId(output.name().into()));
+        if self.session_lock.all_outputs_cleared(self) {
+            let locker = self.session_lock.pending.take().unwrap();
+            self.session_lock.active_lock = Some(locker.ext_session_lock().clone());
+            locker.lock();
+            self.session_lock.locked = true;
+            self.focus_session_lock_surface();
+        }
     }
 
     pub(crate) fn session_lock_surface_commit(&mut self, surface: &WlSurface) {
@@ -187,10 +166,6 @@ impl Nagi {
     pub(crate) fn session_lock_output_removed(&mut self, output: &Output) {
         self.session_lock.remove_output(output);
     }
-
-    pub(crate) fn session_lock_blocked_input(&mut self) {
-        self.block_input();
-    }
 }
 
 fn all_outputs_cleared(
@@ -221,7 +196,7 @@ impl SessionLockHandler for Nagi {
         self.dismiss_overview();
         self.session_lock.cleared.clear();
         self.screencopy.cancel();
-        self.session_lock_blocked_input();
+        self.block_input();
         self.request_redraw();
     }
 
@@ -271,13 +246,7 @@ impl SessionLockHandler for Nagi {
             .as_ref()
             .is_some_and(|pending| pending.ext_session_lock() == lock);
         if pending {
-            self.session_lock.pending = None;
-            self.session_lock.active_lock = None;
-            self.session_lock.surfaces.clear();
-            self.session_lock.cleared.clear();
-            self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
-            self.invalidate_pointer();
-            self.request_redraw();
+            self.unlock();
         }
     }
 }

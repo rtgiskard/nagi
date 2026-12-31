@@ -61,8 +61,9 @@ impl Nagi {
                     .is_some_and(|mode| mode != KeyboardInteractivity::None)
                 {
                     self.dismiss_overview();
-                    self.selected_layer = Some(root.clone());
-                    self.set_keyboard_root(Some(Target::Layer(root)), serial);
+                    // Dismissal can hide a Top panel behind fullscreen again.
+                    self.selected_layer = Some(root);
+                    self.refresh_keyboard_root(serial);
                 }
             }
         }
@@ -115,6 +116,19 @@ impl Nagi {
     }
 
     pub(crate) fn focus_selection(&mut self, serial: Serial) {
+        // Navigation by shortcut or IPC must reveal the selection just like
+        // overview navigation, without disturbing other strips.
+        if self.scene.overview.open()
+            && self
+                .scene
+                .overview
+                .pan
+                .remove(&self.scene.layout.active_workspace_id())
+                .is_some()
+        {
+            self.invalidate_placement();
+            self.request_redraw();
+        }
         self.selected_layer = None;
         self.refresh_keyboard_root(serial);
     }
@@ -125,13 +139,18 @@ impl Nagi {
         }
         self.finish_window_drag();
         self.input_trigger = None;
-        self.release_popup(serial);
         let previous = self.focused_window();
         self.keyboard_root = target;
         self.desktop_changed();
         let focused = self.focused_window();
         self.scene.windows.activate(previous, focused);
-        self.restore_keyboard_root(serial);
+        // Ending a popup restores the root. Publish the new owner first so
+        // locking never briefly re-enters the old client.
+        if self.popup_grab.is_some() {
+            self.release_popup(serial);
+        } else {
+            self.restore_keyboard_root(serial);
+        }
     }
 
     pub(crate) fn restore_keyboard_root(&mut self, serial: Serial) {

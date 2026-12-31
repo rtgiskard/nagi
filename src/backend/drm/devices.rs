@@ -1,8 +1,9 @@
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyState, KeyboardKeyEvent,
-            Keycode, PointerButtonEvent, ProximityState, TabletToolButtonEvent, TabletToolEvent,
+            AbsolutePositionEvent, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
+            GestureSwipeUpdateEvent, InputEvent, KeyState, KeyboardKeyEvent, Keycode,
+            PointerButtonEvent, ProximityState, TabletToolButtonEvent, TabletToolEvent,
             TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
         },
         libinput::LibinputInputBackend as Libinput,
@@ -103,6 +104,9 @@ impl Direct {
                     InputEvent::PointerMotion { event } => event.device(),
                     InputEvent::PointerMotionAbsolute { event } => event.device(),
                     InputEvent::PointerAxis { event } => event.device(),
+                    InputEvent::GestureSwipeBegin { event } => event.device(),
+                    InputEvent::GestureSwipeUpdate { event } => event.device(),
+                    InputEvent::GestureSwipeEnd { event } => event.device(),
                     InputEvent::TouchDown { event } => event.device(),
                     InputEvent::TouchMotion { event } => event.device(),
                     InputEvent::TouchUp { event } => event.device(),
@@ -189,6 +193,7 @@ impl Nagi {
     }
 
     fn remove_device(&mut self, device: Device) {
+        self.forget_overview_device(&device);
         let devices = &mut self.direct().devices;
         devices.disabled.retain(|(d, _)| *d != device);
         devices.scroll.retain(|(d, _)| *d != device);
@@ -225,17 +230,30 @@ impl Nagi {
             InputEvent::DeviceRemoved { device } => self.remove_device(device),
             _ if !self.direct().accept_input(&event) => (),
             InputEvent::DeviceAdded { device } => self.add_device(device),
+            InputEvent::GestureSwipeBegin { event } => {
+                if event.fingers() == 4 {
+                    self.start_device_swipe(event.device());
+                }
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                if self.owns_device_swipe(&event.device()) {
+                    self.overview_swipe_update(-event.delta_y());
+                }
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                if self.owns_device_swipe(&event.device()) {
+                    self.overview_swipe_end(event.cancelled());
+                }
+            }
             InputEvent::PointerAxis { event } => {
                 let binding = self.wheel_binding::<Libinput>(&event);
+                let overview = self.scene.overview.open();
                 let scroll = &mut self.direct().devices.scroll;
-                let mut scale = None;
-                if !scroll.is_empty() {
-                    let device = event.device();
-                    scale = scroll
-                        .iter_mut()
-                        .find(|(d, _)| *d == device)
-                        .map(|(_, s)| s);
-                }
+                let device = (overview || !scroll.is_empty()).then(|| event.device());
+                let scale = scroll
+                    .iter_mut()
+                    .find(|(d, _)| Some(d) == device.as_ref())
+                    .map(|(_, s)| s);
                 if scale.as_ref().is_some_and(|s| s.factor == 0.) {
                     return;
                 }
@@ -244,7 +262,7 @@ impl Nagi {
                     scale.unwrap_or(&mut ScrollScale::default()),
                     binding,
                 );
-                self.send_axis(frame);
+                self.send_axis(frame, device);
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 if let Some(position) = self.direct().project(&event, None) {

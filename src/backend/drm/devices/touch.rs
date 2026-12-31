@@ -221,6 +221,7 @@ impl Nagi {
                 let Some(client) = hit.surface.client() else {
                     return;
                 };
+                self.settle_overview_swipe();
                 let epoch = self.scene.geometry_epoch();
                 if self.popup_grab.is_none() {
                     self.focus_input_target(hit.target, event.serial);

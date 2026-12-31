@@ -1,6 +1,6 @@
 use super::{Projection, Scene};
 use crate::layout::{DropTarget, WorkspaceId, WorkspaceView};
-use crate::window::WindowId;
+use crate::overview::Drag;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
 
 type Rect = Rectangle<f64, Logical>;
@@ -9,7 +9,7 @@ type Position = Point<f64, Logical>;
 pub(crate) struct OverviewDrop {
     pub target: DropTarget,
     pub local: Position,
-    pub marker: Rect,
+    pub marker: Option<Rect>,
     pub viewport: Rect,
 }
 
@@ -42,8 +42,14 @@ impl Strip<'_> {
         )
     }
 
-    fn contains(&self, y: f64) -> bool {
-        (self.viewport.loc.y..self.viewport.loc.y + self.viewport.size.h).contains(&y)
+    fn physical_viewport(&self, scale: f64) -> Rectangle<i32, Physical> {
+        self.viewport.to_physical_precise_round(scale)
+    }
+
+    // Use the same half-open pixel band for drawing, presses and drops.
+    fn rows(&self, scale: f64) -> std::ops::Range<f64> {
+        let rect = self.physical_viewport(scale);
+        f64::from(rect.loc.y)..f64::from(rect.loc.y + rect.size.h)
     }
 }
 
@@ -70,7 +76,12 @@ impl Scene {
             .map(move |ws| {
                 let row = ws.index as f64 - 1. - active + self.overview.offset_y;
                 let y = center.y + row * scaled.h * 1.1;
-                let pan = self.overview.pan.get(&ws.id).copied().unwrap_or(0.)
+                // A resize or reflow can shrink the range since the last pan.
+                let pan = self
+                    .overview
+                    .pan
+                    .get(&ws.id)
+                    .map_or(0., |&x| ws.preview().clamp_pan(x, size.w))
                     + if ws.active {
                         self.view_x() - self.layout.view_x()
                     } else {
@@ -91,16 +102,20 @@ impl Scene {
         };
         let width = f64::from(output.bounds.size.w) / output.scale;
         let drag = self.overview.drag;
-        if let Some((id, offset, point)) = drag
+        if let Some(Drag {
+            id,
+            offset,
+            point,
+            scale,
+        }) = drag
             && self.windows.mapped(id)
         {
-            let scale = output.scale * self.overview.scale();
             let geometry = self.windows.projected_window(id).geometry;
             if let Some(mut item) = geometry.candidate(
                 id,
-                (point - offset).downscale(self.overview.scale()),
+                (point - offset).downscale(scale),
                 0.,
-                scale,
+                output.scale * scale,
                 output.bounds,
             ) {
                 item.dragging = true;
@@ -108,14 +123,14 @@ impl Scene {
             }
         }
         for strip in self.strips() {
-            let viewport = strip.viewport.to_physical_precise_round(output.scale);
+            let viewport = strip.physical_viewport(output.scale);
             let Some(clip) = band(viewport, output.bounds) else {
                 continue;
             };
             let preview = strip.ws.preview();
             let left = strip.local(Point::default()).x;
             for (id, mut rect, floating) in preview.placements(left, left + width / strip.zoom) {
-                if drag.is_some_and(|(window, _, _)| window == id) {
+                if drag.is_some_and(|drag| drag.id == id) {
                     continue;
                 }
                 if floating {
@@ -149,8 +164,9 @@ impl Scene {
     pub(crate) fn pan_overview(&mut self, id: WorkspaceId, delta: f64) -> bool {
         let old = self.overview.pan.get(&id).copied().unwrap_or_default();
         let next = self.strips().find(|s| s.ws.id == id).map(|s| {
-            s.ws.preview()
-                .clamp_pan(old + delta, s.viewport.size.w / s.zoom)
+            let preview = s.ws.preview();
+            let width = s.viewport.size.w / s.zoom;
+            preview.clamp_pan(preview.clamp_pan(old, width) + delta, width)
         });
         let Some(next) = next.filter(|&x| x != old) else {
             return false;
@@ -160,24 +176,35 @@ impl Scene {
     }
 
     pub(crate) fn overview_workspace(&self, point: Position) -> Option<WorkspaceId> {
-        self.strips().find(|s| s.contains(point.y)).map(|s| s.ws.id)
+        let scale = self.scale();
+        let y = point.y * scale;
+        self.strips()
+            .find(|s| s.rows(scale).contains(&y))
+            .map(|s| s.ws.id)
     }
 
-    pub(crate) fn overview_hit(&self, point: Position) -> Option<(WindowId, Position)> {
-        let bounds = self.active_state()?.bounds;
-        let physical = point.to_physical(self.scale());
+    pub(crate) fn overview_hit(&self, point: Position) -> Option<Drag> {
+        let output = self.active_state()?;
+        let physical = point.to_physical(output.scale);
         let mut found = None;
         let mut test = |item: &Projection| {
             if found.is_none()
                 && item.visual.to_f64().contains(physical)
                 && item
-                    .clip(bounds)
+                    .clip(output.bounds)
                     .is_none_or(|clip| clip.to_f64().contains(physical))
             {
-                found = Some((
-                    item.id,
-                    point - item.visual.loc.to_f64().to_logical(self.scale()),
-                ));
+                let radius =
+                    self.windows.render_window(item.id).1.corner_radius * item.scale as f32;
+                if !item.accepts_root(physical, f64::from(radius), true) {
+                    return;
+                }
+                found = Some(Drag {
+                    id: item.id,
+                    point,
+                    offset: point - item.visual.loc.to_f64().to_logical(output.scale),
+                    scale: item.scale / output.scale,
+                });
             }
         };
         if !self.projection_dirty
@@ -191,6 +218,8 @@ impl Scene {
     }
 
     pub(crate) fn overview_drop(&self, point: Position) -> Option<OverviewDrop> {
+        let scale = self.scale();
+        let y = point.y * scale;
         let mut above = None;
         let mut last = None;
         for strip in self.strips() {
@@ -198,7 +227,8 @@ impl Scene {
             let local = (point - viewport.loc).downscale(strip.zoom);
             let mut gap = viewport;
             gap.size.h *= 0.08;
-            if point.y < strip.viewport.loc.y {
+            let rows = strip.rows(scale);
+            if y < rows.start {
                 let target = match above {
                     None => DropTarget::Above(strip.ws.id),
                     Some(id) => DropTarget::Between(id, strip.ws.id),
@@ -207,16 +237,25 @@ impl Scene {
                 return Some(OverviewDrop {
                     target,
                     local: (local.x, 0.).into(),
-                    marker: gap,
+                    marker: Some(gap),
                     viewport: gap,
                 });
             }
-            if strip.contains(point.y) {
-                let (target, marker) = strip.ws.preview().drop_target(strip.local(point));
+            if y < rows.end {
+                let (target, marker) = if self
+                    .overview
+                    .drag
+                    .is_some_and(|drag| self.layout.is_floating(drag.id))
+                {
+                    (DropTarget::Column(strip.ws.id, None), None)
+                } else {
+                    let (target, marker) = strip.ws.preview().drop_target(strip.local(point));
+                    (target, Some(strip.project(marker)))
+                };
                 return Some(OverviewDrop {
                     target,
                     local,
-                    marker: strip.project(marker),
+                    marker,
                     viewport,
                 });
             }
@@ -225,7 +264,7 @@ impl Scene {
             last = Some(OverviewDrop {
                 target: DropTarget::Below(strip.ws.id),
                 local: (local.x, 0.).into(),
-                marker: gap,
+                marker: Some(gap),
                 viewport: gap,
             });
         }

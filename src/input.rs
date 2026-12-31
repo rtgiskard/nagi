@@ -10,9 +10,9 @@ pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
 pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime, KeyState,
-        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, ModifiersState, keysyms},
@@ -363,20 +363,38 @@ impl Nagi {
         self.keybinds.wheel(&mods, ticks > 0.)
     }
 
-    pub(crate) fn send_axis(&mut self, scroll: Scroll) {
+    fn overview_pointer_free(&self, pointer: &PointerHandle<Self>) -> bool {
+        self.pointer_state.buttons.is_empty()
+            && self.drag.is_none()
+            && self.popup_grab.is_none()
+            && !pointer.is_grabbed()
+    }
+
+    pub(crate) fn send_axis(
+        &mut self,
+        scroll: Scroll,
+        device: Option<smithay::reexports::input::Device>,
+    ) {
         if self.session_lock_active() {
             return;
         }
         if let Some(frame) = scroll.frame {
             self.refresh_pointer();
-            if self.scene.overview.open() && self.pointer_state.hit.is_none() {
-                self.overview_axis(frame);
-                return;
-            }
             let pointer = self.seat.get_pointer().expect("pointer device");
-            pointer.axis(self, frame);
-            pointer.frame(self);
+            if self.scene.overview.open()
+                && self.pointer_state.hit.is_none()
+                && self.overview_pointer_free(&pointer)
+            {
+                self.overview_axis(frame, device);
+            } else {
+                self.pointer_state.overview.scroll = None;
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+        } else {
+            self.pointer_state.overview.scroll = None;
         }
+        // An intercepted vertical detent can share a frame with horizontal motion.
         if let Some(binding) = scroll.binding {
             self.input_trigger = None;
             self.trigger(binding);
@@ -416,8 +434,11 @@ impl Nagi {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
                 };
+                if event.state == ButtonState::Pressed {
+                    self.settle_overview_swipe();
+                }
                 if self.scene.overview.open()
-                    && self.pointer_state.buttons.is_empty()
+                    && self.overview_pointer_free(&pointer)
                     && (self.pointer_state.hit.is_none() || self.pointer_state.overview.pressed())
                 {
                     self.overview_button(&event, pointer.current_location());
@@ -486,19 +507,7 @@ impl Nagi {
             InputEvent::PointerAxis { event, .. } => {
                 let binding = self.wheel_binding::<I>(&event);
                 let scroll = axis_frame::<I>(&event, &mut self.pointer_state.scroll, binding);
-                self.send_axis(scroll);
-            }
-            InputEvent::GestureSwipeBegin { event, .. } => {
-                let pointer_free = self.seat.get_pointer().is_some_and(|p| !p.is_grabbed());
-                if event.fingers() == 4 && pointer_free && !self.pointer_state.overview.pressed() {
-                    self.overview_swipe_begin();
-                }
-            }
-            InputEvent::GestureSwipeUpdate { event, .. } => {
-                self.overview_swipe_update(-event.delta_y());
-            }
-            InputEvent::GestureSwipeEnd { event } => {
-                self.overview_swipe_end(event.cancelled());
+                self.send_axis(scroll, None);
             }
             _ => {}
         }
@@ -550,18 +559,16 @@ impl Nagi {
     }
 
     pub(crate) fn block_input(&mut self) {
-        self.cancel_key_repeat();
-        self.input_trigger = None;
+        let serial = SERIAL_COUNTER.next_serial();
+        self.refresh_keyboard_root(serial);
+        // A panel menu can own a grab even when there was no keyboard root.
+        self.release_popup(serial);
         self.finish_window_drag();
-        self.drag = None;
-        self.touch_drag_dirty = false;
         if self.direct_session() {
             self.cancel_absolute_input();
         }
-        self.keyboard_root = None;
-        self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+        self.suspend_input();
         self.pointer_state.hit = None;
-        self.pointer_state.buttons.clear();
         let pointer = self.seat.get_pointer().expect("pointer device");
         let time = InputTime::now();
         if pointer.is_grabbed() {
@@ -765,7 +772,9 @@ pub(crate) fn axis_frame<I: InputBackend>(
                 }
                 continue;
             }
-            scale.wheel = None;
+            if steps.is_some_and(|ticks| ticks != 0.) {
+                scale.wheel = None;
+            }
         }
         if let Some(amount) = event.amount(axis).or_else(|| steps.map(|s| s / 8.0)) {
             frame = frame.value(axis, amount * factor);
@@ -831,6 +840,26 @@ mod tests {
         for key in [KEY_Return, KEY_F13, KEY_t] {
             assert!(!super::reserved_key(key));
         }
+    }
+
+    #[test]
+    fn horizontal_motion_does_not_swallow_a_vertical_overview_shortcut() {
+        crate::overview::tests::with_output(|state| {
+            assert!(state.set_overview(Some(true)));
+            let frame = AxisFrame::new(InputTime::from_millis(0))
+                .source(AxisSource::Wheel)
+                .v120(Axis::Horizontal, 20);
+            state.send_axis(
+                Scroll {
+                    frame: Some(frame),
+                    binding: Some(Binding::once(crate::action::Action::SetOverview(Some(
+                        false,
+                    )))),
+                },
+                None,
+            );
+            assert!(!state.scene.overview.open());
+        });
     }
 
     #[test]

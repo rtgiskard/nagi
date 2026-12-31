@@ -1291,6 +1291,80 @@ mod tests {
     }
 
     #[test]
+    fn overview_reclamps_pan_after_columns_disappear() {
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let id = WindowId::from_raw;
+        for n in 1..=6 {
+            scene.layout.insert_window(id(n), Default::default());
+        }
+        let ws = scene.layout.active_workspace_id();
+        assert!(scene.pan_overview(ws, -1e6));
+        for n in 1..=4 {
+            scene.layout.remove_window(id(n));
+        }
+        let center = (600., 400.).into();
+        let drop = scene.overview_drop(center).unwrap();
+        assert!(
+            matches!(drop.target, crate::layout::DropTarget::Row(_, window, _) if window == id(5))
+        );
+        let marker = drop.marker.unwrap();
+        assert!(scene.pan_overview(ws, 10.));
+        let moved = scene.overview_drop(center).unwrap().marker.unwrap();
+        assert!(moved.loc.x < marker.loc.x);
+    }
+
+    #[test]
+    fn overview_press_and_drop_share_the_rounded_strip_edges() {
+        use crate::layout::DropTarget;
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let ws = scene.layout.active_workspace_id();
+        // The strip moves 1.375 physical pixels, rendered as one pixel.
+        for (offset, inside, outside) in [(0.00125, 1.1, 0.9), (-0.00125, 998.9, 999.)] {
+            scene.overview.offset_y = offset;
+            let point = (600., inside / 1.25).into();
+            assert_eq!(scene.overview_workspace(point), Some(ws));
+            assert_eq!(
+                scene.overview_drop(point).unwrap().target,
+                DropTarget::Column(ws, None)
+            );
+            let point = (600., outside / 1.25).into();
+            assert_eq!(scene.overview_workspace(point), None);
+            let gap = if offset > 0. {
+                DropTarget::Above(ws)
+            } else {
+                DropTarget::Below(ws)
+            };
+            assert_eq!(scene.overview_drop(point).unwrap().target, gap);
+        }
+    }
+
+    #[test]
+    fn floating_preview_only_marks_workspace_gaps() {
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let id = WindowId::from_raw;
+        scene.layout.insert_window(id(1), Default::default());
+        scene
+            .layout
+            .insert_floating(id(2), Default::default(), (300., 200.).into(), id(1));
+        let point = (600., 400.).into();
+        scene.overview.drag = Some(crate::overview::Drag {
+            id: id(2),
+            point,
+            offset: Point::default(),
+            scale: 1.,
+        });
+        let drop = scene.overview_drop(point).unwrap();
+        assert!(drop.marker.is_none());
+        assert_eq!(drop.local, point);
+        scene.overview.offset_y = -0.5;
+        let gap = scene.overview_drop(point).unwrap();
+        assert!(gap.marker.unwrap().contains(point));
+    }
+
+    #[test]
     fn output_geometry_and_timing_follow_attachment() {
         let mut scene = Scene::default();
         assert!(scene.output().is_none());

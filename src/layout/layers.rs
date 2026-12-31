@@ -15,7 +15,16 @@ impl LayoutState {
         self.workspace().floating_active
     }
     pub(crate) fn is_floating(&self, id: WindowId) -> bool {
-        matches!(self.workspace().find(id), Some(super::Slot::Floating(_)))
+        self.stacks
+            .values()
+            .chain(&self.detached_stack)
+            .chain([&self.default_stack])
+            .any(|stack| {
+                std::iter::once(&stack.workspace)
+                    .chain(&stack.above)
+                    .chain(&stack.below)
+                    .any(|ws| ws.floating.iter().any(|item| item.tile.id == id))
+            })
     }
 
     pub(crate) fn switch_layer(&mut self) -> bool {
@@ -159,6 +168,13 @@ mod tests {
         l.insert_floating(id(3), Limits::default(), (320., 240.).into(), id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert!(l.geometry(id(3)).is_none());
+        assert!(l.is_floating(id(3)));
+        assert!(!l.is_floating(id(1)));
+        let first = crate::output::OutputId("DP-1".into());
+        l.bind_output(first.clone());
+        l.bind_output(crate::output::OutputId("DP-2".into()));
+        assert!(l.is_floating(id(3)));
+        l.bind_output(first);
         l.switch_workspace(Up, Transfer::Focus);
         assert_eq!(l.focused_window(), Some(id(3)));
         assert_eq!(l.geometry(id(3)).unwrap().loc, (440., 280.).into());
