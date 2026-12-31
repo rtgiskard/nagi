@@ -98,6 +98,13 @@ impl Panel {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LayerUpdate {
+    pub pointer: bool,
+    pub keyboard: bool,
+    pub redraw: bool,
+}
+
 pub(crate) enum Change {
     Initial,
     Content,
@@ -148,17 +155,13 @@ impl Panel {
             && self.state.as_ref().unwrap().exclusive_zone == ExclusiveZone::DontCare
     }
 
-    fn recompute_rules(&mut self, rules: &LayerRules) -> bool {
-        let Some(state) = &self.state else {
-            return false;
-        };
+    fn recompute_rules(&mut self, rules: &LayerRules) -> Option<LayerPolicy> {
+        let state = self.state.as_ref()?;
         let policy = rules.policy(LayerMatch {
             namespace: &self.namespace,
             layer: state.layer,
         });
-        let changed = self.policy != policy;
-        self.policy = policy;
-        changed
+        Some(std::mem::replace(&mut self.policy, policy))
     }
 
     fn commit(&mut self, rules: &LayerRules) -> Option<Change> {
@@ -253,17 +256,32 @@ impl Layers {
         self.mapped().filter(move |p| &p.output == output)
     }
 
-    pub(crate) fn recompute_rules(&mut self, rules: &LayerRules) -> Vec<Output> {
-        let mut changed = Vec::new();
-        for panel in &mut self.0 {
-            if panel.recompute_rules(rules)
-                && panel.actual.is_some()
-                && !changed.contains(&panel.output)
-            {
-                changed.push(panel.output.clone());
+    pub(crate) fn reload_for(
+        &mut self,
+        output: &Output,
+        fullscreen: bool,
+        rules: &LayerRules,
+    ) -> LayerUpdate {
+        let mut change = LayerUpdate::default();
+        for panel in self.0.iter_mut().filter(|p| &p.output == output) {
+            let backdrop = panel.backdrop();
+            let Some(old) = panel.recompute_rules(rules) else {
+                continue;
+            };
+            // Hidden panels still need the new policy when they return.
+            if !panel.shown(fullscreen) {
+                continue;
             }
+            let new = panel.policy();
+            change.pointer |= backdrop != panel.backdrop();
+            change.keyboard |=
+                change.pointer || old.focus_on_type_in_overview != new.focus_on_type_in_overview;
+            change.redraw |= change.pointer
+                || old.style != new.style
+                || old.popups != new.popups
+                || old.block_out_from_capture != new.block_out_from_capture;
         }
-        changed
+        change
     }
 
     pub(super) fn visible_panel(&self, root: &WlSurface) -> Option<(&Panel, &Output)> {

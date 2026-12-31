@@ -237,7 +237,8 @@ without changing client placement or reserved space.
 `opacity` (0–1) multiplies each surface's alpha, including subsurfaces and
 popups. `popups` can apply an additional opacity multiplier and independent
 `shadow`, `corner-radius` and `background-effect` settings to popup trees.
-Opacity does not change input. Shadows use the window shadow options below
+Opacity does not change input or turn off background blur. A tree with zero
+combined opacity cannot inhibit idle. Shadows use the window shadow options below
 and require `shadow { on; }`. `corner-radius` (default 0 logical pixels)
 rounds only the shadow, not the surface or its input region. Transparent
 client margins count toward the shadow bounds.
@@ -258,7 +259,13 @@ and the output blur budget. The following options modify an active blur:
 `block-out-from "capture"` replaces each matching surface, subsurface and
 popup with an opaque black rectangle at its stacking position in both WLR
 screencopy and EXT image-copy captures. Its shadows and effects are omitted.
-Higher surfaces remain visible. This does not affect local display or input.
+The input method's candidate window follows its current parent: it is masked
+while editing this layer, not when reused by an unprotected application.
+Xray also samples private backgrounds as black. Higher surfaces remain visible.
+This does not affect local display or input.
+
+Capture restrictions accumulate. To exempt a client, use `exclude` in every
+rule that would otherwise mask it; a later rule cannot cancel protection.
 A namespace is not authenticated; this rule is not access control.
 
 `place-within-backdrop #true` puts a background surface that ignores exclusive

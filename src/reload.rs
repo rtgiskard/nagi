@@ -69,16 +69,26 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
             style |= state.scene.windows.refresh_policy(id, floating);
         }
     }
-    let layer_rules = std::mem::replace(&mut state.scene.layer_rules, config.layers);
-    if layer_rules != state.scene.layer_rules {
-        let changed_outputs = state.scene.layers.recompute_rules(&state.scene.layer_rules);
-        for output in changed_outputs {
-            if state.scene.is_active_output(&output) {
-                state.scene.invalidate_surface_input();
-                state.invalidate_pointer();
+    if state.scene.layer_rules != config.layers {
+        state.scene.layer_rules = config.layers;
+        let outputs: Vec<_> = state.scene.outputs().cloned().collect();
+        for output in &outputs {
+            let fullscreen = state.scene.fullscreen_for(output);
+            let change =
+                state
+                    .scene
+                    .layers
+                    .reload_for(output, fullscreen, &state.scene.layer_rules);
+            if change.keyboard && state.scene.is_active_output(output) {
+                if change.pointer {
+                    state.scene.invalidate_surface_input();
+                    state.invalidate_pointer();
+                }
                 state.refresh_layer_input();
             }
-            state.request_output_redraw(&output);
+            if change.redraw {
+                state.request_output_redraw(output);
+            }
         }
     }
     if reflow || style {

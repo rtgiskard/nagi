@@ -319,9 +319,13 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
         Some(Target::Layer(_))
     ));
     let rules = crate::config::Config::for_test("layers { rule { opacity 0; } }").layers;
-    scene.layers.recompute_rules(&rules);
+    let change = scene.layers.reload_for(&other, false, &rules);
+    assert!(change.redraw && !change.pointer && !change.keyboard);
     assert!(!scene.surface_visible_on(&root, |_| true));
     assert!(scene.layer_input(&root).is_some());
+    let change = scene.layers.reload_for(&other, true, &Default::default());
+    assert!(!change.redraw && !change.pointer && !change.keyboard);
+    assert!(scene.surface_visible_on(&root, |_| true));
     panel.destroy();
     peer.sync(&mut server);
     server.nagi.scene.sync_outputs();

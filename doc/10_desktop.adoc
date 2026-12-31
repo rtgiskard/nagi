@@ -197,8 +197,11 @@ row or column marker. Drop between workspaces to create one there.
 
 While browsing, the overview takes keyboard focus, not the selected application.
 Layout shortcuts still act on the selection. Enter, Escape and Super+V return
-to the selected window without undoing changes. Opening the overview alone
-does not end fullscreen or maximization.
+to the selected window without undoing changes. If a
+link:12_configuration.adoc#layer-rules[launcher takes focus on typing],
+it receives editing keys including Enter and Escape instead. Its input-method
+candidate window remains available. Use Super+V to leave the overview.
+Opening the overview alone does not end fullscreen or maximization.
 
 === Moving, resizing and floating
 
@@ -541,8 +544,8 @@ and the notification is re-armed by each subsequent input event.
 
 An idle inhibitor is effective while its surface is visible on an enabled
 output. Hidden workspaces, unmapped surfaces and powered-off outputs do not
-inhibit idle. A fully clipped subsurface or a window with zero opacity also
-does not inhibit idle. Outside the overview, popups can remain visible beyond
+inhibit idle. Neither does a fully clipped subsurface or a window, layer or
+layer popup with zero effective opacity. Outside the overview, popups can remain visible beyond
 their parent window's edges. Destroying a surface removes its inhibitors and
 restores normal idle notifications without requiring a new client connection.
 Multiple inhibitor objects for one surface are
