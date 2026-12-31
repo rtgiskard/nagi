@@ -71,7 +71,8 @@ struct Workspace {
     index: u32,
     active: bool,
     include_window: bool,
-    output: Option<String>,
+    // v1 omits the event; v2 can explicitly report a detached workspace.
+    output: Option<Value>,
 }
 
 struct Catalog {
@@ -107,7 +108,7 @@ impl Catalog {
                 self.workspace
                     .as_mut()
                     .ok_or("workspace output outside workspace")?
-                    .output = identifier;
+                    .output = Some(identifier.into());
             }
             Event::Toplevel {
                 identifier,
@@ -132,10 +133,9 @@ impl Catalog {
                         .map_err(|_| "invalid toplevel ID")?;
                     // wayland-client has decoded fixed arguments to f64 already.
                     // Only committed visual sizes are integer catalog fields.
-                    self.windows.push(json!({
+                    let mut window = json!({
                         "id": id,
                         "workspace": workspace.index,
-                        "output": workspace.output,
                         "size": [width as i32, height as i32],
                         "focused": focused,
                         "floating": flags.contains(State::Floating),
@@ -143,7 +143,11 @@ impl Catalog {
                         "maximized": flags.contains(State::Maximized),
                         "urgent": flags.contains(State::Urgent),
                         "tags": [],
-                    }));
+                    });
+                    if let Some(output) = &workspace.output {
+                        window["output"] = output.clone();
+                    }
+                    self.windows.push(window);
                 }
             }
             Event::Selection {
@@ -156,13 +160,16 @@ impl Catalog {
                         .map(|id| id.parse::<u64>())
                         .transpose()
                         .map_err(|_| "invalid selected window ID")?;
-                    self.workspaces.push(json!({
+                    let mut item = json!({
                         "active": workspace.active,
                         "index": workspace.index,
-                        "output": workspace.output,
                         "selected_window_id": selected,
                         "window_count": window_count,
-                    }));
+                    });
+                    if let Some(output) = workspace.output {
+                        item["output"] = output;
+                    }
+                    self.workspaces.push(item);
                 }
             }
             Event::Done { .. } => {
@@ -466,6 +473,26 @@ mod tests {
         catalog.event(selection(Some(42), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
         assert_eq!(catalog.into_value(), json!({"focused_window":null}));
+    }
+
+    #[test]
+    fn v1_absence_and_v2_detachment_are_distinct() {
+        for version in [1, 2] {
+            let mut catalog = Catalog::new(None);
+            catalog.event(workspace(1)).unwrap();
+            if version == 2 {
+                catalog
+                    .event(Event::WorkspaceOutput { identifier: None })
+                    .unwrap();
+            }
+            window(&mut catalog, 7, State::Focused);
+            catalog.event(selection(Some(7), 1)).unwrap();
+            catalog.event(Event::Done { serial: 1 }).unwrap();
+            let value = catalog.into_value();
+            let expected = (version == 2).then_some(&Value::Null);
+            assert_eq!(value["windows"][0].get("output"), expected);
+            assert_eq!(value["workspaces"][0].get("output"), expected);
+        }
     }
 
     #[test]

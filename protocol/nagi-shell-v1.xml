@@ -8,9 +8,10 @@
       only at done. Requests require the corresponding capability and do not
       imply that the requested change will take place.
       When desktop subscriptions are full, a root may advertise only control,
-      inspection, overview and (on DRM) diagnostics. In this case the initial
-      done follows capabilities without desktop objects or focus. Check for
-      workspaces before waiting for incremental desktop batches.
+      one-shot inspection, overview and (since version 2) output actions, plus
+      (on DRM) diagnostics. In this case the initial done follows capabilities
+      without desktop objects or focus. Check for workspaces before waiting for
+      incremental desktop batches.
     </description>
     <enum name="capability" bitfield="true">
       <entry name="workspaces" value="0x01"/>
@@ -24,7 +25,7 @@
       <entry name="control" value="0x100"/>
       <entry name="inspection" value="0x200"/>
       <entry name="diagnostics" value="0x400" summary="direct DRM session diagnostics"/>
-      <entry name="outputs" value="0x800" summary="output membership and focus" since="2"/>
+      <entry name="outputs" value="0x800" summary="output membership, focus and actions" since="2"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
