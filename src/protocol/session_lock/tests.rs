@@ -349,6 +349,9 @@ fn destroying_the_lock_role_retires_input_before_its_replacement() {
     assert_eq!(peer.events.touch, [Down, Down, Frame, Cancel]);
 
     let compositor = peer.bind::<wl_compositor::WlCompositor>();
+    let other = Output::new("other".into(), primary.physical_properties());
+    other.change_current_state(primary.current_mode(), None, None, None);
+    server.nagi.attach_secondary_output(&other);
     let replacement = compositor.create_surface(&q, ());
     let replacement_role = lock.get_lock_surface(
         &replacement,
@@ -357,9 +360,16 @@ fn destroying_the_lock_role_retires_input_before_its_replacement() {
         Sizes::default(),
     );
     peer.sync(&mut server);
+    for output in [&primary, &other] {
+        server
+            .nagi
+            .finish_frame(std::time::Instant::now(), output, &Default::default(), None);
+    }
     replacement.attach(Some(&peer.buffer()), 0, 0);
     replacement.commit();
     peer.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&primary));
+    assert!(server.nagi.scanout_settled(&other));
     server.nagi.refresh_session_lock();
     let target = server.nagi.lock_input_surface().unwrap();
     assert_eq!(keyboard.current_focus(), Some(target.clone()));

@@ -115,46 +115,34 @@ impl Layers {
             visible: false,
         });
     }
+}
 
-    fn get_mut(&mut self, root: &WlSurface) -> Option<&mut Panel> {
-        self.0.iter_mut().find(|p| p.root() == root)
-    }
-
-    pub(crate) fn tree_changed(&mut self, root: &WlSurface) -> bool {
-        let Some(panel) = self.get_mut(root) else {
-            return false;
-        };
-        panel.dirty = true;
-        panel.actual.is_some()
-    }
-
-    pub(crate) fn commit(&mut self, root: &WlSurface) -> Option<Change> {
-        let panel = self.get_mut(root)?;
-        let actual = with_renderer_surface_state(root, |s| s.surface_size()).flatten();
-        let old = panel.actual;
+impl Panel {
+    fn commit(&mut self) -> Option<Change> {
+        let actual = with_renderer_surface_state(self.root(), |s| s.surface_size()).flatten();
+        let old = self.actual;
         if old.is_some() && actual.is_none() {
-            panel.state = None;
-            panel.actual = None;
-            panel.initial = None;
+            self.state = None;
+            self.actual = None;
+            self.initial = None;
             return Some(Change::Unmap);
         }
-        let state = panel.role.with_cached_state(|s| *s);
+        let state = self.role.with_cached_state(|s| *s);
         if actual.is_some()
             && old.is_none()
-            && !panel
+            && !self
                 .initial
                 .zip(state.last_acked)
                 .is_some_and(|(initial, ack)| ack.serial >= initial)
         {
-            panel.role.shell_surface().post_error(
+            self.role.shell_surface().post_error(
                 zwlr_layer_surface_v1::Error::InvalidSurfaceState,
                 "layer buffer before initial configure acknowledgement",
             );
             return None;
         }
-        panel.actual = actual;
-        panel.dirty = true;
-        let previous = panel.state.replace(state);
+        self.actual = actual;
+        let previous = self.state.replace(state);
         if actual.is_none() {
             return Some(Change::Initial);
         }
@@ -176,7 +164,9 @@ impl Layers {
             Change::Layout
         })
     }
+}
 
+impl Layers {
     pub(crate) fn remove(&mut self, root: &WlSurface) -> Option<Output> {
         let i = self.0.iter().position(|p| p.root() == root)?;
         let panel = self.0.remove(i);
@@ -266,6 +256,27 @@ impl Layers {
 }
 
 impl Scene {
+    pub(crate) fn update_layer(
+        &mut self,
+        root: &WlSurface,
+        root_commit: bool,
+    ) -> Option<(Change, Output)> {
+        let index = self.layers.0.iter().position(|p| p.root() == root)?;
+        let panel = &mut self.layers.0[index];
+        let change = if root_commit {
+            panel.commit()?
+        } else {
+            Change::Content
+        };
+        panel.dirty = true;
+        // A fullscreen transition can precede the next membership sync.
+        let panel = &self.layers.0[index];
+        if matches!(change, Change::Content) && !panel.shown(self.fullscreen_for(&panel.output)) {
+            return None;
+        }
+        Some((change, panel.output.clone()))
+    }
+
     pub(crate) fn layer_output(&self, root: &WlSurface) -> Option<&Output> {
         self.layers
             .0

@@ -266,18 +266,7 @@ impl Nagi {
         self.cleanup_popup_grab();
         if let Some(root) = root {
             self.leave_surface_tree(surface);
-            self.popup_tree_changed(&root);
-        }
-    }
-
-    fn popup_tree_changed(&mut self, root: &WlSurface) {
-        let redraw = if let Some(id) = self.scene.windows.id_for_surface(root) {
-            self.update_window_tree(id)
-        } else {
-            self.layer_tree_changed(root)
-        };
-        if redraw {
-            self.request_redraw();
+            self.child_tree_changed(&root);
         }
     }
 
@@ -299,7 +288,7 @@ impl Nagi {
                 self.leave_surface_tree(surface);
             }
         }
-        self.popup_tree_changed(root);
+        self.child_tree_changed(root);
     }
 
     pub(crate) fn dismiss_window_popups(&mut self, id: WindowId) {

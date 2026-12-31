@@ -1,5 +1,5 @@
 use crate::{
-    protocol::ime::tests::{Events, Server},
+    protocol::ime::tests::{Events, Peer, Server},
     scene::Target,
 };
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
@@ -9,7 +9,7 @@ use wayland_client::{
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
-    zwlr_layer_surface_v1::{Anchor, Event, ZwlrLayerSurfaceV1},
+    zwlr_layer_surface_v1::{Anchor, Event, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 delegate_noop!(Events: ignore ZwlrLayerShellV1);
@@ -27,6 +27,55 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
             panel.ack_configure(serial);
         }
     }
+}
+
+#[test]
+fn background_panel_content_only_wakes_its_output_when_shown() {
+    let (mut server, mut peer, _) = Server::new();
+    let other = Output::new("other".into(), server.output.physical_properties());
+    other.change_current_state(server.output.current_mode(), None, None, None);
+    server.nagi.attach_secondary_output(&other);
+    let target = server.nagi.scene.output_id(&other).unwrap().clone();
+    let q = peer.queue.handle();
+    let shell = peer.bind::<ZwlrLayerShellV1>();
+    let surface = peer
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let panel = shell.get_layer_surface(&surface, None, Layer::Top, "bar".into(), &q, ());
+    panel.set_size(128, 64);
+    surface.commit();
+    peer.sync(&mut server);
+    let paint = |server: &mut Server, peer: &mut Peer| {
+        surface.attach(Some(&peer.buffer()), 0, 0);
+        surface.damage(0, 0, 128, 64);
+        surface.commit();
+        peer.sync(server);
+    };
+    paint(&mut server, &mut peer);
+    let check = |server: &mut Server, peer: &mut Peer, shown| {
+        for output in [&server.output, &other] {
+            server
+                .nagi
+                .finish_frame(std::time::Instant::now(), output, &Default::default(), None);
+        }
+        paint(server, peer);
+        assert_eq!(!server.nagi.scanout_settled(&server.output), shown);
+        assert!(server.nagi.scanout_settled(&other));
+    };
+    check(&mut server, &mut peer, true);
+    server.nagi.scene.sync_outputs();
+    peer.editor(&mut server);
+    assert!(server.nagi.execute_action(crate::action::Action::SetMode(
+        crate::window::Mode::Fullscreen,
+        Some(true)
+    )));
+    assert!(server.nagi.switch_output(&target));
+    // Current policy wins even before the panel has received leave.
+    check(&mut server, &mut peer, false);
+    panel.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    surface.commit();
+    peer.sync(&mut server);
+    check(&mut server, &mut peer, true);
 }
 
 #[test]

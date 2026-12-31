@@ -205,7 +205,7 @@ impl CompositorHandler for Nagi {
         if is_sync_subsurface(surface) {
             return;
         }
-        let redraw = if let Some(id) = self.scene.windows.id_for_surface(surface) {
+        if let Some(id) = self.scene.windows.id_for_surface(surface) {
             match self.commit_window(id, surface) {
                 WindowCommit::Callbacks(output) => {
                     #[cfg(feature = "benchmark")]
@@ -217,15 +217,9 @@ impl CompositorHandler for Nagi {
                     }
                     return;
                 }
-                WindowCommit::Mapped => {
-                    if let Some(output) = self.scene.stable_window_output(id).cloned() {
-                        self.request_output_redraw(&output);
-                        false
-                    } else {
-                        self.scene.affects_frame(id)
-                    }
-                }
-                WindowCommit::Unmapped { was_mapped } => was_mapped,
+                WindowCommit::Mapped => self.redraw_window(id),
+                WindowCommit::Unmapped { was_mapped: true } => self.request_redraw(),
+                WindowCommit::Unmapped { was_mapped: false } => {}
             }
         } else {
             let role = get_role(surface);
@@ -235,11 +229,15 @@ impl CompositorHandler for Nagi {
                 super::ime::PopupCommit::Tree
             };
             on_commit_buffer_handler::<Self>(surface);
-            let delta = match role {
-                Some(XDG_POPUP_ROLE) => {
-                    self.handle_popup_commit(surface);
-                    None
+            match role {
+                Some(SUBSURFACE_ROLE | XDG_POPUP_ROLE) => {
+                    if role == Some(XDG_POPUP_ROLE) {
+                        self.handle_popup_commit(surface);
+                    }
+                    self.child_tree_changed(&tree_root(surface));
                 }
+                Some(INPUT_POPUP_SURFACE_ROLE) => self.input_popup_commit(surface, popup),
+                Some(LAYER_SURFACE_ROLE) => self.layer_tree_changed(surface, true),
                 Some(CURSOR_IMAGE_ROLE | super::TABLET_CURSOR_ROLE) => {
                     with_states(surface, |states| {
                         if let Some(delta) = states
@@ -259,42 +257,33 @@ impl CompositorHandler for Nagi {
                             image.hotspot.y = image.hotspot.y.saturating_sub(delta.y);
                         }
                     });
-                    None
+                    if self.scene.overlay_changed(surface, None) {
+                        self.request_active_redraw();
+                    }
                 }
-                Some(DND_ICON_ROLE) => with_states(surface, |states| {
-                    states
-                        .cached_state
-                        .get::<SurfaceAttributes>()
-                        .current()
-                        .buffer_delta
-                        .take()
-                }),
-                _ => None,
-            };
-            let root = tree_root(surface);
-            if self.session_lock.output_for_root(&root).is_some() {
-                true
-            } else if let Some(id) = self.scene.windows.id_for_surface(&root) {
-                self.update_window_tree(id)
-            } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
-                self.input_popup_commit(&root, popup);
-                false
-            } else if get_role(&root) == Some(LAYER_SURFACE_ROLE) {
-                if root.as_ref() == surface {
-                    self.commit_layer(surface)
-                } else {
-                    self.layer_tree_changed(&root)
+                Some(DND_ICON_ROLE) => {
+                    let delta = with_states(surface, |states| {
+                        states
+                            .cached_state
+                            .get::<SurfaceAttributes>()
+                            .current()
+                            .buffer_delta
+                            .take()
+                    });
+                    if self.scene.overlay_changed(surface, delta) {
+                        self.request_active_redraw();
+                    }
                 }
-            } else {
-                self.scene.overlay_changed(&root, delta)
+                _ => {
+                    if let Some(output) = self.session_lock.output_for_root(surface).cloned() {
+                        self.request_output_redraw(&output);
+                    }
+                }
             }
-        };
+        }
         // A synchronized child can unmap and remap in successive parent
         // commits before the next input refresh.
         self.refresh_touch_contacts();
-        if redraw {
-            self.request_redraw();
-        }
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
@@ -368,20 +357,25 @@ impl Nagi {
             let count = &states.data_map.get::<SubsurfaceCount>().unwrap().0;
             count.set(count.get() - 1);
         });
-        let root = tree_root(parent);
-        if let Some(id) = self.scene.windows.id_for_surface(&root) {
-            if self.update_window_tree(id) {
-                self.request_redraw();
-            }
-        } else if get_role(&root) == Some(INPUT_POPUP_SURFACE_ROLE) {
-            self.input_popup_commit(&root, super::ime::PopupCommit::Tree);
-        } else if self.session_lock.output_for_root(&root).is_some()
-            || self.layer_tree_changed(&root)
-            || self.scene.overlay_changed(&root, None)
-        {
-            self.request_redraw();
-        }
+        self.child_tree_changed(&tree_root(parent));
         self.refresh_touch_contacts();
+    }
+
+    pub(super) fn child_tree_changed(&mut self, root: &WlSurface) {
+        if let Some(id) = self.scene.windows.id_for_surface(root) {
+            self.update_window_tree(id);
+        } else if let Some(output) = self.session_lock.output_for_root(root).cloned() {
+            self.request_output_redraw(&output);
+        } else {
+            match get_role(root) {
+                Some(INPUT_POPUP_SURFACE_ROLE) => {
+                    self.input_popup_commit(root, super::ime::PopupCommit::Tree)
+                }
+                Some(LAYER_SURFACE_ROLE) => self.layer_tree_changed(root, false),
+                _ if self.scene.overlay_changed(root, None) => self.request_active_redraw(),
+                _ => {}
+            }
+        }
     }
 }
 

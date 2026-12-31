@@ -52,26 +52,27 @@ impl WlrLayerShellHandler for Nagi {
 }
 
 impl Nagi {
-    pub(super) fn commit_layer(&mut self, root: &WlSurface) -> bool {
-        let Some(change) = self.scene.layers.commit(root) else {
-            return false;
+    pub(super) fn layer_tree_changed(&mut self, root: &WlSurface, root_commit: bool) {
+        let Some((change, output)) = self.scene.update_layer(root, root_commit) else {
+            return;
         };
         match change {
             LayerChange::Initial => {
-                if let Some(output) = self.scene.layer_output(root).cloned() {
-                    self.scene.arrange_layers_for(&output);
-                }
-                false
+                self.scene.arrange_layers_for(&output);
             }
-            LayerChange::Content => self.layer_tree_changed(root),
+            LayerChange::Content => {
+                if self.scene.is_active_output(&output) {
+                    self.scene.invalidate_surface_input();
+                    self.invalidate_pointer();
+                }
+                self.request_output_redraw(&output);
+            }
             LayerChange::Layout | LayerChange::Unmap => {
                 if matches!(change, LayerChange::Unmap) {
                     self.retire_layer(root);
                 }
-                if let Some(output) = self.scene.layer_output(root).cloned() {
-                    self.layers_changed(&output);
-                }
-                true
+                self.layers_changed(&output);
+                self.request_redraw();
             }
         }
     }
@@ -111,21 +112,5 @@ impl Nagi {
             self.invalidate_pointer();
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
-    }
-
-    pub(super) fn layer_tree_changed(&mut self, root: &WlSurface) -> bool {
-        if !self.scene.layers.tree_changed(root) {
-            return false;
-        }
-        if self
-            .scene
-            .layer_output(root)
-            .is_some_and(|o| !self.scene.is_active_output(o))
-        {
-            return true;
-        }
-        self.scene.invalidate_surface_input();
-        self.invalidate_pointer();
-        self.scene.layer_input(root).is_some()
     }
 }

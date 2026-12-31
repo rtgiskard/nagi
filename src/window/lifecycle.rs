@@ -429,10 +429,9 @@ impl Nagi {
         }
     }
 
-    fn window_input_changed(&mut self, id: WindowId) -> bool {
-        let redraw = self.scene.affects_frame(id);
+    fn window_input_changed(&mut self, id: WindowId) {
         // A stationary pointer can have an implicit grab outside the viewport.
-        if redraw
+        if self.scene.affects_frame(id)
             || self
                 .seat
                 .get_pointer()
@@ -440,10 +439,17 @@ impl Nagi {
         {
             self.invalidate_pointer();
         }
-        redraw
     }
 
-    pub(crate) fn update_window_tree(&mut self, id: WindowId) -> bool {
+    pub(crate) fn redraw_window(&mut self, id: WindowId) {
+        if let Some(output) = self.scene.stable_window_output(id).cloned() {
+            self.request_output_redraw(&output);
+        } else if self.scene.affects_frame(id) {
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_window_tree(&mut self, id: WindowId) {
         let state = self
             .scene
             .windows
@@ -451,14 +457,15 @@ impl Nagi {
             .get_mut(&id)
             .expect("registered window");
         if !matches!(state.mapping, Mapping::Mapped) {
-            return false;
+            return;
         }
         let old = state.geometry;
         state.refresh_geometry(true);
         let geometry = state.geometry;
         let was_candidate = state.render_candidate.get();
         self.window_geometry_changed(id, old, geometry, was_candidate);
-        self.window_input_changed(id)
+        self.window_input_changed(id);
+        self.redraw_window(id);
     }
 
     fn window_geometry_changed(

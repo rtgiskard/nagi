@@ -585,6 +585,18 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
     ));
     let second = app.editor(&mut server);
     let second_surface = server.nagi.keyboard_root_surface().unwrap();
+    let q = app.queue.handle();
+    let child = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let sub = app
+        .bind::<wl_subcompositor::WlSubcompositor>()
+        .get_subsurface(&child, &root, &q, ());
+    sub.set_desync();
+    child.attach(Some(&app.buffer()), 0, 0);
+    child.commit();
+    root.commit();
+    app.sync(&mut server);
     server.nagi.scene.sync_outputs();
     for (output, surface) in [(&server.output, &first), (&other, &second_surface)] {
         server
@@ -596,7 +608,6 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
             .nagi
             .finish_frame(Instant::now(), output, &presented(surface), None);
     }
-    let q = app.queue.handle();
     let pending = app
         .bind::<wl_compositor::WlCompositor>()
         .create_surface(&q, ());
@@ -623,6 +634,22 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
         .nagi
         .finish_frame(Instant::now(), &server.output, &presented(&first), None);
     assert!(server.nagi.scanout_settled(&server.output));
+    child.attach(Some(&app.buffer()), 0, 0);
+    child.damage(0, 0, 128, 64);
+    child.commit();
+    app.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&server.output));
+    assert!(server.nagi.scanout_settled(&other));
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &presented(&first), None);
+    sub.destroy();
+    app.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&server.output));
+    assert!(server.nagi.scanout_settled(&other));
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &presented(&first), None);
     root.attach(None, 0, 0);
     root.commit();
     app.sync(&mut server);
