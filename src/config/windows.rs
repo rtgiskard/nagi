@@ -1,10 +1,6 @@
-use miette::{IntoDiagnostic, Result};
-use regex_automata::{
-    Input,
-    dfa::{Automaton, StartKind, dense},
-    nfa::thompson,
-};
+use miette::Result;
 
+use super::Pattern;
 use super::decode::{Decoder, Setting, duplicate, error, string};
 use super::paint::Paint;
 use crate::window::Tag;
@@ -309,7 +305,7 @@ impl FocusRingRule {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct ShadowRule {
+pub(super) struct ShadowRule {
     enabled: Option<bool>,
     softness: Option<f32>,
     spread: Option<f32>,
@@ -318,7 +314,28 @@ struct ShadowRule {
 }
 
 impl ShadowRule {
-    fn apply(&self, shadow: &mut Shadow) {
+    pub(super) fn decode(decoder: &mut Decoder, setting: Setting<'_>) -> Result<Self> {
+        let nodes = setting.group()?;
+        if nodes.is_empty() {
+            return Err(setting.invalid("expected a decoration setting"));
+        }
+        let mut shadow = Self::default();
+        let mut enabled = decoration_toggle();
+        decoder.visit(nodes, |_, item| {
+            match item.name() {
+                "on" | "off" => shadow.enabled = enabled(item)?,
+                "softness" => shadow.softness = Some(item.number(0.0..=1000.0)? as f32),
+                "spread" => shadow.spread = Some(item.number(0.0..=1000.0)? as f32),
+                "offset" => shadow.offset = Some(shadow_offset(item)?),
+                "color" => shadow.color = Some(item.parse()?),
+                _ => return Err(item.unknown()),
+            }
+            Ok(())
+        });
+        Ok(shadow)
+    }
+
+    pub(super) fn apply(&self, shadow: &mut Shadow) {
         shadow.enabled = self.enabled.unwrap_or(shadow.enabled);
         shadow.softness = self.softness.unwrap_or(shadow.softness);
         shadow.spread = self.spread.unwrap_or(shadow.spread);
@@ -372,7 +389,8 @@ impl Rule {
                 "opacity" => rule.opacity = Some(item.number(0.0..=1.0)? as f32),
                 "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
                 "clip-to-geometry" => rule.clip_to_geometry = Some(item.switch()?),
-                "border" | "focus-ring" | "shadow" => rule.decoration(decoder, item)?,
+                "border" | "focus-ring" => rule.decoration(decoder, item)?,
+                "shadow" => rule.shadow = Some(ShadowRule::decode(decoder, item)?),
                 "open" => rule.open(decoder, item)?,
                 _ => return Err(item.unknown()),
             }
@@ -448,18 +466,7 @@ impl Rule {
         if nodes.is_empty() {
             return Err(setting.invalid("expected a decoration setting"));
         }
-        let mut toggle = None;
-        let mut enabled = |item: Setting<'_>| {
-            if let Some(first) = toggle.replace(item.span()) {
-                return Err(duplicate(
-                    first,
-                    item.span(),
-                    "conflicting settings `on` and `off`".into(),
-                ));
-            }
-            item.flag()?;
-            Ok(Some(item.name() == "on"))
-        };
+        let mut enabled = decoration_toggle();
         let length = |item: Setting<'_>| item.number(0.0..=1000.0).map(|v| Some(v as f32));
         match setting.name() {
             "border" => {
@@ -495,23 +502,24 @@ impl Rule {
                     Ok(())
                 });
             }
-            "shadow" => {
-                let shadow = self.shadow.insert(ShadowRule::default());
-                decoder.visit(nodes, |_, item| {
-                    match item.name() {
-                        "on" | "off" => shadow.enabled = enabled(item)?,
-                        "softness" => shadow.softness = length(item)?,
-                        "spread" => shadow.spread = length(item)?,
-                        "offset" => shadow.offset = Some(shadow_offset(item)?),
-                        "color" => shadow.color = Some(item.parse()?),
-                        _ => return Err(item.unknown()),
-                    }
-                    Ok(())
-                });
-            }
             _ => return Err(setting.unknown()),
         }
         Ok(())
+    }
+}
+
+fn decoration_toggle() -> impl FnMut(Setting<'_>) -> Result<Option<bool>> {
+    let mut toggle = None;
+    move |item| {
+        if let Some(first) = toggle.replace(item.span()) {
+            return Err(duplicate(
+                first,
+                item.span(),
+                "conflicting settings `on` and `off`".into(),
+            ));
+        }
+        item.flag()?;
+        Ok(Some(item.name() == "on"))
     }
 }
 
@@ -599,50 +607,6 @@ fn add_selector(setting: Setting<'_>, selectors: &mut Vec<Selector>) -> Result<(
     }
     selectors.push(selector);
     Ok(())
-}
-
-#[derive(Debug)]
-struct Pattern {
-    source: Box<str>,
-    dfa: dense::DFA<Vec<u32>>,
-}
-
-impl PartialEq for Pattern {
-    fn eq(&self, other: &Self) -> bool {
-        self.source == other.source
-    }
-}
-
-impl Pattern {
-    fn compile(entry: &kdl::KdlEntry) -> Result<Box<Self>> {
-        let source = string(entry)?;
-        // Build only the forward DFA. Matching needs no captures, scratch cache or allocation.
-        const LIMIT: usize = 4 * 1024 * 1024;
-        let dfa = dense::Builder::new()
-            .thompson(thompson::Config::new().nfa_size_limit(Some(LIMIT)))
-            .configure(
-                dense::Config::new()
-                    .start_kind(StartKind::Unanchored)
-                    .dfa_size_limit(Some(LIMIT))
-                    .determinize_size_limit(Some(LIMIT)),
-            )
-            .build(source)
-            .into_diagnostic()
-            .map_err(|err| error(entry.span(), format!("invalid regular expression: {err:#}")))?;
-        Ok(Box::new(Self {
-            source: source.into(),
-            dfa,
-        }))
-    }
-
-    fn matches(&self, value: Option<&str>) -> bool {
-        value.is_some_and(|text| {
-            self.dfa
-                .try_search_fwd(&Input::new(text).earliest(true))
-                .expect("unanchored DFA without quit bytes")
-                .is_some()
-        })
-    }
 }
 
 #[cfg(test)]

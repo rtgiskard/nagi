@@ -210,7 +210,15 @@ impl Nagi {
         }
         let layer = self.scene.exclusive_layer().cloned();
         if layer.is_none() && self.scene.overview.open() {
-            self.set_keyboard_root(None, serial);
+            // A new match must wait for its own initiating key, not inherit
+            // input from a launcher that disappeared or lost eligibility.
+            if self.scene.overview.launcher.is_some()
+                && self.scene.overview.launcher.as_ref() != self.scene.overview_launcher()
+            {
+                self.scene.overview.launcher = None;
+            }
+            let target = self.scene.overview.launcher.clone().map(Target::Layer);
+            self.set_keyboard_root(target, serial);
             return;
         }
         if layer.is_some() {

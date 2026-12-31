@@ -16,7 +16,7 @@ use smithay::{
 
 use super::FrameElement;
 
-struct CropShader(GlesTexProgram);
+pub(super) struct CropShader(pub(super) GlesTexProgram);
 
 pub(crate) fn init_crop_shader(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
     let program = renderer.compile_custom_texture_shader(
@@ -174,11 +174,17 @@ fn project_opaque(
         .collect()
 }
 
-pub(crate) struct Surface(WaylandSurfaceRenderElement<GlesRenderer>);
+pub(crate) struct Surface(pub(super) WaylandSurfaceRenderElement<GlesRenderer>);
+
+impl From<WaylandSurfaceRenderElement<GlesRenderer>> for Surface {
+    fn from(surface: WaylandSurfaceRenderElement<GlesRenderer>) -> Self {
+        Self(surface)
+    }
+}
 
 impl From<WaylandSurfaceRenderElement<GlesRenderer>> for FrameElement {
     fn from(surface: WaylandSurfaceRenderElement<GlesRenderer>) -> Self {
-        Self::Surface(Surface(surface))
+        Self::Surface(surface.into())
     }
 }
 

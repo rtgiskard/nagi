@@ -46,6 +46,7 @@ pub(crate) struct Overview {
     pub offset_y: f64,
     pub pan: HashMap<WorkspaceId, f64>,
     pub drag: Option<Drag>,
+    pub launcher: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     open: bool,
     progress: f64,
     zooming: Option<Transition>,
@@ -77,6 +78,9 @@ impl Overview {
     fn transition(&mut self, open: bool, options: &LayoutConfig) {
         self.swipe_origin = None;
         self.open = open;
+        if !open {
+            self.launcher = None;
+        }
         let distance = (f64::from(open) - self.progress).abs();
         if distance == 0. || options.animation_duration_ms == 0 {
             if open {

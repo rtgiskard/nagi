@@ -6,6 +6,7 @@ mod shadow;
 mod surface;
 
 use crate::config::paint::Paint;
+use crate::config::windows::Shadow;
 pub(crate) use blur::init_blur_shader;
 pub(crate) use cursor::PhysicalCursorElement;
 pub(crate) use round::init_round_shaders;
@@ -72,6 +73,15 @@ fn stroke(
 
 pub(crate) use surface::init_crop_shader;
 
+// Keep private elements intact for local rendering, but identify the entire
+// layer tree (including its effects) before any capture pass samples it.
+render_elements! {
+    pub(crate) PrivateElement<=GlesRenderer>;
+    Surface=surface::Surface,
+    Shadow=shadow::Shadow,
+    Blur=blur::Blur,
+}
+
 render_elements! {
     pub(crate) FrameElement<=GlesRenderer>;
     Surface=surface::Surface,
@@ -79,6 +89,7 @@ render_elements! {
     Border = round::Border,
     Shadow = shadow::Shadow,
     Blur = blur::Blur,
+    Private = PrivateElement,
     Default=PhysicalCursorElement,
 }
 
@@ -116,7 +127,8 @@ fn import_tree(
         &SurfaceData,
         Rectangle<i32, Physical>,
     ),
-) {
+) -> Option<Rectangle<i32, Physical>> {
+    let mut bounds = None;
     crate::scene::visit_tree(root, origin, scale, |surface, states, area, rect| {
         match WaylandSurfaceRenderElement::from_surface(
             renderer,
@@ -126,12 +138,18 @@ fn import_tree(
             opacity,
             Kind::Unspecified,
         ) {
-            Ok(Some(element)) => push(element, states, area),
+            Ok(Some(element)) => {
+                if surface == root {
+                    bounds = Some(area);
+                }
+                push(element, states, area);
+            }
             Ok(None) => {}
             Err(error) => eprintln!("nagi: failed to import surface: {error}"),
         }
         None::<()>
     });
+    bounds
 }
 
 fn append_tree(
@@ -144,6 +162,80 @@ fn append_tree(
 ) {
     import_tree(renderer, root, origin, scale, opacity, |element, _, _| {
         elements.push(element.into());
+    });
+}
+
+fn make_shadow(
+    root: &WlSurface,
+    area: Rectangle<i32, Physical>,
+    radius: f32,
+    style: &Shadow,
+    opacity: f32,
+    scale: f64,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> Option<shadow::Shadow> {
+    if !style.enabled || opacity == 0. || style.color.0[3] == 0. {
+        return None;
+    }
+    let [x, y] = style.offset.map(|v| (f64::from(v) * scale).round() as i32);
+    shadow::Shadow::new(
+        Id::from(root).namespaced(0),
+        area,
+        radius,
+        shadow::ShadowStyle {
+            softness: style.softness * scale as f32,
+            spread: style.spread * scale as f32,
+            offset: (x, y).into(),
+            color: premultiplied(style.color, opacity),
+        },
+        clip,
+    )
+}
+
+fn append_panel(
+    panel: &crate::scene::Panel,
+    layers: &mut blur::Layers<'_>,
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<FrameElement>,
+    scale: f64,
+) {
+    let policy = panel.policy();
+    let private = policy.block_out_from_capture;
+    panel.trees(scale, |root, origin| {
+        let (opacity, radius, shadow, effect) = if root == panel.root() {
+            (
+                policy.opacity,
+                policy.corner_radius,
+                &policy.shadow,
+                &policy.background_effect,
+            )
+        } else {
+            let popup = &policy.popups;
+            (
+                policy.opacity * popup.opacity,
+                popup.corner_radius,
+                &popup.shadow,
+                &popup.background_effect,
+            )
+        };
+        let area =
+            layers.append_tree(renderer, elements, root, origin, opacity, (effect, private))?;
+        if let Some(shadow) = make_shadow(
+            root,
+            area,
+            radius * scale as f32,
+            shadow,
+            opacity,
+            scale,
+            None,
+        ) {
+            elements.push(if private {
+                FrameElement::Private(PrivateElement::Shadow(shadow))
+            } else {
+                FrameElement::Shadow(shadow)
+            });
+        }
+        None::<()>
     });
 }
 
@@ -190,10 +282,7 @@ pub(crate) fn append_scene(
         }
     }
     for panel in scene.panels_for(output, true) {
-        panel.trees(scale, |root, origin| {
-            layers.append_tree(renderer, elements, root, origin);
-            None::<()>
-        });
+        append_panel(panel, &mut layers, renderer, elements, scale);
     }
     if overview
         && let Some(drag) = scene.overview.drag
@@ -267,34 +356,38 @@ pub(crate) fn append_scene(
             } else {
                 append_tree(renderer, elements, root, origin, scale, opacity);
             }
-            if item.policy.shadow.enabled {
-                let offset = Point::from((
-                    (f64::from(item.policy.shadow.offset[0]) * scale).round() as i32,
-                    (f64::from(item.policy.shadow.offset[1]) * scale).round() as i32,
-                ));
-                let shadow = shadow::Shadow::new(
-                    Id::from(root).namespaced(0),
-                    clip,
-                    radius,
-                    shadow::ShadowStyle {
-                        softness: item.policy.shadow.softness * scale as f32,
-                        spread: item.policy.shadow.spread * scale as f32,
-                        offset,
-                        color: premultiplied(item.policy.shadow.color, opacity),
-                    },
-                    item.clip,
-                );
-                elements.extend(shadow.map(FrameElement::Shadow));
-            }
+            let shadow = make_shadow(
+                root,
+                clip,
+                radius,
+                &item.policy.shadow,
+                opacity,
+                scale,
+                item.clip,
+            );
+            elements.extend(shadow.map(FrameElement::Shadow));
             None
         });
     }
+    let mut background_start = None;
+    let mut has_backdrop = false;
     for panel in scene.panels_for(output, false) {
-        panel.trees(scale, |root, origin| {
-            layers.append_tree(renderer, elements, root, origin);
-            None::<()>
-        });
+        if panel.is_background() {
+            background_start.get_or_insert(elements.len());
+            if panel.backdrop() {
+                has_backdrop = true;
+                continue;
+            }
+        }
+        append_panel(panel, &mut layers, renderer, elements, scale);
     }
+    if has_backdrop {
+        for panel in scene.panels_for(output, false).filter(|p| p.backdrop()) {
+            append_panel(panel, &mut layers, renderer, elements, scale);
+        }
+    }
+    let start = background_start.unwrap_or(elements.len());
+    layers.finish(elements, start, background(scene, output));
 }
 
 #[cfg(test)]

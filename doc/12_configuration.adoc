@@ -194,6 +194,83 @@ the desktop. This does not change output scale or application sizes.
 outline uses the window's active focus-ring style even when the desktop ring
 is off. See <<gradients,gradients>> for the outline and drag insertion hint.
 
+[[layer-rules]]
+== Layer rules
+
+Use `layers` for Layer Shell clients such as panels, launchers, notifications
+and wallpapers. `namespace` is a regular expression against the client-supplied
+namespace, not an application ID. `layer` matches the committed `background`,
+`bottom`, `top` or `overlay` layer. Names in this example depend on the client.
+
+[source,kdl]
+----
+layers {
+    rule {
+        match namespace="^waybar$" layer="top"
+        opacity 0.95
+        popups {
+            opacity 0.9
+            corner-radius 6
+            shadow { on; }
+        }
+    }
+    rule {
+        match namespace="^launcher$"
+        focus-on-type-in-overview #true
+        corner-radius 10
+        shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
+        background-effect { blur #true; xray #true; noise 0.03; saturation 1.2; }
+    }
+    rule { match namespace="^notifications$"; block-out-from "capture"; }
+    rule { match namespace="^wallpaper$"; place-within-backdrop #true; }
+}
+----
+
+All conditions in a `match` must hold. Multiple `match` entries are alternatives;
+without one, the rule matches all layers. Any matching `exclude` vetoes that
+rule. Later rules override only the fields they specify, including individual
+shadow and effect settings. Reload and committed layer changes reapply the rules
+without changing client placement or reserved space.
+
+=== Appearance and menus
+
+`opacity` (0–1) multiplies each surface's alpha, including subsurfaces and
+popups. `popups` can apply an additional opacity multiplier and independent
+`shadow`, `corner-radius` and `background-effect` settings to popup trees.
+Opacity does not change input. Shadows use the window shadow options below
+and require `shadow { on; }`. `corner-radius` (default 0 logical pixels)
+rounds only the shadow, not the surface or its input region. Transparent
+client margins count toward the shadow bounds.
+
+In `background-effect`, omit `blur` to follow the
+link:10_desktop.adoc#background-blur[client's blur request]. `blur #false`
+suppresses it. `blur #true` also blurs surfaces without a requested region,
+using the whole surface in that case. Effects are subject to renderer support
+and the output blur budget. The following options modify an active blur:
+
+* `xray #true` samples background-layer surfaces behind the target instead of
+  intervening application windows and panels.
+* `saturation` sets color intensity (0 for grayscale, 1 for normal color).
+* `noise` adds stable grain (0–1, default 0).
+
+=== Capture and overview
+
+`block-out-from "capture"` replaces each matching surface, subsurface and
+popup with an opaque black rectangle at its stacking position in both WLR
+screencopy and EXT image-copy captures. Its shadows and effects are omitted.
+Higher surfaces remain visible. This does not affect local display or input.
+A namespace is not authenticated; this rule is not access control.
+
+`place-within-backdrop #true` puts a background surface that ignores exclusive
+zones (zone −1) behind other backgrounds, including in the overview. It no
+longer receives input. Other layers and zones are unaffected.
+
+`focus-on-type-in-overview #true` lets the first unbound printable key in the
+overview focus the topmost eligible launcher and reach it as input. The
+launcher must already be mapped on the active output and request `on-demand`
+keyboard interaction. It can relinquish focus by committing `none`. Use a
+bound overview toggle to exit while the launcher handles editing keys.
+
 == Window rules
 
 [source,kdl]

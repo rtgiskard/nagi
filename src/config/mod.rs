@@ -2,6 +2,7 @@ mod decode;
 mod drm;
 pub(crate) mod input;
 mod keybinds;
+pub(crate) mod layers;
 pub(crate) mod layout;
 pub(crate) mod outputs;
 pub(crate) mod paint;
@@ -13,7 +14,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use decode::{Decoder, Diagnostics, Group, Setting};
+use decode::{Decoder, Diagnostics, Group, Setting, error, string};
+use miette::IntoDiagnostic;
+use regex_automata::{
+    Input,
+    dfa::{Automaton, StartKind, dense},
+    nfa::thompson,
+};
 
 pub(crate) use drm::CursorMode;
 
@@ -26,11 +33,56 @@ pub(crate) struct Config {
     pub keybinds: crate::input::Keybinds,
     pub workspaces: Workspaces,
     pub windows: windows::Windows,
+    pub layers: layers::Layers,
     pub layout: layout::LayoutConfig,
     pub outputs: outputs::Outputs,
     pub drm: drm::DrmConfig,
     pub cursor: CursorConfig,
     pub overview: Overview,
+}
+
+#[derive(Debug)]
+struct Pattern {
+    source: Box<str>,
+    dfa: dense::DFA<Vec<u32>>,
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Pattern {
+    fn compile(entry: &kdl::KdlEntry) -> miette::Result<Box<Self>> {
+        let source = string(entry)?;
+        // Build only the forward DFA. Matching needs no captures, scratch cache or allocation.
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let dfa = dense::Builder::new()
+            .thompson(thompson::Config::new().nfa_size_limit(Some(LIMIT)))
+            .configure(
+                dense::Config::new()
+                    .start_kind(StartKind::Unanchored)
+                    .dfa_size_limit(Some(LIMIT))
+                    .determinize_size_limit(Some(LIMIT)),
+            )
+            .build(source)
+            .into_diagnostic()
+            .map_err(|err| error(entry.span(), format!("invalid regular expression: {err:#}")))?;
+        Ok(Box::new(Self {
+            source: source.into(),
+            dfa,
+        }))
+    }
+
+    fn matches(&self, value: Option<&str>) -> bool {
+        value.is_some_and(|text| {
+            self.dfa
+                .try_search_fwd(&Input::new(text).earliest(true))
+                .expect("unanchored DFA without quit bytes")
+                .is_some()
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -311,6 +363,7 @@ impl Group for Config {
             "keybinds" => decoder.group(setting, &mut self.keybinds),
             "workspaces" => decoder.group(setting, &mut self.workspaces),
             "windows" => self.windows.decode(decoder, setting),
+            "layers" => self.layers.decode(decoder, setting),
             "layout" => decoder.group(setting, &mut self.layout),
             "outputs" => self.outputs.decode(decoder, setting),
             "drm" => decoder.group(setting, &mut self.drm),

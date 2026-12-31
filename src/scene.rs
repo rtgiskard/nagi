@@ -1,7 +1,7 @@
 mod ime;
 pub(crate) use ime::PopupChange;
 mod layers;
-pub(crate) use layers::Change as LayerChange;
+pub(crate) use layers::{Change as LayerChange, Panel};
 mod outputs;
 mod overlay;
 mod overview;
@@ -233,6 +233,7 @@ pub(crate) struct Scene {
     pub windows: WindowRegistry,
     pub(crate) overview: Overview,
     pub(crate) layers: layers::Layers,
+    pub(crate) layer_rules: crate::config::layers::Layers,
     input_popup: Option<ime::InputPopup>,
     outputs: OutputRegistry,
     cursor: Option<overlay::Overlay>,

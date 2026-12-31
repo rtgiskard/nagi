@@ -448,8 +448,9 @@ requested region is blurred; use a translucent surface to see the effect.
 Ordinary application windows and lock surfaces do not receive this effect.
 
 Specify the region in surface-local logical coordinates and commit the
-surface. A null region or destruction of the effect object removes the blur
-on the next commit. The effect is optional: Nagi can skip excessively complex
+surface. A null region or destruction of the effect object removes the client
+request on the next commit. link:12_configuration.adoc#layer-rules[Layer rules]
+can force or suppress blur. Nagi can skip excessively complex
 regions or additional effects when an output's blur budget is exhausted.
 
 [[screencopy]]

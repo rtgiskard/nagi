@@ -1,6 +1,7 @@
 mod placement;
 
 use super::{Hit, Scene, SurfaceMapping, Target, surfaces};
+use crate::config::layers::{LayerMatch, LayerPolicy, Layers as LayerRules};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{PopupManager, utils::with_surfaces_surface_tree},
@@ -11,7 +12,7 @@ use smithay::{
     },
     utils::{Logical, Physical, Point, Rectangle, Serial, Size},
     wayland::shell::wlr_layer::{
-        KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState as State,
+        ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState as State,
     },
 };
 
@@ -23,6 +24,8 @@ pub(crate) struct Layers(Vec<Panel>);
 pub(crate) struct Panel {
     output: Output,
     role: LayerSurface,
+    namespace: String,
+    policy: LayerPolicy,
     // No state before the first commit or between unmap and remap.
     state: Option<State>,
     initial: Option<Serial>,
@@ -103,10 +106,12 @@ pub(crate) enum Change {
 }
 
 impl Layers {
-    pub(crate) fn insert(&mut self, role: LayerSurface, output: Output) {
+    pub(crate) fn insert(&mut self, role: LayerSurface, output: Output, namespace: String) {
         self.0.push(Panel {
             output,
+            namespace,
             role,
+            policy: LayerPolicy::default(),
             state: None,
             initial: None,
             actual: None,
@@ -118,7 +123,36 @@ impl Layers {
 }
 
 impl Panel {
-    fn commit(&mut self) -> Option<Change> {
+    pub(crate) fn policy(&self) -> &LayerPolicy {
+        &self.policy
+    }
+
+    pub(crate) fn is_background(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|s| s.layer == Layer::Background)
+    }
+
+    pub(crate) fn backdrop(&self) -> bool {
+        self.policy.place_within_backdrop
+            && self.is_background()
+            && self.state.as_ref().unwrap().exclusive_zone == ExclusiveZone::DontCare
+    }
+
+    fn recompute_rules(&mut self, rules: &LayerRules) -> bool {
+        let Some(state) = &self.state else {
+            return false;
+        };
+        let policy = rules.policy(LayerMatch {
+            namespace: &self.namespace,
+            layer: state.layer,
+        });
+        let changed = self.policy != policy;
+        self.policy = policy;
+        changed
+    }
+
+    fn commit(&mut self, rules: &LayerRules) -> Option<Change> {
         let actual = with_renderer_surface_state(self.root(), |s| s.surface_size()).flatten();
         let old = self.actual;
         if old.is_some() && actual.is_none() {
@@ -143,6 +177,9 @@ impl Panel {
         }
         self.actual = actual;
         let previous = self.state.replace(state);
+        if previous.is_none_or(|s| s.layer != state.layer) {
+            self.recompute_rules(rules);
+        }
         if actual.is_none() {
             return Some(Change::Initial);
         }
@@ -207,6 +244,19 @@ impl Layers {
         self.mapped().filter(move |p| &p.output == output)
     }
 
+    pub(crate) fn recompute_rules(&mut self, rules: &LayerRules) -> Vec<Output> {
+        let mut changed = Vec::new();
+        for panel in &mut self.0 {
+            if panel.recompute_rules(rules)
+                && panel.actual.is_some()
+                && !changed.contains(&panel.output)
+            {
+                changed.push(panel.output.clone());
+            }
+        }
+        changed
+    }
+
     pub(super) fn visible_panel(&self, root: &WlSurface) -> Option<(&Panel, &Output)> {
         self.0
             .iter()
@@ -264,7 +314,7 @@ impl Scene {
         let index = self.layers.0.iter().position(|p| p.root() == root)?;
         let panel = &mut self.layers.0[index];
         let change = if root_commit {
-            panel.commit()?
+            panel.commit(&self.layer_rules)?
         } else {
             Change::Content
         };
@@ -380,6 +430,9 @@ impl Scene {
     pub(super) fn panel_hit(&self, above: bool, position: Point<f64, Logical>) -> Option<Hit> {
         let scale = self.scale();
         self.panels(above).find_map(|panel| {
+            if panel.backdrop() {
+                return None;
+            }
             panel.trees(scale, |root, origin| {
                 surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
                     Hit::at(surface, states, area, dst, position, scale, || {
@@ -398,6 +451,9 @@ impl Scene {
     ) -> Option<SurfaceMapping> {
         let output = self.output()?;
         let panel = self.layers.mapped_for(output).find(|p| p.root() == root)?;
+        if panel.backdrop() {
+            return None;
+        }
         if !panel.shown(self.fullscreen_for(output)) {
             return previous;
         }
@@ -407,6 +463,17 @@ impl Scene {
                 (s == surface).then(|| SurfaceMapping::new(area, dst, scale))
             })
         })
+    }
+
+    pub(crate) fn overview_launcher(&self) -> Option<&WlSurface> {
+        self.panels(true)
+            .chain(self.panels(false))
+            .find(|p| {
+                p.policy.focus_on_type_in_overview
+                    && !p.backdrop()
+                    && p.state.unwrap().keyboard_interactivity == KeyboardInteractivity::OnDemand
+            })
+            .map(Panel::root)
     }
 
     pub(crate) fn exclusive_layer(&self) -> Option<&WlSurface> {
@@ -419,7 +486,7 @@ impl Scene {
         let output = self.output()?;
         self.layers
             .mapped_for(output)
-            .find(|p| p.root() == root && p.shown(self.fullscreen_for(output)))
+            .find(|p| p.root() == root && !p.backdrop() && p.shown(self.fullscreen_for(output)))
             .map(|p| p.state.unwrap().keyboard_interactivity)
     }
 

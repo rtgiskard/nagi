@@ -23,8 +23,8 @@ impl WlrLayerShellHandler for Nagi {
         &mut self,
         surface: LayerSurface,
         requested: Option<WlOutput>,
-        _: Layer,
-        _: String,
+        _layer: Layer,
+        namespace: String,
     ) {
         let output = match requested {
             Some(resource) => self.scene.outputs().find(|o| o.owns(&resource)),
@@ -37,7 +37,7 @@ impl WlrLayerShellHandler for Nagi {
         super::set_tree_scale(surface.wl_surface(), || {
             Some(output.current_scale().fractional_scale())
         });
-        self.scene.layers.insert(surface, output);
+        self.scene.layers.insert(surface, output, namespace);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
@@ -111,6 +111,18 @@ impl Nagi {
             self.scene.invalidate_surface_input();
             self.invalidate_pointer();
             self.request_output_redraw(output);
+        }
+        self.refresh_layer_input();
+    }
+
+    pub(crate) fn refresh_layer_input(&mut self) {
+        if let Some(InputTrigger::Client {
+            target: Target::Layer(root),
+            ..
+        }) = &self.input_trigger
+            && self.scene.layer_input(root).is_none()
+        {
+            self.input_trigger = None;
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
     }

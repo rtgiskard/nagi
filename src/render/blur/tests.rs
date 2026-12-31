@@ -12,7 +12,14 @@ render_elements! {
 
 fn effect(id: &Id, mask: Mask, output: Area) -> Item {
     let bounds = mask.bounds();
-    Item::Layer(FrameElement::Blur(Blur::new(id, mask, bounds, output, 1.)))
+    Item::Layer(FrameElement::Blur(Blur::new(
+        id,
+        mask,
+        bounds,
+        output,
+        1.,
+        BackgroundEffect::default(),
+    )))
 }
 
 fn block(id: &Id, area: Area, commit: usize) -> Item {

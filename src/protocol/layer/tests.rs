@@ -2,10 +2,13 @@ use crate::{
     protocol::ime::tests::{Events, Peer, Server},
     scene::Target,
 };
-use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::{
+    backend::input::{InputTime, KeyState, Keycode},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
-    protocol::{wl_compositor, wl_output},
+    protocol::{wl_compositor, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -27,6 +30,169 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
             panel.ack_configure(serial);
         }
     }
+}
+
+#[test]
+fn only_committed_layer_changes_affect_capture_and_backdrop_input() {
+    let (mut server, mut peer, _) = Server::new();
+    server.nagi.scene.layer_rules = crate::config::Config::for_test(
+        r#"layers {
+            rule { match layer=background namespace="^wall$"; place-within-backdrop; block-out-from "capture"; }
+        }"#,
+    ).layers;
+    let q = peer.queue.handle();
+    let surface = peer
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let panel = peer.bind_version::<ZwlrLayerShellV1>(2).get_layer_surface(
+        &surface,
+        None,
+        Layer::Top,
+        "wall".into(),
+        &q,
+        (),
+    );
+    panel.set_size(128, 64);
+    surface.commit();
+    peer.sync(&mut server);
+    surface.attach(Some(&peer.buffer()), 0, 0);
+    surface.commit();
+    peer.sync(&mut server);
+    let state = |server: &Server| {
+        let scene = &server.nagi.scene;
+        let p = scene.layers.mapped().next().unwrap();
+        (
+            p.policy().block_out_from_capture,
+            p.backdrop(),
+            scene.layer_input(p.root()).is_some(),
+        )
+    };
+    panel.set_layer(Layer::Background);
+    peer.sync(&mut server);
+    assert_eq!(state(&server), (false, false, true));
+    surface.commit();
+    peer.sync(&mut server);
+    assert_eq!(state(&server), (true, false, true));
+    panel.set_exclusive_zone(-1);
+    surface.commit();
+    peer.sync(&mut server);
+    assert_eq!(state(&server), (true, true, false));
+    panel.set_layer(Layer::Overlay);
+    surface.commit();
+    peer.sync(&mut server);
+    assert_eq!(state(&server), (false, false, true));
+}
+
+fn launcher(server: &mut Server, peer: &mut Peer) -> (wl_surface::WlSurface, ZwlrLayerSurfaceV1) {
+    server.nagi.scene.layer_rules = crate::config::Config::for_test(
+        r#"layers {
+            rule { match namespace="^launcher$"; focus-on-type-in-overview; }
+        }"#,
+    )
+    .layers;
+    let q = peer.queue.handle();
+    peer.bind::<wl_seat::WlSeat>().get_keyboard(&q, ());
+    let surface = peer
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let panel = peer.bind::<ZwlrLayerShellV1>().get_layer_surface(
+        &surface,
+        None,
+        Layer::Top,
+        "launcher".into(),
+        &q,
+        (),
+    );
+    panel.set_size(128, 64);
+    panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    peer.sync(server);
+    surface.attach(Some(&peer.buffer()), 0, 0);
+    surface.commit();
+    peer.sync(server);
+    assert!(server.nagi.set_overview(Some(true)));
+    (surface, panel)
+}
+
+fn key(server: &mut Server, code: u32, state: KeyState) {
+    server
+        .nagi
+        .process_keyboard_event(Keycode::from(code + 8), state, InputTime::now());
+}
+
+fn tap(server: &mut Server, code: u32) {
+    key(server, code, KeyState::Pressed);
+    key(server, code, KeyState::Released);
+}
+
+#[test]
+fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
+    use crate::input::{Chord, Key};
+    use smithay::input::keyboard::keysyms;
+
+    let (mut server, mut peer, _) = Server::new();
+    peer.editor(&mut server);
+    let editor = server.nagi.keyboard_root_surface();
+    let (_surface, _panel) = launcher(&mut server, &mut peer);
+    server.nagi.keybinds.insert(
+        Chord::new(&Default::default(), Key::Symbol(keysyms::KEY_x)),
+        Some(crate::action::Action::SetOverview(Some(false))),
+        false,
+        std::time::Duration::ZERO,
+    );
+    tap(&mut server, 14); // Backspace
+    key(&mut server, 29, KeyState::Pressed); // Ctrl+A
+    tap(&mut server, 30);
+    key(&mut server, 29, KeyState::Released);
+    key(&mut server, 42, KeyState::Pressed); // Shift
+    assert!(server.nagi.keyboard_root_surface().is_none());
+    tap(&mut server, 30);
+    key(&mut server, 42, KeyState::Released);
+    tap(&mut server, 14);
+    tap(&mut server, 28); // Return belongs to the launcher now.
+    peer.sync(&mut server);
+    assert!(server.nagi.scene.overview.open());
+    assert_eq!(
+        peer.events.entered_keys.as_deref(),
+        Some(42u32.to_ne_bytes().as_slice())
+    );
+    assert_eq!(peer.events.keys, [30, 30, 42, 14, 14, 28, 28]);
+    tap(&mut server, 45); // Bound X closes overview, including its release.
+    peer.sync(&mut server);
+    assert!(!server.nagi.scene.overview.open());
+    assert_eq!(server.nagi.keyboard_root_surface(), editor);
+    assert_eq!(peer.events.keys, [30, 30, 42, 14, 14, 28, 28]);
+    assert!(server.nagi.set_overview(Some(true)));
+    assert!(server.nagi.keyboard_root_surface().is_none());
+    tap(&mut server, 45);
+    assert!(!server.nagi.scene.overview.open());
+}
+
+#[test]
+fn overview_launcher_loses_focus_on_unmap_and_exclusive_takeover() {
+    let (mut server, mut peer, _) = Server::new();
+    let (surface, _panel) = launcher(&mut server, &mut peer);
+    tap(&mut server, 30);
+    assert!(matches!(server.nagi.keyboard_root, Some(Target::Layer(_))));
+    surface.attach(None, 0, 0);
+    surface.commit();
+    peer.sync(&mut server);
+    assert!(server.nagi.scene.overview.open());
+    assert!(server.nagi.keyboard_root_surface().is_none());
+    tap(&mut server, 30);
+    assert!(server.nagi.keyboard_root_surface().is_none());
+    assert!(server.nagi.set_overview(Some(false)));
+    let (surface, panel) = launcher(&mut server, &mut peer);
+    tap(&mut server, 30);
+    panel.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    surface.commit();
+    peer.sync(&mut server);
+    assert!(!server.nagi.scene.overview.open());
+    assert!(matches!(server.nagi.keyboard_root, Some(Target::Layer(_))));
+    panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    peer.sync(&mut server);
+    assert!(server.nagi.keyboard_root_surface().is_none());
 }
 
 #[test]

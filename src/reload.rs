@@ -69,6 +69,18 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
             style |= state.scene.windows.refresh_policy(id, floating);
         }
     }
+    let layer_rules = std::mem::replace(&mut state.scene.layer_rules, config.layers);
+    if layer_rules != state.scene.layer_rules {
+        let changed_outputs = state.scene.layers.recompute_rules(&state.scene.layer_rules);
+        for output in changed_outputs {
+            if state.scene.is_active_output(&output) {
+                state.scene.invalidate_surface_input();
+                state.invalidate_pointer();
+                state.refresh_layer_input();
+            }
+            state.request_output_redraw(&output);
+        }
+    }
     if reflow || style {
         state.all_layouts_changed();
     } else {

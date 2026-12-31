@@ -276,9 +276,16 @@ impl Peer {
     where
         Events: Dispatch<P, ()>,
     {
+        self.bind_version(1)
+    }
+
+    pub(crate) fn bind_version<P: Proxy + 'static>(&self, version: u32) -> P
+    where
+        Events: Dispatch<P, ()>,
+    {
         self.registry.bind(
             self.events.globals[P::interface().name],
-            1,
+            version,
             &self.queue.handle(),
             (),
         )

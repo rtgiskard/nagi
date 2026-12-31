@@ -1,6 +1,12 @@
-use std::ptr;
+use std::{cell::OnceCell, ptr};
 
+use super::{FrameElement, PrivateElement};
+use smithay::backend::renderer::{
+    element::{Element, Kind, render_elements, solid::SolidColorRenderElement},
+    utils::CommitCounter,
+};
 use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
+use smithay::utils::Scale;
 use smithay::wayland::shm;
 use smithay::{
     backend::{
@@ -14,6 +20,63 @@ use smithay::{
     output::{Output, WeakOutput},
     utils::{Physical, Rectangle, Size, Transform},
 };
+
+render_elements! {
+    CaptureElement<='a, GlesRenderer>;
+    Visible = &'a FrameElement,
+    Mask = SolidColorRenderElement,
+    Blur = super::blur::Blur,
+}
+
+// Only geometry changes affect the black replacement. Content commits stay
+// private, and toggling privacy changes identity even at identical geometry.
+fn mask(surface: &impl Element, scale: Scale<f64>) -> SolidColorRenderElement {
+    SolidColorRenderElement::new(
+        surface.id().namespaced(2),
+        surface.geometry(scale),
+        CommitCounter::default(),
+        [0., 0., 0., 1.],
+        Kind::Unspecified,
+    )
+}
+
+struct CaptureScene<'a> {
+    display: &'a [FrameElement],
+    elements: OnceCell<Option<Vec<CaptureElement<'a>>>>,
+}
+
+impl<'a> CaptureScene<'a> {
+    fn filtered(&self, output: &Output, start: usize) -> Option<&[CaptureElement<'a>]> {
+        self.elements
+            .get_or_init(|| {
+                if !self
+                    .display
+                    .iter()
+                    .any(|e| matches!(e, FrameElement::Private(_)))
+                {
+                    return None;
+                }
+                let scale = output.current_scale().fractional_scale().into();
+                let mut elements = Vec::with_capacity(self.display.len());
+                for element in self.display {
+                    elements.push(match element {
+                        FrameElement::Private(PrivateElement::Surface(surface)) => {
+                            CaptureElement::Mask(mask(surface, scale))
+                        }
+                        FrameElement::Private(_) => continue,
+                        FrameElement::Blur(blur) => match blur.for_capture() {
+                            Some(filtered) => CaptureElement::Blur(filtered),
+                            None => CaptureElement::Visible(element),
+                        },
+                        _ => CaptureElement::Visible(element),
+                    });
+                }
+                Some(elements)
+            })
+            .as_deref()
+            .map(|items| &items[start..])
+    }
+}
 
 pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
     matches!(
@@ -45,7 +108,7 @@ pub(crate) struct Batch<'a> {
     pub output: &'a Output,
     background: [f32; 4],
     renderer: &'a mut GlesRenderer,
-    elements: &'a [super::FrameElement],
+    scene: CaptureScene<'a>,
     cursor_count: usize,
     textures: [Option<GlesTexture>; 2],
     // Only the most recent readback, regardless of the number of requests.
@@ -62,7 +125,7 @@ impl<'a> Batch<'a> {
     pub(crate) fn new(
         output: &'a Output,
         renderer: &'a mut GlesRenderer,
-        elements: &'a [super::FrameElement],
+        elements: &'a [FrameElement],
         cursor_count: usize,
         background: [f32; 4],
     ) -> Self {
@@ -70,7 +133,10 @@ impl<'a> Batch<'a> {
             output,
             background,
             renderer,
-            elements,
+            scene: CaptureScene {
+                display: elements,
+                elements: OnceCell::new(),
+            },
             cursor_count,
             textures: [None, None],
             pixels: None,
@@ -111,8 +177,13 @@ impl<'a> Batch<'a> {
             })
         });
         if check {
-            let elements = &self.elements[self.start(cursor)..];
-            let (damage, _) = base.tracker.damage_output(1, elements)?;
+            let start = self.start(cursor);
+            let (damage, _) = match self.scene.filtered(self.output, start) {
+                Some(items) => base.tracker.damage_output(1, items)?,
+                None => base
+                    .tracker
+                    .damage_output(1, &self.scene.display[start..])?,
+            };
             if !damage
                 .is_some_and(|rects| region.is_none_or(|r| rects.iter().any(|d| d.overlaps(r))))
             {
@@ -136,18 +207,19 @@ impl<'a> Batch<'a> {
         baseline: Option<&mut OutputDamageTracker>,
     ) -> crate::Result<()> {
         let start = self.start(cursor);
-        let elements = &self.elements[start..];
         let slot = &mut self.textures[usize::from(start != 0)];
         // Sharing pixels never shares damage history. Damage-only updates
         // don't refresh Smithay's effect cache, so render blur on scratch.
+        let display = &self.scene.display[start..];
+        let filtered = self.scene.filtered(self.output, start);
         let mut baseline = baseline;
-        if let Some(tracker) = baseline.take_if(|_| {
-            slot.is_some()
-                || elements
-                    .iter()
-                    .any(|e| matches!(e, super::FrameElement::Blur(_)))
-        }) {
-            tracker.damage_output(0, elements)?;
+        if let Some(tracker) = baseline
+            .take_if(|_| slot.is_some() || display.iter().any(Element::is_framebuffer_effect))
+        {
+            match filtered {
+                Some(items) => tracker.damage_output(0, items)?,
+                None => tracker.damage_output(0, display)?,
+            };
         }
         if let Some(pixels) = &self.pixels
             && pixels.start == start
@@ -180,7 +252,18 @@ impl<'a> Batch<'a> {
                     &mut scratch
                 }
             };
-            tracker.render_output(self.renderer, &mut target, 0, elements, self.background)?;
+            match filtered {
+                Some(items) => {
+                    tracker.render_output(self.renderer, &mut target, 0, items, self.background)?
+                }
+                None => tracker.render_output(
+                    self.renderer,
+                    &mut target,
+                    0,
+                    display,
+                    self.background,
+                )?,
+            };
         }
         let region = Rectangle::new(
             (rect.loc.x, rect.loc.y).into(),
@@ -205,12 +288,7 @@ impl<'a> Batch<'a> {
 /// Copy tightly packed XRGB/ARGB pixels into a client SHM buffer, honoring its
 /// offset and stride. Rendering is deliberately kept outside this helper so
 /// the caller can bind an independent capture target.
-pub(crate) fn copy_shm_pixels(
-    buffer: &WlBuffer,
-    width: i32,
-    height: i32,
-    pixels: &[u8],
-) -> crate::Result<()> {
+fn copy_shm_pixels(buffer: &WlBuffer, width: i32, height: i32, pixels: &[u8]) -> crate::Result<()> {
     if width <= 0 || height <= 0 {
         return Err("invalid capture size".into());
     }
@@ -249,14 +327,64 @@ pub(crate) fn copy_shm_pixels(
                 return Ok(());
             }
             for y in 0..rows {
-                ptr::copy_nonoverlapping(
-                    pixels.as_ptr().add(y * row_len),
-                    pool.add(offset + y * stride),
-                    row_len,
-                );
+                let destination = pool.add(offset + y * stride);
+                ptr::copy_nonoverlapping(pixels.as_ptr().add(y * row_len), destination, row_len);
             }
         }
         Ok(())
     })??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use smithay::backend::renderer::element::solid::SolidColorBuffer;
+
+    #[test]
+    fn rotated_capture_keeps_mask_damage_in_output_coordinates() {
+        // A 120x80 buffer rotated a quarter turn has a tall 80x120 output.
+        // The mask is below the untransformed buffer's last row.
+        let scale = Scale::from(1.25);
+        let mut tracker = OutputDamageTracker::new((120, 80), scale, Transform::_90);
+        let buffer = SolidColorBuffer::new((16, 8), [1., 0., 0., 1.]);
+        let surface =
+            SolidColorRenderElement::from_buffer(&buffer, (10, 95), scale, 1., Kind::Unspecified);
+        let private = mask(&surface, scale);
+        tracker.damage_output(0, &[surface]).unwrap();
+        let damage = tracker.damage_output(1, &[private]).unwrap().0.unwrap();
+        assert!(damage.iter().any(|r| r.contains((29, 104))));
+        assert!(!damage.iter().any(|r| r.contains((95, 10))));
+    }
+
+    #[test]
+    fn private_content_is_stable_but_moving_or_revealing_it_damages_capture() {
+        let scale = Scale::from(1.5);
+        let mut tracker = OutputDamageTracker::new((100, 100), scale, Transform::Normal);
+        let mut buffer = SolidColorBuffer::new((8, 6), [1., 0., 0., 0.5]);
+        let surface = |buffer: &SolidColorBuffer, x| {
+            SolidColorRenderElement::from_buffer(buffer, (x, 5), scale, 1., Kind::Unspecified)
+        };
+        let first = mask(&surface(&buffer, 2), scale);
+        assert_eq!(
+            first.geometry(scale),
+            Rectangle::new((2, 5).into(), (12, 9).into())
+        );
+        assert_eq!(first.color(), [0., 0., 0., 1.].into());
+        tracker.damage_output(0, &[first]).unwrap();
+
+        buffer.set_color([0., 1., 0., 1.]);
+        let unchanged = mask(&surface(&buffer, 2), scale);
+        assert!(tracker.damage_output(1, &[unchanged]).unwrap().0.is_none());
+
+        let revealed = surface(&buffer, 40);
+        let moved = mask(&revealed, scale);
+        assert_ne!(revealed.id(), moved.id());
+        let damage = tracker.damage_output(1, &[moved]).unwrap().0.unwrap();
+        for x in [2, 40] {
+            assert!(damage.iter().any(|area| area.contains((x, 5))));
+        }
+        assert!(tracker.damage_output(1, &[revealed]).unwrap().0.is_some());
+    }
 }

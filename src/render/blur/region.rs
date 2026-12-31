@@ -6,10 +6,11 @@ use smithay::{
     wayland::compositor::{RectangleKind, RegionAttributes},
 };
 
-use super::Area;
+use super::{Area, BackgroundEffect};
 
 // The usual rectangular panel needs no heap allocation. More complex masks
 // remain disjoint so overlapping wl_region.add operations never blend twice.
+#[derive(Clone)]
 pub(super) enum Mask {
     Rect(Area),
     Parts(Vec<Area>),
@@ -69,9 +70,12 @@ impl Mask {
     }
 
     // A commit that changes only the region need not have any buffer damage.
-    pub(super) fn commit(&self, scale: f64) -> CommitCounter {
+    pub(super) fn commit(&self, scale: f64, policy: BackgroundEffect) -> CommitCounter {
         let mut key = DefaultHasher::new();
         scale.to_bits().hash(&mut key);
+        policy.xray.hash(&mut key);
+        policy.saturation.to_bits().hash(&mut key);
+        policy.noise.to_bits().hash(&mut key);
         for r in self.rects() {
             [r.loc.x, r.loc.y, r.size.w, r.size.h].hash(&mut key);
         }

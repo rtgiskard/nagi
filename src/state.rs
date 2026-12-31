@@ -147,6 +147,7 @@ impl Nagi {
             scene: {
                 let mut scene = Scene::default();
                 scene.overview.options = config.overview;
+                scene.layer_rules = std::mem::take(&mut config.layers);
                 scene
             },
             pointer_state: PointerState::default(),
