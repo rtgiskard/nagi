@@ -402,11 +402,18 @@ one-shot queries and actions can still use
 link:92_nagi_wayland_protocol.adoc#_security_and_resource_limits[additional connections].
 Reconnect to get the current state; there is no event history to replay.
 
-== Primary selection
+== Clipboard and primary selection
 
 In applications that support Wayland primary selection, select text and
 middle-click in another window to paste it. This selection is independent
-of the regular clipboard. Nagi does not keep a copy after the source exits.
+of the regular clipboard. Nagi keeps no history. To keep data after the
+source exits, run a clipboard manager inside the session.
+
+Nagi supports `ext-data-control-v1` and `wlr-data-control-v1` (version 2
+for primary selection). Any client connected to the Wayland display can
+use these protocols to read, monitor, replace or clear selections without
+keyboard focus or a permission prompt. Only give trusted clients access to
+the display.
 
 [[desktop-layers]]
 == Panels, backgrounds and launchers

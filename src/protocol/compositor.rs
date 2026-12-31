@@ -7,7 +7,10 @@ use smithay::{
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         backend::ClientId,
-        protocol::{wl_buffer, wl_data_device, wl_seat, wl_surface, wl_surface::WlSurface},
+        protocol::{
+            wl_buffer, wl_data_device, wl_data_source::WlDataSource, wl_seat, wl_surface,
+            wl_surface::WlSurface,
+        },
     },
     wayland::{
         Dispatch2, GlobalDispatch2,
@@ -61,6 +64,22 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        // Keep the actual source for cancellation and disconnects. Smithay's
+        // new_selection callback exposes MIME types but not the resource.
+        if let Some(wl_data_device::Request::SetSelection { source, .. }) =
+            (&request as &dyn Any).downcast_ref::<wl_data_device::Request>()
+        {
+            if state
+                .seat
+                .get_keyboard()
+                .is_some_and(|keyboard| keyboard.client_of_object_has_focus(&resource.id()))
+            {
+                state
+                    .selections
+                    .set_clipboard(handle, &state.seat, source.as_ref());
+            }
+            return;
+        }
         // Smithay passes only the source (not origin) for non-local drags.
         // Reject before it assigns an icon role or registers the source.
         if let Some(wl_data_device::Request::StartDrag {
@@ -102,6 +121,9 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
                 get_parent(child).map(|parent| (child, parent))
             });
         data.destroyed(state, client, resource);
+        if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
+            state.selection_source_destroyed(source.id());
+        }
         if ((data as &dyn Any).is::<InputMethodPopupSurfaceUserData>()
             && state
                 .scene

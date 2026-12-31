@@ -19,7 +19,7 @@ mod xdg_shell;
 #[cfg(any(test, feature = "benchmark"))]
 pub(crate) use client::ClientState;
 pub(crate) use client::DeferredFocus;
-pub(crate) use primary::PrimarySelection;
+pub(crate) use primary::Selections;
 
 use offer::CheckedSource;
 use std::{
@@ -49,12 +49,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
-        selection::{
-            SelectionHandler,
-            data_device::{
-                DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
-            },
-        },
+        selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
     },
 };
 
@@ -88,8 +83,7 @@ impl SeatHandler for Nagi {
             keys.entered();
         }
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
-        self.primary.focus(&self.display_handle, client.as_ref());
-        set_data_device_focus(&self.display_handle, seat, client);
+        self.selections.focus(&self.display_handle, seat, client);
     }
 }
 
@@ -130,9 +124,6 @@ pub(crate) fn set_surface_scale(surface: &WlSurface, scale: f64) {
     smithay::wayland::compositor::with_states(surface, |states| {
         with_fractional_scale(states, |state| state.set_preferred_scale(scale));
     });
-}
-impl SelectionHandler for Nagi {
-    type SelectionUserData = ();
 }
 
 // wl_data_device motion/leave/drop have no session id. Both input paths
