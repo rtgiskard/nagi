@@ -161,6 +161,8 @@ struct OutputFrameState {
     candidates: Vec<Projection>,
     departed: Vec<WindowId>,
     synced: HashMap<WindowId, Overlap>,
+    // At most one entry per synced tree until the next dispatch.
+    changed: Vec<WindowId>,
     epoch: bool,
     dirty: bool,
 }
@@ -169,9 +171,27 @@ struct OutputFrameState {
 // pending flip must not keep an inhibitor on a hidden workspace effective.
 struct Overlap {
     epoch: bool,
+    queued: bool,
     origin: Point<i32, Physical>,
     scale: f64,
     clip: Rectangle<i32, Physical>,
+}
+
+impl Overlap {
+    fn sync(&self, window: &Window, output: &Output, overview: bool) {
+        if !overview {
+            surfaces::sync(window, self.origin, self.scale, self.clip, output);
+            return;
+        }
+        if let Some(top) = window.toplevel() {
+            surfaces::sync_tree(top.wl_surface(), self.origin, self.scale, self.clip, output);
+        }
+        for (popup, _) in crate::window::popups(window) {
+            smithay::desktop::utils::with_surfaces_surface_tree(popup.wl_surface(), |s, _| {
+                output.leave(s)
+            });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -186,7 +206,7 @@ pub(crate) struct Scene {
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
     overlap_dirty: bool,
-    local_changes: bool,
+    geometry_dirty: bool,
     projection_dirty: bool,
     geometry_epoch: u64,
     reach: std::cell::Cell<Option<Reach>>,
@@ -531,13 +551,18 @@ impl Scene {
         // An implicit grab can still target an offscreen surface.
         self.invalidate_surface_input();
         if old == new {
-            // Internal movement can change individual surface overlaps.
-            self.local_changes |= self.projection_dirty
-                || was_candidate
-                || self
-                    .frames
-                    .values()
-                    .any(|frame| frame.synced.contains_key(&id));
+            // A child can move without changing the projection. Membership
+            // may be ahead of the last draw, so use synced, not candidates.
+            if !self.overlap_dirty && !self.geometry_dirty {
+                for frame in self.frames.values_mut() {
+                    if let Some(item) = frame.synced.get_mut(&id)
+                        && !item.queued
+                    {
+                        item.queued = true;
+                        frame.changed.push(id);
+                    }
+                }
+            }
             return;
         }
         for frame in self.frames.values_mut() {
@@ -563,7 +588,7 @@ impl Scene {
         }
         // The output search tracks entire columns, not just frame candidates.
         // A shrinking maximum can drop previously synced windows without a draw.
-        self.local_changes |= self.projection_dirty || self.reach.get() != reach;
+        self.geometry_dirty |= self.projection_dirty || self.reach.get() != reach;
     }
 
     fn enters_view(&self, id: WindowId, geometry: WindowGeometry, state: &OutputState) -> bool {
@@ -1100,7 +1125,7 @@ impl Scene {
     pub fn sync_outputs(&mut self) {
         self.sync_input_popup();
         let all = std::mem::take(&mut self.overlap_dirty);
-        let local_changes = std::mem::take(&mut self.local_changes);
+        let geometry = std::mem::take(&mut self.geometry_dirty);
         for index in 0..self.outputs.states.len() {
             let state = &self.outputs.states[index];
             let output = &state.output;
@@ -1115,8 +1140,18 @@ impl Scene {
                     overlay.sync(output, state.bounds, state.scale);
                 }
             }
-            if all || local_changes {
+            if all || geometry {
                 self.sync_output_for(index, all);
+            } else {
+                let frame = self.frames.get_mut(&state.id).expect("attached output");
+                let overview =
+                    self.outputs.active.as_ref() == Some(&state.id) && self.overview.visible();
+                for id in frame.changed.drain(..) {
+                    if let Some(item) = frame.synced.get_mut(&id) {
+                        item.queued = false;
+                        item.sync(self.windows.get(id), output, overview);
+                    }
+                }
             }
         }
     }
@@ -1125,34 +1160,21 @@ impl Scene {
         let state = &self.outputs.states[index];
         let (id, output, bounds) = (&state.id, &state.output, state.bounds);
         let frame = self.frames.get_mut(id).expect("attached output");
+        frame.changed.clear();
         frame.epoch = !frame.epoch;
         let epoch = frame.epoch;
         let mut synced = std::mem::take(&mut frame.synced);
         let overview = self.outputs.active.as_ref() == Some(id) && self.overview.visible();
         let mut sync = |item: &Projection| {
-            let window = self.windows.get(item.id);
-            let clip = item.clip(bounds).unwrap_or(bounds);
-            synced.insert(
-                item.id,
-                Overlap {
-                    epoch,
-                    origin: item.origin,
-                    scale: item.scale,
-                    clip,
-                },
-            );
-            if !overview {
-                surfaces::sync(window, item.origin, item.scale, clip, output);
-                return;
-            }
-            if let Some(top) = window.toplevel() {
-                surfaces::sync_tree(top.wl_surface(), item.origin, item.scale, clip, output);
-            }
-            for (popup, _) in crate::window::popups(window) {
-                smithay::desktop::utils::with_surfaces_surface_tree(popup.wl_surface(), |s, _| {
-                    output.leave(s)
-                });
-            }
+            let overlap = Overlap {
+                epoch,
+                queued: false,
+                origin: item.origin,
+                scale: item.scale,
+                clip: item.clip(bounds).unwrap_or(bounds),
+            };
+            overlap.sync(self.windows.get(item.id), output, overview);
+            synced.insert(item.id, overlap);
         };
         if frame.dirty {
             self.for_each_projection(state, |item| sync(&item));
@@ -1562,7 +1584,7 @@ mod tests {
             scene.invalidate_window(id, Some(wider), Some(plain), false);
             assert_ne!(scene.geometry_epoch(), epoch);
             assert!(!scene.projection_dirty);
-            assert!(scene.local_changes && scene.reach.get().is_none());
+            assert!(scene.geometry_dirty && scene.reach.get().is_none());
 
             // The popup extends two logical pixels into the output.
             let popup = WindowGeometry {
@@ -1577,9 +1599,9 @@ mod tests {
             // After composition the old projection must be retired even if
             // the new one no longer reaches the output.
             scene.projection_dirty = false;
-            scene.local_changes = false;
+            scene.geometry_dirty = false;
             scene.invalidate_window(id, Some(popup), Some(popup), true);
-            assert!(scene.local_changes && !scene.projection_dirty);
+            assert!(!scene.projection_dirty);
             scene.invalidate_window(id, Some(popup), Some(plain), true);
             assert!(scene.projection_dirty);
         }

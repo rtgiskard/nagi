@@ -51,6 +51,7 @@ pub(crate) struct Events {
     frames: usize,
     pub(crate) keys: Vec<u32>,
     pub(crate) touch: Vec<TouchNotice>,
+    membership: Vec<(wl_surface::WlSurface, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,7 +69,6 @@ macro_rules! ignore {
 ignore!(
     wl_compositor::WlCompositor,
     wl_seat::WlSeat,
-    wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
     wl_buffer::WlBuffer,
@@ -86,6 +86,23 @@ ignore!(
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1,
 );
+
+impl Dispatch<wl_surface::WlSurface, ()> for Events {
+    fn event(
+        events: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { .. } => events.membership.push((surface.clone(), true)),
+            wl_surface::Event::Leave { .. } => events.membership.push((surface.clone(), false)),
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Events {
     fn event(
@@ -318,6 +335,63 @@ impl Server {
             .finish_frame(Instant::now(), &self.output, &states, None);
         assert!(self.nagi.scanout_settled());
     }
+}
+
+#[test]
+fn child_membership_tracks_local_commits_even_before_the_first_draw() {
+    let (mut server, mut app, _) = Server::new();
+    server
+        .output
+        .create_global::<Nagi>(&server.display.handle());
+    app.sync(&mut server);
+    let _output = app.bind::<wayland_client::protocol::wl_output::WlOutput>();
+    let q = app.queue.handle();
+    let root = app.editor(&mut server);
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let subs = app.bind::<wl_subcompositor::WlSubcompositor>();
+    let child = |x| {
+        let surface = compositor.create_surface(&q, ());
+        let role = subs.get_subsurface(&surface, &root, &q, ());
+        role.set_position(x, 0);
+        surface.attach(Some(&app.buffer()), 0, 0);
+        surface.commit();
+        (surface, role)
+    };
+    // The distant sibling holds the tree bounds fixed throughout the moves.
+    let _anchor = child(2000);
+    let (moving, role) = child(1000);
+    root.commit();
+    app.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    app.sync(&mut server);
+    assert_eq!(app.events.membership, [(root.clone(), true)]);
+    for (x, entered) in [(10, true), (1000, false), (20, true)] {
+        app.events.membership.clear();
+        role.set_position(x, 0);
+        root.commit();
+        root.commit();
+        app.sync(&mut server);
+        server.nagi.scene.sync_outputs();
+        app.sync(&mut server);
+        assert_eq!(app.events.membership, [(moving.clone(), entered)]);
+    }
+    let _ = server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .count();
+    // A workspace switch supersedes pending tree work in the same batch.
+    role.set_position(1000, 0);
+    root.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.execute_action(
+        crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
+    ));
+    app.events.membership.clear();
+    server.nagi.scene.sync_outputs();
+    app.sync(&mut server);
+    assert!(app.events.membership.contains(&(root, false)));
+    assert!(app.events.membership.contains(&(moving, false)));
 }
 
 #[test]
