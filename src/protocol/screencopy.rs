@@ -301,43 +301,52 @@ impl Screencopy {
                 frame.failed();
                 return false;
             }
-            if request.with_damage {
-                let draw_elements = batch.elements(data.overlay_cursor);
-                let mut history = data.history.0.lock().unwrap();
-                if !history
-                    .as_ref()
-                    .is_some_and(|last| last.output.upgrade().as_ref() == Some(output))
-                {
+            // Since v2 every successful copy advances the manager's baseline,
+            // even when this request does not itself wait for damage.
+            let mut history = (frame.version() >= 2).then(|| data.history.0.lock().unwrap());
+            let mut baseline = None;
+            if let Some(history) = history.as_deref_mut() {
+                let same_output = history.as_ref().is_some_and(|d| d.output == info.output);
+                if !same_output {
                     *history = Some(Damage {
                         background,
-                        output: output.downgrade(),
+                        output: info.output.clone(),
                         region: info.region,
                         tracker: OutputDamageTracker::from_output(output),
                     });
                 }
                 let damage = history.as_mut().unwrap();
-                let age =
-                    usize::from(damage.region == info.region && damage.background == background);
-                damage.background = background;
-                damage.region = info.region;
-                match damage.tracker.damage_output(age, draw_elements) {
-                    Ok((damage, _))
-                        if !damage
-                            .is_some_and(|rects| rects.iter().any(|r| r.overlaps(info.region))) =>
+                if request.with_damage
+                    && same_output
+                    && damage.region == info.region
+                    && damage.background == background
+                {
+                    match damage
+                        .tracker
+                        .damage_output(1, batch.elements(data.overlay_cursor))
                     {
-                        return true;
+                        Ok((rects, _))
+                            if !rects
+                                .is_some_and(|rs| rs.iter().any(|r| r.overlaps(info.region))) =>
+                        {
+                            return true;
+                        }
+                        Err(_) => {
+                            frame.failed();
+                            return false;
+                        }
+                        _ => {}
                     }
-                    Err(_) => {
-                        frame.failed();
-                        return false;
-                    }
-                    _ => {}
+                } else {
+                    damage.background = background;
+                    damage.region = info.region;
+                    baseline = Some(&mut damage.tracker);
                 }
             }
             let rect = info.buffer_rect();
-            if let Err(error) = batch.copy(data.overlay_cursor, rect, &request.buffer) {
-                if request.with_damage {
-                    *data.history.0.lock().unwrap() = None;
+            if let Err(error) = batch.copy(data.overlay_cursor, rect, &request.buffer, baseline) {
+                if let Some(mut history) = history {
+                    *history = None;
                 }
                 eprintln!("nagi: screencopy failed: {error}");
                 frame.failed();

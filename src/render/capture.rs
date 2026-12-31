@@ -69,61 +69,55 @@ impl<'a> Batch<'a> {
         cursor: bool,
         rect: Rectangle<i32, Physical>,
         buffer: &WlBuffer,
+        baseline: Option<&mut OutputDamageTracker>,
     ) -> crate::Result<()> {
         let start = self.start(cursor);
+        let elements = &self.elements[start..];
         let slot = &mut self.textures[usize::from(start != 0)];
-        let result = render(
-            self.renderer,
-            self.output,
-            &self.elements[start..],
-            self.background,
-            slot,
-            rect,
-            buffer,
+        // Return the texture to the batch only after a successful readback.
+        let cached = slot.take();
+        let fresh = cached.is_none();
+        let mut texture = match cached {
+            Some(texture) => texture,
+            None => {
+                let size = self
+                    .output
+                    .current_mode()
+                    .ok_or("missing capture mode")?
+                    .size;
+                let size = size.to_logical(1).to_buffer(1, Transform::Normal);
+                self.renderer.create_buffer(Fourcc::Argb8888, size)?
+            }
+        };
+        let mut target = self.renderer.bind(&mut texture)?;
+        if fresh {
+            // Immediate copies can use the mandatory render as their baseline.
+            let mut scratch;
+            let tracker = match baseline {
+                Some(tracker) => tracker,
+                None => {
+                    scratch = OutputDamageTracker::from_output(self.output);
+                    &mut scratch
+                }
+            };
+            tracker.render_output(self.renderer, &mut target, 0, elements, self.background)?;
+        } else if let Some(tracker) = baseline {
+            // The texture is shared, the requesting client's history is not.
+            tracker.damage_output(0, elements)?;
+        }
+        let region = Rectangle::new(
+            (rect.loc.x, rect.loc.y).into(),
+            (rect.size.w, rect.size.h).into(),
         );
-        if result.is_err() {
-            *slot = None;
-        }
-        result
+        let mapping = self
+            .renderer
+            .copy_framebuffer(&target, region, Fourcc::Argb8888)?;
+        let bytes = self.renderer.map_texture(&mapping)?;
+        copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)?;
+        drop(target);
+        *slot = Some(texture);
+        Ok(())
     }
-}
-
-fn render(
-    renderer: &mut GlesRenderer,
-    output: &Output,
-    elements: &[super::FrameElement],
-    background: [f32; 4],
-    texture: &mut Option<GlesTexture>,
-    rect: Rectangle<i32, Physical>,
-    buffer: &WlBuffer,
-) -> crate::Result<()> {
-    // Requests with the same cursor mode share one rendered offscreen frame.
-    let fresh = texture.is_none();
-    let texture = match texture {
-        Some(texture) => texture,
-        None => {
-            let size = output.current_mode().ok_or("missing capture mode")?.size;
-            let size = size.to_logical(1).to_buffer(1, Transform::Normal);
-            texture.insert(renderer.create_buffer(Fourcc::Argb8888, size)?)
-        }
-    };
-    let mut target = renderer.bind(texture)?;
-    if fresh {
-        OutputDamageTracker::from_output(output).render_output(
-            renderer,
-            &mut target,
-            0,
-            elements,
-            background,
-        )?;
-    }
-    let region = Rectangle::new(
-        (rect.loc.x, rect.loc.y).into(),
-        (rect.size.w, rect.size.h).into(),
-    );
-    let mapping = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
-    let bytes = renderer.map_texture(&mapping)?;
-    copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)
 }
 
 /// Copy tightly packed XRGB/ARGB pixels into a client SHM buffer, honoring its

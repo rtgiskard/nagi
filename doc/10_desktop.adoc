@@ -461,10 +461,14 @@ a permission prompt. Only give trusted clients access to the display.
 With `grim` installed, run `grim shot.png` from a terminal inside Nagi to
 capture the output. Regions use output-local logical coordinates and are
 clipped to the output. Adjacent regions share a pixel boundary even at
-fractional scales. `grim -c` requests cursor composition. Each live output can be selected by a
-client; powered-off outputs and outputs that are no longer present are
+fractional scales. `grim -c` requests cursor composition. Each live output can
+be selected by a client; powered-off outputs and outputs that are no longer present are
 rejected. Captures use shared memory and show the composed scene, not proof of
 a hardware page flip.
+
+For repeated `wlr-screencopy` requests on the same output and region,
+`copy_with_damage` waits for changes since the last successful copy on that
+manager, including a plain `copy`. Use separate managers for independent streams.
 
 Nagi also advertises `ext-image-capture-source-v1` for outputs and
 `ext-image-copy-capture-v1` for shared-memory streams. The first frame is

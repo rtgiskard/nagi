@@ -129,25 +129,30 @@ impl Capture {
             if stream.pending.is_none() || stream.output.upgrade().as_ref() != Some(output) {
                 return true;
             }
-            let scene = batch.elements(stream.cursor);
-            let age = usize::from(stream.background == Some(background));
-            match stream.damage.damage_output(age, scene) {
-                Ok((None, _)) if age != 0 => return true,
-                Err(_) => {
-                    stream
-                        .pending
-                        .take()
-                        .unwrap()
-                        .0
-                        .failed(FailureReason::Unknown);
-                    stream.background = None;
-                    return stream.session.is_alive();
+            let immediate = stream.background != Some(background);
+            if !immediate {
+                match stream
+                    .damage
+                    .damage_output(1, batch.elements(stream.cursor))
+                {
+                    Ok((None, _)) => return true,
+                    Err(_) => {
+                        stream
+                            .pending
+                            .take()
+                            .unwrap()
+                            .0
+                            .failed(FailureReason::Unknown);
+                        stream.background = None;
+                        return stream.session.is_alive();
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             let (frame, buffer) = stream.pending.take().unwrap();
             let rect = Rectangle::from_size(stream.size);
-            if let Err(error) = batch.copy(stream.cursor, rect, &buffer) {
+            let baseline = immediate.then_some(&mut stream.damage);
+            if let Err(error) = batch.copy(stream.cursor, rect, &buffer, baseline) {
                 eprintln!("nagi: image copy capture failed: {error}");
                 frame.failed(FailureReason::Unknown);
                 stream.background = None;
