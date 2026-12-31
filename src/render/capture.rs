@@ -8,7 +8,7 @@ use smithay::{
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
-            gles::{GlesRenderer, GlesTexture},
+            gles::{GlesMapping, GlesRenderer, GlesTexture},
         },
     },
     output::{Output, WeakOutput},
@@ -48,6 +48,14 @@ pub(crate) struct Batch<'a> {
     elements: &'a [super::FrameElement],
     cursor_count: usize,
     textures: [Option<GlesTexture>; 2],
+    // Only the most recent readback, regardless of the number of requests.
+    pixels: Option<Readback>,
+}
+
+struct Readback {
+    start: usize,
+    rect: Rectangle<i32, Physical>,
+    mapping: GlesMapping,
 }
 
 impl<'a> Batch<'a> {
@@ -65,6 +73,7 @@ impl<'a> Batch<'a> {
             elements,
             cursor_count,
             textures: [None, None],
+            pixels: None,
         }
     }
 
@@ -129,10 +138,27 @@ impl<'a> Batch<'a> {
         let start = self.start(cursor);
         let elements = &self.elements[start..];
         let slot = &mut self.textures[usize::from(start != 0)];
-        // Return the texture to the batch only after a successful readback.
-        let cached = slot.take();
-        let fresh = cached.is_none();
-        let mut texture = match cached {
+        // Sharing pixels never shares damage history. Damage-only updates
+        // don't refresh Smithay's effect cache, so render blur on scratch.
+        let mut baseline = baseline;
+        if let Some(tracker) = baseline.take_if(|_| {
+            slot.is_some()
+                || elements
+                    .iter()
+                    .any(|e| matches!(e, super::FrameElement::Blur(_)))
+        }) {
+            tracker.damage_output(0, elements)?;
+        }
+        if let Some(pixels) = &self.pixels
+            && pixels.start == start
+            && pixels.rect == rect
+        {
+            let bytes = self.renderer.map_texture(&pixels.mapping)?;
+            return copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes);
+        }
+        self.pixels = None;
+        let fresh = slot.is_none();
+        let mut texture = match slot.take() {
             Some(texture) => texture,
             None => {
                 let size = self
@@ -145,17 +171,9 @@ impl<'a> Batch<'a> {
             }
         };
         let mut target = self.renderer.bind(&mut texture)?;
-        // A damage-only update (e.g. when sharing another request's texture)
-        // advances the history without populating Smithay's effect cache.
-        // Never render blur from that history or retain GPU textures in it.
-        let mut baseline = baseline;
         if fresh {
             let mut scratch;
-            let tracker = match baseline.take_if(|_| {
-                !elements
-                    .iter()
-                    .any(|e| matches!(e, super::FrameElement::Blur(_)))
-            }) {
+            let tracker = match baseline {
                 Some(tracker) => tracker,
                 None => {
                     scratch = OutputDamageTracker::from_output(self.output);
@@ -163,9 +181,6 @@ impl<'a> Batch<'a> {
                 }
             };
             tracker.render_output(self.renderer, &mut target, 0, elements, self.background)?;
-        }
-        if let Some(tracker) = baseline {
-            tracker.damage_output(0, elements)?;
         }
         let region = Rectangle::new(
             (rect.loc.x, rect.loc.y).into(),
@@ -178,6 +193,11 @@ impl<'a> Batch<'a> {
         copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)?;
         drop(target);
         *slot = Some(texture);
+        self.pixels = Some(Readback {
+            start,
+            rect,
+            mapping,
+        });
         Ok(())
     }
 }
