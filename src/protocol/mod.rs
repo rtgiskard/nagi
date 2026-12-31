@@ -8,6 +8,7 @@ pub(crate) mod ime;
 mod layer;
 pub(crate) mod nagi_shell;
 mod offer;
+pub(crate) mod output_management;
 pub(crate) mod output_power;
 pub(crate) mod pointer;
 pub(crate) mod presentation;

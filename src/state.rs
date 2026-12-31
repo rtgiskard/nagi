@@ -27,6 +27,7 @@ pub struct Nagi {
     pub loop_signal: LoopSignal,
     pub events: LoopHandle<'static, Self>,
     pub(crate) nagi_shell: crate::protocol::nagi_shell::Shell,
+    pub(crate) output_management: crate::protocol::output_management::OutputManagement,
     pub frame_clock: crate::backend::FrameClock,
     pub(crate) output_frame_clocks:
         std::collections::HashMap<crate::output::OutputId, crate::backend::FrameClock>,
@@ -128,6 +129,7 @@ impl Nagi {
             loop_signal: event_loop.get_signal(),
             events: event_loop.handle(),
             nagi_shell: Default::default(),
+            output_management: Default::default(),
             frame_clock: Default::default(),
             output_frame_clocks: Default::default(),
             backend: None,

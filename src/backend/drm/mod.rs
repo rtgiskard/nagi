@@ -38,6 +38,7 @@ use smithay::{
 };
 
 use super::Backend;
+use crate::protocol::output_management::{self, Head, Settings, StaleTopology};
 use crate::protocol::output_power::OutputPower;
 use crate::{Result, config::BackendConfig, output::OutputId, state::Nagi};
 use cursor::Cursor;
@@ -76,11 +77,13 @@ impl Drop for Card {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Probe {
+enum Probe<'a> {
     Startup,
     Hotplug,
     Resume,
     Retry,
+    Test(&'a [Option<Settings>]),
+    Apply(&'a [Option<Settings>]),
 }
 
 #[derive(Default)]
@@ -226,6 +229,7 @@ pub(super) fn init(
         }
     })?;
     tablet::register(&state.display_handle);
+    output_management::register(&state.display_handle);
     crate::protocol::output_power::register(&state.display_handle);
     let card = Card {
         session,
@@ -545,9 +549,73 @@ impl Nagi {
         Ok(())
     }
 
-    fn update_monitor(&mut self, probe: Probe) -> Result<()> {
-        let direct = self.direct();
-        let active = direct.active.as_ref().expect("active DRM session");
+    pub(crate) fn configure_outputs(
+        &mut self,
+        plan: &[Option<Settings>],
+        test: bool,
+    ) -> Result<()> {
+        let probe = if test {
+            Probe::Test(plan)
+        } else {
+            Probe::Apply(plan)
+        };
+        let result = self.update_monitor(probe);
+        if let Err(error) = &result {
+            if !test {
+                self.restore_outputs();
+            }
+            if error.is::<StaleTopology>() {
+                self.update_monitor(Probe::Hotplug)?;
+            }
+        }
+        result
+    }
+
+    fn restore_outputs(&mut self) {
+        // Validation failures leave the old scanouts intact. After reset, the
+        // published slots and live overrides still describe the previous state.
+        if let Some(Backend::Drm(direct)) = &self.backend
+            && direct.active.as_ref().is_some_and(|active| {
+                active.device.is_active() && active.slots.values().any(|s| s.scanout.is_none())
+            })
+            && let Err(error) = self.update_monitor(Probe::Resume)
+        {
+            self.fail(error);
+        }
+    }
+
+    fn publish_heads(&mut self, mut heads: Vec<Head>) {
+        let active = self.direct().active.as_ref().expect("active DRM session");
+        for head in &mut heads {
+            head.current = active
+                .slots
+                .values()
+                .find(|s| s.monitor.target.name == head.name)
+                .map(|slot| {
+                    slot.monitor
+                        .target
+                        .settings(slot.scanout.as_ref().is_some_and(Scanout::adaptive_sync))
+                });
+        }
+        self.output_management.publish(&self.display_handle, heads);
+    }
+
+    fn update_monitor(&mut self, probe: Probe<'_>) -> Result<()> {
+        let requested = match probe {
+            Probe::Apply(plan) | Probe::Test(plan) => Some(plan),
+            _ => None,
+        };
+        let strict = requested.is_some();
+        let Some(Backend::Drm(direct)) = &mut self.backend else {
+            return Err("no direct session".into());
+        };
+        let active = direct
+            .active
+            .as_ref()
+            .ok_or("DRM session is not initialized")?;
+        if strict && (active.retry.is_some() || !active.device.is_active()) {
+            return Err("DRM session is not ready for reconfiguration".into());
+        }
         if active.retry.is_some() {
             return Ok(());
         }
@@ -558,10 +626,12 @@ impl Nagi {
             &direct.config.outputs,
             &formats,
             probe == Probe::Retry,
+            &self.output_management.heads,
+            requested,
         );
-        let candidates = match candidates {
-            Ok(candidates) => candidates,
-            Err(error) if probe != Probe::Startup && topology_error(error.as_ref()) => {
+        let snapshot = match candidates {
+            Ok(snapshot) => snapshot,
+            Err(error) if !strict && probe != Probe::Startup && topology_error(error.as_ref()) => {
                 eprintln!("nagi: incomplete DRM probe: {error}");
                 if probe != Probe::Retry {
                     return self.retry_monitor();
@@ -570,11 +640,22 @@ impl Nagi {
             }
             Err(error) => return Err(error),
         };
+        if strict && !snapshot.routable() {
+            return Err("requested outputs cannot use distinct CRTCs".into());
+        }
+        if matches!(probe, Probe::Test(_)) {
+            return Ok(());
+        }
+        let monitor::Snapshot {
+            mut candidates,
+            routes,
+            heads,
+        } = snapshot;
         // A successful empty snapshot is a disconnect, not a failed probe.
         // Ignore unrelated udev notifications without dropping queued flips.
         if matches!(probe, Probe::Hotplug | Probe::Retry)
             && candidates.len() == active.slots.len()
-            && candidates.iter().all(|(candidate, _)| {
+            && candidates.iter().all(|candidate| {
                 active.slots.values().any(|slot| {
                     slot.scanout.is_some()
                         && !slot.recovery.recovering
@@ -585,14 +666,49 @@ impl Nagi {
                 })
             })
         {
+            self.publish_heads(heads);
             return Ok(());
         }
-        let (mut candidates, routes): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
+        // Logical-only edits do not require taking down KMS or losing flips.
+        if matches!(probe, Probe::Apply(_))
+            && candidates.len() == active.slots.len()
+            && candidates.iter().all(|c| {
+                active.slots.values().any(|slot| {
+                    slot.monitor.target.same_monitor(&c.target)
+                        && !c.link.bad
+                        && slot.monitor.target.mode == c.target.mode
+                        && slot.monitor.target.crtc == c.target.crtc
+                        && slot
+                            .scanout
+                            .as_ref()
+                            .is_some_and(|s| s.adaptive_sync() == c.target.variable_refresh_rate)
+                })
+            })
+        {
+            let active = direct.active.as_mut().expect("active DRM session");
+            let staged: Vec<_> = candidates
+                .into_iter()
+                .map(|candidate| {
+                    let id = OutputId(candidate.target.name.as_str().into());
+                    let slot = active.slots.get_mut(&id).unwrap();
+                    StagedOutput {
+                        id,
+                        candidate,
+                        output: slot.monitor.output.clone(),
+                        scanout: slot.scanout.take().unwrap(),
+                    }
+                })
+                .collect();
+            self.commit_outputs(staged.into_iter());
+            self.publish_heads(heads);
+            self.request_redraw();
+            return Ok(());
+        }
         let mut incomplete = None;
         let mut last_rejection = None;
         let staged = direct.reset().and_then(|()| {
             let active = direct.active.as_mut().expect("active DRM session");
-            monitor::stage_routes(routes, |index, crtc| {
+            monitor::stage_routes(routes, strict, |index, crtc| {
                 let candidate = &mut candidates[index];
                 candidate.target.crtc = crtc;
                 let target = &candidate.target;
@@ -643,12 +759,14 @@ impl Nagi {
                 }
             })
         });
-        let staged = match staged {
+        let mut staged = match staged {
             Ok(staged) => staged,
+            Err(error) if strict => return Err(error),
             Err(error) => {
                 // A card failure after reset leaves no live scanout. Do not
                 // restore the old map or publish a partially tested desktop.
                 self.commit_outputs(std::iter::empty());
+                self.publish_heads(heads);
                 if matches!(probe, Probe::Hotplug | Probe::Resume) && topology_error(error.as_ref())
                 {
                     eprintln!("nagi: incomplete DRM reset: {error}");
@@ -657,6 +775,26 @@ impl Nagi {
                 return Err(error);
             }
         };
+        if strict {
+            let active = direct.active.as_mut().expect("active DRM session");
+            for (candidate, slot) in candidates.iter().zip(&mut staged) {
+                let (id, output, scanout) = slot.as_mut().expect("all requested routes staged");
+                if requested.is_some()
+                    && scanout.adaptive_sync() != candidate.target.variable_refresh_rate
+                {
+                    return Err("requested adaptive sync rejected by KMS".into());
+                }
+                if !active
+                    .slots
+                    .get(id)
+                    .is_some_and(|old| old.monitor.output == *output && old.power.off())
+                {
+                    scanout.commit_modeset(&candidate.target, output, &mut active.renderer)?;
+                }
+            }
+        } else if staged.iter().any(Option::is_none) {
+            monitor::place(&mut candidates, |i| staged[i].is_some());
+        }
         self.commit_outputs(
             candidates
                 .into_iter()
@@ -671,6 +809,7 @@ impl Nagi {
                     })
                 }),
         );
+        self.publish_heads(heads);
         if let Some(error) = incomplete {
             if matches!(probe, Probe::Hotplug | Probe::Resume) {
                 return self.retry_monitor();
@@ -798,6 +937,7 @@ impl Nagi {
                 .map(|(id, _)| id.clone());
         }
         self.retire_monitor(slot.monitor);
+        self.output_management.scanout_changed(&id.0, None);
         if primary {
             self.cancel_absolute_input();
             if let Some(output) = self.direct().primary_monitor().map(|m| m.output.clone()) {
@@ -885,6 +1025,7 @@ impl Nagi {
                 continue;
             }
             let started = std::time::Instant::now();
+            let before = slot.scanout.as_ref().is_some_and(Scanout::vrr_failed);
             let lock_surface = self.session_lock.surface_for(&slot.monitor.output);
             match slot.draw(
                 &mut active.renderer,
@@ -918,6 +1059,9 @@ impl Nagi {
                     failed_slot = Some((id.clone(), error));
                     break;
                 }
+            }
+            if !before && slot.scanout.as_ref().is_some_and(Scanout::vrr_failed) {
+                self.output_management.scanout_changed(&id.0, Some(false));
             }
         }
         // A synchronous KMS clear produces no further vblank to wake dispatch.

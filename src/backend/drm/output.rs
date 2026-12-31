@@ -354,6 +354,53 @@ impl Scanout {
         })
     }
 
+    pub(super) fn vrr_failed(&self) -> bool {
+        self.vrr_failure.is_some()
+    }
+
+    pub(super) fn adaptive_sync(&self) -> bool {
+        self.compositor.vrr_enabled()
+    }
+
+    // Setup only tests buffers in isolation. Commit every staged CRTC before
+    // publishing the desktop, without exposing windows or consuming feedback.
+    pub(super) fn commit_modeset(
+        &mut self,
+        target: &Target,
+        output: &Output,
+        renderer: &mut GlesRenderer,
+    ) -> Result<()> {
+        self.compositor
+            .set_output_mode_source(smithay::output::OutputModeSource::Static {
+                size: Mode::from(target.mode).size,
+                scale: target.scale.into(),
+                transform: target.transform,
+            });
+        let frame = self
+            .compositor
+            .render_frame::<_, render::FrameElement>(
+                renderer,
+                &[],
+                [0., 0., 0., 1.],
+                FrameFlags::empty(),
+            )
+            .map_err(|error| -> Box<dyn std::error::Error> {
+                match error {
+                    RenderFrameError::PrepareFrame(error) => error.into(),
+                    RenderFrameError::RenderFrame(error) => error.into(),
+                }
+            })?;
+        if frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+        {
+            primary.sync.wait()?;
+        }
+        self.compositor.commit_frame()?;
+        self.compositor.set_output_mode_source(output.into());
+        self.defer_cursor = false;
+        Ok(())
+    }
+
     pub(super) fn power_off(&mut self, device: &DrmDevice) -> Result<()> {
         if device.is_atomic() {
             self.compositor.clear()?;

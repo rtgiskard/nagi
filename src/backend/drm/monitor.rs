@@ -15,6 +15,7 @@ use crate::{
     config::outputs::{Mode as RequestedMode, Outputs, Position, Rule},
     output::OutputId,
     protocol::nagi_shell::nagi_diagnostics_v1::{LinkStatus, NagiDiagnosticsV1},
+    protocol::output_management::{Head, Settings, StaleTopology, Timing},
     state::Nagi,
 };
 
@@ -43,6 +44,36 @@ impl Target {
             && self.identity == other.identity
             && self.size == other.size
             && self.subpixel == other.subpixel
+    }
+
+    pub(super) fn settings(&self, adaptive_sync: bool) -> Settings {
+        Settings {
+            mode: self.mode.into(),
+            position: self.position,
+            transform: self.transform,
+            scale: self.scale,
+            adaptive_sync,
+        }
+    }
+
+    fn configure(&mut self, settings: Settings, modes: &[control::Mode]) -> bool {
+        let Some(mode) = modes.iter().find(|&&mode| {
+            !mode.flags().contains(ModeFlags::INTERLACE) && Mode::from(mode) == settings.mode
+        }) else {
+            return false;
+        };
+        self.mode = *mode;
+        self.requested = Some(RequestedMode {
+            size: mode.size(),
+            refresh_mhz: Some(settings.mode.refresh),
+        });
+        self.fallback = false;
+        self.position = settings.position;
+        self.auto_position = false;
+        self.scale = settings.scale;
+        self.transform = settings.transform;
+        self.variable_refresh_rate = settings.adaptive_sync;
+        true
     }
 
     pub(super) fn matches(&self, name: &str) -> bool {
@@ -277,11 +308,15 @@ fn match_routes<R: Copy + Eq>(routes: &[Vec<R>]) -> Vec<Option<R>> {
 // ones. Staged scanouts are never visible to draw or vblank dispatch.
 pub(super) fn stage_routes<R: Copy + Eq, S>(
     mut routes: Vec<Vec<R>>,
+    require_all: bool,
     mut setup: impl FnMut(usize, R) -> Result<Option<S>>,
 ) -> Result<Vec<Option<S>>> {
     let mut staged: Vec<Option<(R, S)>> = (0..routes.len()).map(|_| None).collect();
     'rematch: loop {
         let selected = match_routes(&routes);
+        if require_all && selected.iter().any(Option::is_none) {
+            return Err("cannot stage every requested output".into());
+        }
         for (slot, &route) in staged.iter_mut().zip(&selected) {
             if slot.as_ref().map(|(r, _)| *r) != route {
                 *slot = None;
@@ -298,6 +333,18 @@ pub(super) fn stage_routes<R: Copy + Eq, S>(
             }
         }
         return Ok(staged.into_iter().map(|s| s.map(|(_, v)| v)).collect());
+    }
+}
+
+pub(super) struct Snapshot {
+    pub heads: Vec<Head>,
+    pub candidates: Vec<Candidate>,
+    pub routes: Vec<Vec<crtc::Handle>>,
+}
+
+impl Snapshot {
+    pub fn routable(&self) -> bool {
+        match_routes(&self.routes).iter().all(Option::is_some)
     }
 }
 
@@ -332,14 +379,17 @@ pub(super) fn candidates(
     outputs: &Outputs,
     formats: &FormatSet,
     tolerate_missing: bool,
-) -> Result<Vec<(Candidate, Vec<crtc::Handle>)>> {
+    previous: &[Head],
+    requested: Option<&[Option<Settings>]>,
+) -> Result<Snapshot> {
     let resources = device.resource_handles()?;
+    let mut heads = Vec::new();
     let default = Rule::default();
     let mut candidates = Vec::new();
     // Plane discovery reads every plane's properties. Share the result
     // across connectors, never across topology snapshots.
     let mut usable = Vec::new();
-    let mut probe = |handle, candidates: &mut Vec<_>| -> Result<()> {
+    let mut probe = |handle, candidates: &mut Vec<_>, heads: &mut Vec<Head>| -> Result<()> {
         let info = device.get_connector(handle, true)?;
         if info.state() != connector::State::Connected || info.modes().is_empty() {
             return Ok(());
@@ -355,9 +405,6 @@ pub(super) fn candidates(
             .enumerate()
             .find(|(_, rule)| matches_output(&name, identity.as_ref(), &rule.name))
             .unwrap_or((outputs.0.len(), &default));
-        if rule.off {
-            return Ok(());
-        }
         let Some((mode, fallback)) = pick_mode(info.modes(), rule.mode) else {
             return Ok(());
         };
@@ -403,6 +450,59 @@ pub(super) fn candidates(
             subpixel: info.subpixel(),
             identity,
         };
+        let mut modes: Vec<Timing> = Vec::new();
+        for &raw in info.modes() {
+            if raw.flags().contains(ModeFlags::INTERLACE) {
+                continue;
+            }
+            let mode = Mode::from(raw);
+            let preferred = raw.mode_type().contains(ModeTypeFlags::PREFERRED);
+            if let Some(timing) = modes.iter_mut().find(|t| t.mode == mode) {
+                timing.preferred |= preferred;
+            } else {
+                modes.push(Timing { mode, preferred });
+            }
+        }
+        let mut head = Head {
+            connector: handle.into(),
+            name: target.name.clone(),
+            identity: target
+                .identity
+                .as_ref()
+                .map(|id| [id.make.clone(), id.model.clone(), id.serial.clone()]),
+            size: target.size,
+            modes,
+            vrr_capable: props.vrr_capable && device.is_atomic(),
+            defaults: target
+                .settings(target.variable_refresh_rate && props.vrr_capable && device.is_atomic()),
+            current: None,
+            live: None,
+        };
+        let prior = previous
+            .iter()
+            .enumerate()
+            .find(|(_, old)| old.same_device(&head));
+        head.live = if let Some(requested) = requested {
+            let (index, _) = prior
+                .filter(|(_, old)| old.same_catalog(&head))
+                .ok_or(StaleTopology)?;
+            Some(requested[index])
+        } else {
+            prior.and_then(|(_, old)| old.live)
+        };
+        if let Some(Some(settings)) = head.live
+            && !target.configure(settings, info.modes())
+        {
+            if requested.is_some() {
+                return Err(StaleTopology.into());
+            }
+            head.live = None;
+        }
+        let enabled = head.live.map_or(!rule.off, |value| value.is_some());
+        heads.push(head);
+        if !enabled {
+            return Ok(());
+        }
         let existing = existing.filter(|s| s.monitor.target.same_monitor(&target));
         // Placement runs after route ordering. An automatic origin other than
         // (0, 0) must not make a rejected scanout look like a new request.
@@ -428,9 +528,12 @@ pub(super) fn candidates(
         Ok(())
     };
     for &handle in resources.connectors() {
-        if let Err(error) = probe(handle, &mut candidates) {
+        if let Err(error) = probe(handle, &mut candidates, &mut heads) {
             if !tolerate_missing || !super::topology_error(error.as_ref()) {
                 return Err(error);
+            }
+            if let Some(old) = previous.iter().find(|h| h.connector == u32::from(handle)) {
+                heads.push(old.clone());
             }
             // A second incomplete read is not a confirmed disconnect. Test
             // the last known route if the connector still exists in KMS.
@@ -454,11 +557,18 @@ pub(super) fn candidates(
             eprintln!("nagi: incomplete connector {handle:?}: {error}");
         }
     }
+    if requested.is_some() && heads.len() != previous.len() {
+        return Err(StaleTopology.into());
+    }
     candidates.sort_by_key(|(priority, _)| *priority);
     let (mut candidates, routes): (Vec<_>, Vec<_>) =
         candidates.into_iter().map(|(_, pair)| pair).unzip();
     place(&mut candidates, |_| true);
-    Ok(candidates.into_iter().zip(routes).collect())
+    Ok(Snapshot {
+        heads,
+        candidates,
+        routes,
+    })
 }
 
 pub(super) struct Monitor {
@@ -623,10 +733,14 @@ mod tests {
     #[test]
     fn rejected_setup_reassigns_the_crtc_without_rebuilding_unaffected_outputs() {
         let mut attempts = Vec::new();
-        let staged = stage_routes(vec![vec![3], vec![1, 2], vec![1], vec![2]], |i, route| {
-            attempts.push((i, route));
-            Ok((i != 1 || route != 2).then_some(route))
-        })
+        let staged = stage_routes(
+            vec![vec![3], vec![1, 2], vec![1], vec![2]],
+            false,
+            |i, route| {
+                attempts.push((i, route));
+                Ok((i != 1 || route != 2).then_some(route))
+            },
+        )
         .unwrap();
         assert_eq!(staged, [Some(3), Some(1), None, Some(2)]);
         assert_eq!(attempts, [(0, 3), (1, 2), (1, 1), (3, 2)]);
@@ -634,26 +748,38 @@ mod tests {
 
     #[test]
     fn failed_connector_releases_its_route_and_preserves_the_healthy_desktop() {
-        let staged = stage_routes(vec![vec![1], vec![2, 3], vec![2]], |i, crtc| {
+        let staged = stage_routes(vec![vec![1], vec![2, 3], vec![2]], false, |i, crtc| {
             Ok((i != 1).then_some(crtc))
         })
         .unwrap();
         assert_eq!(staged, [Some(1), None, Some(2)]);
-        let fallback =
-            stage_routes(vec![vec![1, 2]], |_, crtc| Ok((crtc != 1).then_some(crtc))).unwrap();
+        let fallback = stage_routes(vec![vec![1, 2]], true, |_, crtc| {
+            Ok((crtc != 1).then_some(crtc))
+        })
+        .unwrap();
         assert_eq!(fallback, [Some(2)]);
+    }
+
+    #[test]
+    fn explicit_apply_drops_staged_outputs_instead_of_silently_disabling_a_head() {
+        let retained = std::rc::Rc::new(());
+        let result = stage_routes(vec![vec![1], vec![2, 3]], true, |index, _| {
+            Ok((index == 0).then(|| retained.clone()))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::rc::Rc::strong_count(&retained), 1);
     }
 
     #[test]
     fn a_failed_probe_cannot_leave_a_partially_staged_scanout_alive() {
         let resource = std::rc::Rc::new(());
-        let result = stage_routes(vec![vec![1], vec![2]], |_, route| match route {
+        let result = stage_routes(vec![vec![1], vec![2]], false, |_, route| match route {
             1 => Ok(Some(resource.clone())),
             _ => Err(io::Error::from(io::ErrorKind::PermissionDenied).into()),
         });
         assert!(result.is_err());
         assert_eq!(std::rc::Rc::strong_count(&resource), 1);
-        let empty = stage_routes::<u8, ()>(Vec::new(), |_, _| unreachable!()).unwrap();
+        let empty = stage_routes::<u8, ()>(Vec::new(), true, |_, _| unreachable!()).unwrap();
         assert!(empty.is_empty());
     }
 

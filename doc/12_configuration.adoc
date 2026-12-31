@@ -491,6 +491,30 @@ be nonempty and have no leading or trailing whitespace.
   during setup, Nagi warns and retries at fixed refresh. Nagi rechecks the
   display's capability when the driver reports a connector change.
 
+=== Changing displays during a session
+
+In a direct session, use an output management client such as `wlr-randr`
+(`zwlr_output_management_v1`, version 4). Run it without arguments to list
+connected displays, including disabled ones, and their progressive modes.
+For example, to enable DP-1 at the origin and disable eDP-1 in one change:
+
+[source,shell]
+----
+wlr-randr --output DP-1 --on --pos 0,0 --scale 1.25 --output eDP-1 --off
+----
+
+Clients can also set rotation, reflection and adaptive sync. A custom mode
+must match a listed resolution and, if specified, an exact refresh rate.
+Testing checks the settings and available display routes without switching
+modes. Applying can still fail if the driver rejects the combination, for
+example when enabling adaptive sync. Nagi rejects changes while locked or
+while the DRM session is inactive. If the connected displays change during
+configuration, read the list again before retrying.
+
+Live settings do not edit `config.kdl`. They survive a VT switch, but a
+reconnected monitor uses the output rules again. Reloading changed `outputs`
+rules replaces live settings; unrelated configuration edits leave them intact.
+
 == Cursor
 
 [source,kdl]
