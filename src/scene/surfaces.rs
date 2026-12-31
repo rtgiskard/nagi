@@ -68,6 +68,18 @@ pub(super) fn sync_tree(
     bounds: Area,
     output: &Output,
 ) {
+    sync_projected_tree(root, origin, scale, bounds, output, scale);
+}
+
+// Overview scales the preview, not the preferred client buffer density.
+pub(super) fn sync_projected_tree(
+    root: &WlSurface,
+    origin: Pixel,
+    scale: f64,
+    bounds: Area,
+    output: &Output,
+    output_scale: f64,
+) {
     with_surface_tree_downward(
         root,
         Some(origin.to_f64()),
@@ -82,9 +94,7 @@ pub(super) fn sync_tree(
                         .data_map
                         .get::<smithay::wayland::fractional_scale::FractionalScaleStateUserData>()
                 {
-                    fractional
-                        .borrow_mut()
-                        .set_preferred_scale(output.current_scale().fractional_scale());
+                    fractional.borrow_mut().set_preferred_scale(output_scale);
                 }
                 output.enter(surface);
             } else {

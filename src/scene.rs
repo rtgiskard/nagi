@@ -196,13 +196,20 @@ struct Overlap {
 }
 
 impl Overlap {
-    fn sync(&self, window: &Window, output: &Output, overview: bool) {
+    fn sync(&self, window: &Window, output: &Output, output_scale: f64, overview: bool) {
         if !overview {
             surfaces::sync(window, self.origin, self.scale, self.clip, output);
             return;
         }
         if let Some(top) = window.toplevel() {
-            surfaces::sync_tree(top.wl_surface(), self.origin, self.scale, self.clip, output);
+            surfaces::sync_projected_tree(
+                top.wl_surface(),
+                self.origin,
+                self.scale,
+                self.clip,
+                output,
+                output_scale,
+            );
         }
         for (popup, _) in crate::window::popups(window) {
             smithay::desktop::utils::with_surfaces_surface_tree(popup.wl_surface(), |s, _| {
@@ -1172,7 +1179,7 @@ impl Scene {
                 for id in frame.changed.drain(..) {
                     if let Some(item) = frame.synced.get_mut(&id) {
                         item.queued = false;
-                        item.sync(self.windows.get(id), output, overview);
+                        item.sync(self.windows.get(id), output, state.scale, overview);
                     }
                 }
             }
@@ -1195,7 +1202,7 @@ impl Scene {
                 scale: item.scale,
                 clip: item.clip(bounds).unwrap_or(bounds),
             };
-            overlap.sync(self.windows.get(item.id), output, overview);
+            overlap.sync(self.windows.get(item.id), output, state.scale, overview);
             synced.insert(item.id, overlap);
         };
         if state.frame.dirty {

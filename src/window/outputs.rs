@@ -328,6 +328,31 @@ mod tests {
     }
 
     #[test]
+    fn overview_zoom_does_not_change_the_preferred_buffer_scale_after_a_transfer() {
+        let (mut server, mut app, _) = Server::new();
+        secondary(&mut server);
+        let root = app.editor(&mut server);
+        app.track_scale(&root);
+        app.sync(&mut server);
+        assert_eq!(app.events.scales, [(root.clone(), 150)]);
+        assert!(server.nagi.execute_action(
+            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+        ));
+        server.nagi.scene.layout.options.animation_duration_ms = 0;
+        assert!(server.nagi.set_overview(Some(true)));
+        server.nagi.scene.sync_outputs();
+        app.sync(&mut server);
+        assert_eq!(
+            app.events.scales,
+            [(root.clone(), 150), (root.clone(), 180)]
+        );
+        assert!(server.nagi.set_overview(Some(false)));
+        server.nagi.scene.sync_outputs();
+        app.sync(&mut server);
+        assert_eq!(app.events.scales, [(root.clone(), 150), (root, 180)]);
+    }
+
+    #[test]
     fn transferring_the_focused_client_moves_its_ime_popup_without_reactivation() {
         use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
         use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
