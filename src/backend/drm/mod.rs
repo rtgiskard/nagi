@@ -655,7 +655,7 @@ impl Nagi {
             },
             requested,
         );
-        let snapshot = match candidates {
+        let mut snapshot = match candidates {
             Ok(snapshot) => snapshot,
             Err(error) if !strict && probe != Probe::Startup && topology_error(error.as_ref()) => {
                 eprintln!("nagi: incomplete DRM probe: {error}");
@@ -672,29 +672,17 @@ impl Nagi {
         if matches!(probe, Probe::Test(_)) {
             return Ok(());
         }
+        // A successful empty snapshot is a disconnect, not a failed probe.
+        // Ignore unrelated udev notifications without dropping queued flips.
+        if matches!(probe, Probe::Hotplug | Probe::Retry) && snapshot.unchanged(&active.slots) {
+            self.publish_heads(snapshot.heads);
+            return Ok(());
+        }
         let monitor::Snapshot {
             mut candidates,
             routes,
             heads,
         } = snapshot;
-        // A successful empty snapshot is a disconnect, not a failed probe.
-        // Ignore unrelated udev notifications without dropping queued flips.
-        if matches!(probe, Probe::Hotplug | Probe::Retry)
-            && candidates.len() == active.slots.len()
-            && candidates.iter().all(|candidate| {
-                active.slots.values().any(|slot| {
-                    slot.scanout.is_some()
-                        && !slot.recovery.recovering
-                        && !candidate.link.bad
-                        && slot.monitor.target == candidate.target
-                        && slot.monitor.link_property == candidate.link.property
-                        && slot.monitor.vrr_capable == candidate.vrr_capable
-                })
-            })
-        {
-            self.publish_heads(heads);
-            return Ok(());
-        }
         // Logical-only edits do not require taking down KMS or losing flips.
         if matches!(probe, Probe::Apply(_))
             && candidates.len() == active.slots.len()

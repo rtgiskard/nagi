@@ -303,6 +303,22 @@ fn match_routes<R: Copy + Eq>(routes: &[Vec<R>]) -> Vec<Option<R>> {
     selected
 }
 
+// With more connectors than live scanouts, distinguish a full set of CRTCs
+// from a failed setup that deserves another attempt. Existing routes come
+// first; a rematch that moves even one of them requires staging again.
+fn saturated_routes<R: Copy + Eq>(routes: &[Vec<R>], live: usize) -> Option<Vec<Option<R>>> {
+    let plan = match_routes(routes);
+    if plan.iter().flatten().count() != live
+        || plan
+            .iter()
+            .zip(routes)
+            .any(|(route, choices)| route.is_some() && route.as_ref() != choices.first())
+    {
+        return None;
+    }
+    Some(plan)
+}
+
 // Setup can invalidate an edge that passed the plane preflight. Rematch
 // without that edge, releasing changed plane claims before acquiring new
 // ones. Staged scanouts are never visible to draw or vblank dispatch.
@@ -345,6 +361,31 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub fn routable(&self) -> bool {
         match_routes(&self.routes).iter().all(Option::is_some)
+    }
+
+    pub(super) fn unchanged(&mut self, current: &HashMap<OutputId, super::OutputSlot>) -> bool {
+        let healthy = |candidate: &Candidate| {
+            current.values().any(|slot| {
+                slot.scanout.is_some()
+                    && !slot.recovery.recovering
+                    && !candidate.link.bad
+                    && slot.monitor.target == candidate.target
+                    && slot.monitor.link_property == candidate.link.property
+                    && slot.monitor.vrr_capable == candidate.vrr_capable
+            })
+        };
+        if self.candidates.len() <= current.len() {
+            return self.candidates.len() == current.len() && self.candidates.iter().all(healthy);
+        }
+        let Some(plan) = saturated_routes(&self.routes, current.len()) else {
+            return false;
+        };
+        // As after staging, unassigned connectors reserve no desktop space.
+        place(&mut self.candidates, |i| plan[i].is_some());
+        self.candidates
+            .iter()
+            .zip(plan)
+            .all(|(candidate, route)| route.is_none() || healthy(candidate))
     }
 }
 
@@ -720,6 +761,23 @@ mod tests {
             add_route(&mut routes, route, Some(2));
         }
         assert_eq!(routes, [2, 3, 1]);
+    }
+
+    #[test]
+    fn a_saturated_card_keeps_live_routes_but_not_a_failed_or_changed_assignment() {
+        let routes = [vec![1, 2], vec![2, 1], vec![1]];
+        assert_eq!(
+            saturated_routes(&routes, 2),
+            Some(vec![Some(1), Some(2), None])
+        );
+        // A setup failure left a usable route idle, or another CRTC appeared.
+        assert_eq!(saturated_routes(&routes, 1), None);
+        assert_eq!(
+            saturated_routes(&[vec![1, 2], vec![2, 3], vec![1]], 2),
+            None
+        );
+        // Same number of heads, but a higher priority head now needs CRTC 1.
+        assert_eq!(saturated_routes(&[vec![1, 2], vec![1], vec![2]], 2), None);
     }
 
     #[test]
