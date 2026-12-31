@@ -238,7 +238,17 @@ impl WindowRegistry {
                     self.focus_order += 1;
                     state.last_focus = std::num::NonZeroU64::new(self.focus_order);
                 }
-                state.window.set_activated(active);
+                // A hidden client can ack a resize but defer its commit until
+                // the next frame callback. Supersede the wait on activation
+                // rather than showing the intermediate size for another frame.
+                if state.window.set_activated(active)
+                    && active
+                    && let Some(resize) = state.resize.take()
+                {
+                    state
+                        .toplevel()
+                        .with_pending_state(|pending| pending.size = resize.latest);
+                }
                 state.toplevel().send_pending_configure();
             }
         }

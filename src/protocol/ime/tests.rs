@@ -554,6 +554,42 @@ fn pending_overview_and_video_commit_leave_a_third_output_idle() {
     assert!(server.nagi.scanout_settled(&idle));
 }
 
+fn action(server: &mut Server, name: &str, arg: &str) {
+    let action = crate::action::Action::parse(name, Some(arg), None, None).unwrap();
+    assert!(server.nagi.execute_action(action), "{name} {arg}");
+}
+
+#[test]
+fn reactivating_a_tab_supersedes_a_resize_acked_without_a_commit() {
+    let (mut server, mut app, mut other) = Server::new();
+    let root = app.editor(&mut server);
+    let id = server.nagi.focused_window().unwrap();
+    other.editor(&mut server);
+    action(&mut server, "consume-or-expel", "left");
+    action(&mut server, "set-column-display", "tabbed");
+    app.sync(&mut server);
+    root.commit();
+    app.sync(&mut server);
+    root.frame(&app.queue.handle(), true);
+    root.commit();
+    app.sync(&mut server);
+    action(&mut server, "set-column-width", "400");
+    app.sync(&mut server);
+    assert_eq!(app.events.configured_width, 400);
+    // Flush the ack, but like a frame-paced terminal, don't commit it yet.
+    app.sync(&mut server);
+    action(&mut server, "set-column-width", "660");
+    app.sync(&mut server);
+    assert_eq!(app.events.configured_width, 400);
+    assert!(server.nagi.focus_window_by_id(id));
+    app.sync(&mut server);
+    assert_eq!(app.events.configured_width, 660);
+    assert_eq!(app.events.frames, 0);
+    action(&mut server, "set-column-width", "520");
+    app.sync(&mut server);
+    assert_eq!(app.events.configured_width, 520);
+}
+
 #[test]
 fn hidden_tab_ack_releases_the_latest_size_but_callbacks_wait_for_visibility() {
     let (mut server, mut app, mut other) = Server::new();
@@ -562,10 +598,6 @@ fn hidden_tab_ack_releases_the_latest_size_but_callbacks_wait_for_visibility() {
     let id = server.nagi.focused_window().unwrap();
     let surface = server.nagi.keyboard_root_surface().unwrap();
     other.editor(&mut server);
-    let action = |server: &mut Server, name, arg| {
-        let action = crate::action::Action::parse(name, Some(arg), None, None).unwrap();
-        assert!(server.nagi.execute_action(action), "{name} {arg}");
-    };
     action(&mut server, "consume-or-expel", "left");
     action(&mut server, "set-column-display", "tabbed");
     action(&mut server, "set-column-width", "321");

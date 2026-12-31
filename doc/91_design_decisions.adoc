@@ -155,8 +155,12 @@ existing content at its anchor without stretching it while the client catches
 up. For size-only changes, keep the latest target rather than issuing every
 intermediate configure. Track progress by the configure acknowledged in a
 commit for this mapping, not exact equality with the requested pixel size.
-Do not hold required protocol replies behind resize throttling. Unmapping
-ends the wait; a late response must not authorize a new mapping.
+Do not hold required protocol replies behind resize throttling. A hidden
+client may acknowledge a resize but wait for a frame callback before
+committing. Include the latest target in the activation configure so it can
+resume at that size without drawing intermediate sizes or receiving periodic
+callbacks while hidden. Unmapping ends the wait; a late response must not
+authorize a new mapping.
 
 ==== One scene, two consumers
 
