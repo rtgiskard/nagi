@@ -391,22 +391,12 @@ pub(crate) fn append_scene(
         });
     }
     let mut background_start = None;
-    let mut has_backdrop = false;
-    for panel in scene.panels_for(output, false) {
+    scene.lower_panels(output, |panel| {
         if panel.is_background() {
             background_start.get_or_insert(elements.len());
-            if panel.backdrop() {
-                has_backdrop = true;
-                continue;
-            }
         }
         append_panel(panel, &mut layers, renderer, elements, scale);
-    }
-    if has_backdrop {
-        for panel in scene.panels_for(output, false).filter(|p| p.backdrop()) {
-            append_panel(panel, &mut layers, renderer, elements, scale);
-        }
-    }
+    });
     let start = background_start.unwrap_or(elements.len());
     layers.finish(elements, start, background(scene, output));
 }

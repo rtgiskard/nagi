@@ -417,6 +417,25 @@ impl Scene {
         )
     }
 
+    pub(crate) fn lower_panels(&self, output: &Output, mut visit: impl FnMut(&Panel)) {
+        let mut deferred = false;
+        for panel in self.panels_for(output, false) {
+            if panel.backdrop() {
+                deferred = true;
+            } else {
+                visit(panel);
+            }
+        }
+        // A deferred panel already implies this output is not fullscreen.
+        if deferred {
+            for panel in self.layers.0.iter().rev() {
+                if panel.output == *output && panel.actual.is_some() && panel.backdrop() {
+                    visit(panel);
+                }
+            }
+        }
+    }
+
     pub(crate) fn panels(&self, above: bool) -> impl Iterator<Item = &Panel> {
         self.output()
             .into_iter()
