@@ -52,6 +52,50 @@ fn resize(server: &mut Server, width: i32) {
 }
 
 #[test]
+fn cancelling_one_frame_does_not_retire_another_session_or_its_replacement() {
+    let (mut server, mut peer, _) = Server::new();
+    resize(&mut server, 128);
+    server
+        .output
+        .create_global::<Nagi>(&server.display.handle());
+    peer.sync(&mut server);
+    let q = peer.queue.handle();
+    let source = peer
+        .bind::<ExtOutputImageCaptureSourceManagerV1>()
+        .create_source(&peer.bind::<WlOutput>(), &q, ());
+    let manager = peer.bind::<ExtImageCopyCaptureManagerV1>();
+    let first = manager.create_session(&source, Options::empty(), &q, ());
+    let second = manager.create_session(&source, Options::empty(), &q, ());
+    let pending = |session: &ExtImageCopyCaptureSessionV1| {
+        let replies = Replies::default();
+        let frame = session.create_frame(&q, replies.clone());
+        let buffer = peer.buffer();
+        frame.attach_buffer(&buffer);
+        frame.capture();
+        (frame, buffer, replies)
+    };
+    let (cancelled, old, _) = pending(&first);
+    let (_, other, other_replies) = pending(&second);
+    cancelled.destroy();
+    let (_, _, replacement) = pending(&first);
+    old.destroy();
+    other.destroy();
+    peer.sync(&mut server);
+    assert!(replacement.lock().unwrap().is_empty());
+    resize(&mut server, 96);
+    server.nagi.capture.cancel();
+    peer.sync(&mut server);
+    for replies in [other_replies, replacement] {
+        assert!(matches!(
+            &replies.lock().unwrap()[..],
+            [Event::Failed {
+                reason: WEnum::Value(FailureReason::BufferConstraints)
+            }]
+        ));
+    }
+}
+
+#[test]
 fn frames_follow_live_size_and_survive_parent_destruction() {
     let (mut server, mut peer, _) = Server::new();
     resize(&mut server, 128);

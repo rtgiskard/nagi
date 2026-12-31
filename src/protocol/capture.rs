@@ -1,6 +1,5 @@
 use crate::{render::capture, state::Nagi};
 use smithay::{
-    backend::renderer::damage::OutputDamageTracker,
     output::{Output, WeakOutput},
     reexports::{
         wayland_protocols::ext::image_copy_capture::v1::server::{
@@ -29,6 +28,7 @@ use smithay::{
         OutputCaptureSourceState,
     },
 };
+use std::collections::HashMap;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -38,29 +38,18 @@ use std::sync::{
 // copy dispatcher looks up the parent in its live sessions at capture time.
 // Keep the stream until both resources retire, or the source is stopped.
 struct Stream {
-    session: Session,
     output: WeakOutput,
     cursor: bool,
     size: Size<i32, Physical>,
-    pending: Option<(Frame, WlBuffer)>,
-    damage: OutputDamageTracker,
-    background: Option<[f32; 4]>,
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        if let Some((frame, _)) = &self.pending {
-            frame.failed(FailureReason::Stopped);
-        }
-        if self.session.is_alive() {
-            self.session.stopped();
-        }
-    }
+    history: capture::History,
 }
 
 pub(crate) struct Capture {
     sources: OutputCaptureSourceState,
-    streams: Vec<Stream>,
+    streams: HashMap<Session, Stream>,
+    // Only captured frames participate in draw and buffer destruction. The
+    // protocol permits one frame per session, even after its parent dies.
+    pending: HashMap<Session, (Frame, WlBuffer)>,
 }
 
 fn constraints(session: &Session, size: Size<i32, Physical>) {
@@ -76,89 +65,102 @@ impl Capture {
         display.create_global::<Nagi, Manager, _>(1, ());
         Self {
             sources,
-            streams: Vec::new(),
+            streams: HashMap::new(),
+            pending: HashMap::new(),
         }
     }
 
     pub(crate) fn cancel(&mut self) {
-        self.streams.clear();
+        self.stop_where(|_| true);
     }
+
     pub(crate) fn cancel_output(&mut self, output: &Output) {
-        self.streams
-            .retain(|stream| stream.output.upgrade().is_some_and(|out| out != *output));
+        self.stop_where(|stream| stream.output == *output);
+    }
+
+    fn stop_where(&mut self, stop: impl Fn(&Stream) -> bool) {
+        self.streams.retain(|session, stream| {
+            if !stop(stream) {
+                return true;
+            }
+            if let Some((frame, _)) = self.pending.remove(session) {
+                frame.failed(FailureReason::Stopped);
+            }
+            if session.is_alive() {
+                session.stopped();
+            }
+            false
+        });
     }
 
     pub(super) fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
-        self.streams.retain_mut(|stream| {
-            if let Some((frame, _)) = stream.pending.take_if(|(_, b)| b == buffer) {
-                frame.failed(FailureReason::BufferConstraints);
-                return stream.session.is_alive();
+        self.pending.retain(|session, (frame, attached)| {
+            if attached != buffer {
+                return true;
             }
-            true
+            frame.failed(FailureReason::BufferConstraints);
+            if !session.is_alive() {
+                self.streams.remove(session);
+            }
+            false
         });
     }
 
     pub(crate) fn output_changed(&mut self, output: &Output) {
-        self.streams.retain_mut(|stream| {
-            if stream.output.upgrade().as_ref() != Some(output) {
+        if self.streams.is_empty() {
+            return;
+        }
+        let size = output.current_mode().expect("configured output").size;
+        self.streams.retain(|session, stream| {
+            if stream.output != *output {
                 return true;
             }
-            let size = output.current_mode().unwrap().size;
+            stream.history = capture::History::default();
             if stream.size != size {
                 stream.size = size;
-                if stream.session.is_alive() {
-                    constraints(&stream.session, size);
+                if session.is_alive() {
+                    constraints(session, size);
                 }
-                if let Some((frame, _)) = stream.pending.take() {
+                if let Some((frame, _)) = self.pending.remove(session) {
                     frame.failed(FailureReason::BufferConstraints);
-                    if !stream.session.is_alive() {
-                        return false;
-                    }
+                    return session.is_alive();
                 }
             }
-            stream.background = None;
             true
         });
     }
 
     pub(crate) fn draw(&mut self, batch: &mut capture::Batch<'_>) -> usize {
         let output = batch.output;
-        let background = batch.background;
         let mut captures = 0;
-        self.streams.retain_mut(|stream| {
-            if stream.pending.is_none() || stream.output.upgrade().as_ref() != Some(output) {
+        self.pending.retain(|session, (frame, buffer)| {
+            let stream = self
+                .streams
+                .get_mut(session)
+                .expect("pending capture stream");
+            if stream.output != *output {
                 return true;
             }
-            let immediate = stream.background != Some(background);
-            if !immediate {
-                match stream
-                    .damage
-                    .damage_output(1, batch.elements(stream.cursor))
-                {
-                    Ok((None, _)) => return true,
-                    Err(_) => {
-                        stream
-                            .pending
-                            .take()
-                            .unwrap()
-                            .0
-                            .failed(FailureReason::Unknown);
-                        stream.background = None;
-                        return stream.session.is_alive();
-                    }
-                    _ => {}
-                }
-            }
-            let (frame, buffer) = stream.pending.take().unwrap();
             let rect = Rectangle::from_size(stream.size);
-            let baseline = immediate.then_some(&mut stream.damage);
-            if let Err(error) = batch.copy(stream.cursor, rect, &buffer, baseline) {
+            let result = batch.copy(
+                stream.cursor,
+                rect,
+                buffer,
+                None,
+                Some(&mut stream.history),
+                true,
+            );
+            if matches!(result, Ok(false)) {
+                return true;
+            }
+            if !session.is_alive() {
+                self.streams.remove(session);
+            }
+            if let Err(error) = result {
                 eprintln!("nagi: image copy capture failed: {error}");
                 frame.failed(FailureReason::Unknown);
-                stream.background = None;
-                return stream.session.is_alive();
+                return false;
             }
-            stream.background = Some(background);
             captures += 1;
             let now: std::time::Duration = Clock::<Monotonic>::new().now().into();
             frame.transform(output.current_transform().into());
@@ -169,7 +171,7 @@ impl Capture {
                 now.subsec_nanos(),
             );
             frame.ready();
-            stream.session.is_alive()
+            false
         });
         captures
     }
@@ -231,15 +233,15 @@ impl Dispatch<Manager, ()> for Nagi {
                     return;
                 };
                 constraints(&session, mode.size);
-                state.capture.streams.push(Stream {
+                state.capture.streams.insert(
                     session,
-                    output: output.downgrade(),
-                    cursor: options.contains(manager::Options::PaintCursors),
-                    size: mode.size,
-                    pending: None,
-                    damage: OutputDamageTracker::from_output(&output),
-                    background: None,
-                });
+                    Stream {
+                        output: output.downgrade(),
+                        cursor: options.contains(manager::Options::PaintCursors),
+                        size: mode.size,
+                        history: capture::History::default(),
+                    },
+                );
             }
             manager::Request::CreatePointerCursorSession { session, .. } => {
                 init.init(session, AtomicBool::new(false));
@@ -314,10 +316,7 @@ impl Dispatch<Session, AtomicBool> for Nagi {
 
     fn destroyed(state: &mut Self, _: ClientId, session: &Session, has_frame: &AtomicBool) {
         if !has_frame.load(Ordering::Relaxed) {
-            state
-                .capture
-                .streams
-                .retain(|stream| stream.session != *session);
+            state.capture.streams.remove(session);
         }
     }
 }
@@ -371,30 +370,30 @@ impl Dispatch<Frame, FrameData> for Nagi {
                 _ => return,
             }
         };
-        let Some(i) = state
-            .capture
-            .streams
-            .iter()
-            .position(|s| s.session == data.session)
-        else {
+        let Some(stream) = state.capture.streams.get(&data.session) else {
             frame.failed(FailureReason::Stopped);
             return;
         };
-        if !state.capture.streams[i]
+        if !stream
             .output
             .upgrade()
             .is_some_and(|out| state.capture_output_allowed(&out))
         {
-            state.capture.streams.swap_remove(i);
+            state.capture.streams.remove(&data.session);
+            if data.session.is_alive() {
+                data.session.stopped();
+            }
             frame.failed(FailureReason::Stopped);
             return;
         }
-        let stream = &mut state.capture.streams[i];
         if !buffer.is_alive() || !capture::valid_shm(&buffer, stream.size) {
             frame.failed(FailureReason::BufferConstraints);
             return;
         }
-        stream.pending = Some((frame.clone(), buffer));
+        state
+            .capture
+            .pending
+            .insert(data.session.clone(), (frame.clone(), buffer));
         state.request_redraw();
     }
 
@@ -403,13 +402,10 @@ impl Dispatch<Frame, FrameData> for Nagi {
             .data::<AtomicBool>()
             .unwrap()
             .store(false, Ordering::Relaxed);
-        state.capture.streams.retain_mut(|stream| {
-            if stream.session != data.session {
-                return true;
-            }
-            stream.pending = None;
-            stream.session.is_alive()
-        });
+        state.capture.pending.remove(&data.session);
+        if !data.session.is_alive() {
+            state.capture.streams.remove(&data.session);
+        }
     }
 }
 

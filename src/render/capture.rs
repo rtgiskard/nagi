@@ -11,7 +11,7 @@ use smithay::{
             gles::{GlesRenderer, GlesTexture},
         },
     },
-    output::Output,
+    output::{Output, WeakOutput},
     utils::{Physical, Rectangle, Size, Transform},
 };
 
@@ -27,11 +27,23 @@ pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
     )
 }
 
+// Allocate the large tracker only for a stream that actually requests pixels.
+// A failed readback must not become the next successful frame's baseline.
+#[derive(Default)]
+pub(crate) struct History(Option<Box<Baseline>>);
+
+struct Baseline {
+    output: WeakOutput,
+    region: Option<Rectangle<i32, Physical>>,
+    background: [f32; 4],
+    tracker: OutputDamageTracker,
+}
+
 // One output draw, including both capture protocols. The image is shared,
 // not the clients' damage histories. A hidden cursor needs only one texture.
 pub(crate) struct Batch<'a> {
     pub output: &'a Output,
-    pub background: [f32; 4],
+    background: [f32; 4],
     renderer: &'a mut GlesRenderer,
     elements: &'a [super::FrameElement],
     cursor_count: usize,
@@ -60,11 +72,54 @@ impl<'a> Batch<'a> {
         if cursor { 0 } else { self.cursor_count }
     }
 
-    pub(crate) fn elements(&self, cursor: bool) -> &'a [super::FrameElement] {
-        &self.elements[self.start(cursor)..]
+    // Damage is reported in output coordinates, readback in buffer coordinates.
+    // None selects the whole output, including for rotated EXT streams.
+    pub(crate) fn copy(
+        &mut self,
+        cursor: bool,
+        rect: Rectangle<i32, Physical>,
+        buffer: &WlBuffer,
+        region: Option<Rectangle<i32, Physical>>,
+        history: Option<&mut History>,
+        wait: bool,
+    ) -> crate::Result<bool> {
+        let Some(History(last)) = history else {
+            self.readback(cursor, rect, buffer, None)?;
+            return Ok(true);
+        };
+        // Restore the tracker only on success (including an unchanged scene).
+        let previous = last.take().filter(|base| base.output == *self.output);
+        let check = wait
+            && previous
+                .as_ref()
+                .is_some_and(|base| base.region == region && base.background == self.background);
+        let mut base = previous.unwrap_or_else(|| {
+            Box::new(Baseline {
+                output: self.output.downgrade(),
+                region,
+                background: self.background,
+                tracker: OutputDamageTracker::from_output(self.output),
+            })
+        });
+        if check {
+            let elements = &self.elements[self.start(cursor)..];
+            let (damage, _) = base.tracker.damage_output(1, elements)?;
+            if !damage
+                .is_some_and(|rects| region.is_none_or(|r| rects.iter().any(|d| d.overlaps(r))))
+            {
+                *last = Some(base);
+                return Ok(false);
+            }
+        } else {
+            base.region = region;
+            base.background = self.background;
+        }
+        self.readback(cursor, rect, buffer, (!check).then_some(&mut base.tracker))?;
+        *last = Some(base);
+        Ok(true)
     }
 
-    pub(crate) fn copy(
+    fn readback(
         &mut self,
         cursor: bool,
         rect: Rectangle<i32, Physical>,

@@ -4,7 +4,6 @@ use std::sync::{
 };
 
 use smithay::{
-    backend::renderer::damage::OutputDamageTracker,
     output::{Output, WeakOutput},
     reexports::{
         wayland_protocols_wlr::screencopy::v1::server::{
@@ -27,14 +26,7 @@ pub(crate) struct Screencopy(Vec<Pending>);
 
 // Damage belongs to the binding, not the output swapchain or the client buffer.
 #[derive(Default)]
-pub(crate) struct History(Mutex<Option<Damage>>);
-
-struct Damage {
-    background: [f32; 4],
-    output: WeakOutput,
-    region: Rectangle<i32, Physical>,
-    tracker: OutputDamageTracker,
-}
+pub(crate) struct History(Mutex<capture::History>);
 
 pub(crate) struct FrameData {
     history: Arc<History>,
@@ -71,7 +63,7 @@ fn capture_region(
 
 impl Info {
     fn belongs_to(&self, output: &Output) -> bool {
-        self.output.upgrade().as_ref() == Some(output)
+        self.output == *output
     }
 
     fn current(&self, output: &Output) -> bool {
@@ -288,7 +280,6 @@ impl Screencopy {
 
     pub(crate) fn draw(&mut self, batch: &mut capture::Batch<'_>) -> usize {
         let output = batch.output;
-        let background = batch.background;
         let mut captures = 0;
         self.0.retain(|request| {
             let frame = &request.frame;
@@ -304,55 +295,23 @@ impl Screencopy {
             // Since v2 every successful copy advances the manager's baseline,
             // even when this request does not itself wait for damage.
             let mut history = (frame.version() >= 2).then(|| data.history.0.lock().unwrap());
-            let mut baseline = None;
-            if let Some(history) = history.as_deref_mut() {
-                let same_output = history.as_ref().is_some_and(|d| d.output == info.output);
-                if !same_output {
-                    *history = Some(Damage {
-                        background,
-                        output: info.output.clone(),
-                        region: info.region,
-                        tracker: OutputDamageTracker::from_output(output),
-                    });
-                }
-                let damage = history.as_mut().unwrap();
-                if request.with_damage
-                    && same_output
-                    && damage.region == info.region
-                    && damage.background == background
-                {
-                    match damage
-                        .tracker
-                        .damage_output(1, batch.elements(data.overlay_cursor))
-                    {
-                        Ok((rects, _))
-                            if !rects
-                                .is_some_and(|rs| rs.iter().any(|r| r.overlaps(info.region))) =>
-                        {
-                            return true;
-                        }
-                        Err(_) => {
-                            frame.failed();
-                            return false;
-                        }
-                        _ => {}
-                    }
-                } else {
-                    damage.background = background;
-                    damage.region = info.region;
-                    baseline = Some(&mut damage.tracker);
-                }
-            }
             let rect = info.buffer_rect();
-            if let Err(error) = batch.copy(data.overlay_cursor, rect, &request.buffer, baseline) {
-                if let Some(mut history) = history {
-                    *history = None;
+            match batch.copy(
+                data.overlay_cursor,
+                rect,
+                &request.buffer,
+                Some(info.region),
+                history.as_deref_mut(),
+                request.with_damage,
+            ) {
+                Ok(false) => return true,
+                Err(error) => {
+                    eprintln!("nagi: screencopy failed: {error}");
+                    frame.failed();
+                    return false;
                 }
-                eprintln!("nagi: screencopy failed: {error}");
-                frame.failed();
-                return false;
+                Ok(true) => captures += 1,
             }
-            captures += 1;
             frame.flags(frame::Flags::empty());
             if request.with_damage {
                 frame.damage(0, 0, rect.size.w as u32, rect.size.h as u32);
