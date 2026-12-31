@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use smithay::{
     backend::renderer::{
         Color32F,
@@ -72,7 +74,6 @@ pub(crate) struct Shadow {
 impl Shadow {
     pub(super) fn new(
         id: Id,
-        commit: CommitCounter,
         outer: Area,
         radius: f32,
         mut style: ShadowStyle,
@@ -89,12 +90,23 @@ impl Shadow {
         let h = outer.size.h as f32 * 0.5;
         let x = (outer.loc.x - bounds.loc.x) as f32 + w;
         let y = (outer.loc.y - bounds.loc.y) as f32 + h;
+        let shape = [x, y, w, h];
+        let radius = radius.max(0.0).min(w.min(h));
+        // A preview can move inside a fixed clip without changing `bounds`.
+        // Track the shader's local inputs, not unrelated window policy edits.
+        let mut key = DefaultHasher::new();
+        shape.map(f32::to_bits).hash(&mut key);
+        [radius, style.softness, style.spread]
+            .map(f32::to_bits)
+            .hash(&mut key);
+        [style.offset.x, style.offset.y].hash(&mut key);
+        style.color.components().map(f32::to_bits).hash(&mut key);
         Some(Self {
             id,
-            commit,
+            commit: (key.finish() as usize).into(),
             bounds,
-            shape: [x, y, w, h],
-            radius: radius.max(0.0).min(w.min(h)),
+            shape,
+            radius,
             style,
         })
     }
@@ -162,7 +174,33 @@ impl RenderElement<GlesRenderer> for Shadow {
 
 #[cfg(test)]
 mod tests {
+    use smithay::utils::Transform;
+
     use super::*;
+
+    #[test]
+    fn clipped_shadow_damage_tracks_local_motion_and_paint() {
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        let id = Id::new();
+        let clip = Area::new((0, 30).into(), (200, 40).into());
+        let mut tracker = OutputDamageTracker::new((200, 120), 1., Transform::Normal);
+        let mut damaged = |y, color| {
+            let outer = Area::new((30, y).into(), (80, 40).into());
+            let style = ShadowStyle {
+                softness: 16.,
+                spread: 0.,
+                offset: Point::default(),
+                color,
+            };
+            let shadow = Shadow::new(id.clone(), outer, 6., style, Some(clip)).unwrap();
+            tracker.damage_output(1, &[shadow]).unwrap().0.is_some()
+        };
+        assert!(damaged(30, Color32F::BLACK));
+        assert!(!damaged(30, Color32F::BLACK));
+        assert!(damaged(34, Color32F::BLACK));
+        assert!(!damaged(34, Color32F::BLACK));
+        assert!(damaged(34, [1., 0., 0., 1.].into()));
+    }
 
     #[test]
     fn shadow_bounds_follow_offset_and_round_fractional_falloff_outward() {

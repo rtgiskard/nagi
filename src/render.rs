@@ -244,7 +244,6 @@ pub(crate) fn append_scene(
                 ));
                 let shadow = shadow::Shadow::new(
                     Id::from(root).namespaced(0),
-                    item.decoration_commit,
                     clip,
                     radius,
                     shadow::ShadowStyle {

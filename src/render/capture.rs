@@ -145,10 +145,17 @@ impl<'a> Batch<'a> {
             }
         };
         let mut target = self.renderer.bind(&mut texture)?;
+        // A damage-only update (e.g. when sharing another request's texture)
+        // advances the history without populating Smithay's effect cache.
+        // Never render blur from that history or retain GPU textures in it.
+        let mut baseline = baseline;
         if fresh {
-            // Immediate copies can use the mandatory render as their baseline.
             let mut scratch;
-            let tracker = match baseline {
+            let tracker = match baseline.take_if(|_| {
+                !elements
+                    .iter()
+                    .any(|e| matches!(e, super::FrameElement::Blur(_)))
+            }) {
                 Some(tracker) => tracker,
                 None => {
                     scratch = OutputDamageTracker::from_output(self.output);
@@ -156,8 +163,8 @@ impl<'a> Batch<'a> {
                 }
             };
             tracker.render_output(self.renderer, &mut target, 0, elements, self.background)?;
-        } else if let Some(tracker) = baseline {
-            // The texture is shared, the requesting client's history is not.
+        }
+        if let Some(tracker) = baseline {
             tracker.damage_output(0, elements)?;
         }
         let region = Rectangle::new(

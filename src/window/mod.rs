@@ -15,7 +15,6 @@ use std::{borrow::Cow, collections::HashMap};
 use crate::output::OutputId;
 
 use smithay::{
-    backend::renderer::utils::CommitCounter,
     desktop::Window,
     reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
     utils::{Logical, Serial, Size},
@@ -103,7 +102,6 @@ struct WindowState {
     last_focus: Option<std::num::NonZeroU64>,
     tags: Vec<Tag>,
     policy: crate::config::windows::WindowPolicy,
-    decoration_commit: CommitCounter,
     modes: mode::Modes,
     fullscreen_output: Option<OutputId>,
     limits: crate::layout::Limits,
@@ -167,7 +165,6 @@ impl WindowRegistry {
                 policy: self
                     .rules
                     .policy(crate::config::windows::WindowMatch::default()),
-                decoration_commit: Default::default(),
                 modes: Default::default(),
                 fullscreen_output: None,
                 limits: Default::default(),
@@ -266,7 +263,6 @@ impl WindowRegistry {
             return false;
         }
         state.policy = policy;
-        state.decoration_commit.increment();
         true
     }
 
@@ -334,19 +330,9 @@ impl WindowRegistry {
     pub(crate) fn render_window(
         &self,
         id: WindowId,
-    ) -> (
-        &Window,
-        &crate::config::windows::WindowPolicy,
-        CommitCounter,
-        bool,
-    ) {
+    ) -> (&Window, &crate::config::windows::WindowPolicy, bool) {
         let state = &self.windows[&id];
-        (
-            &state.window,
-            &state.policy,
-            state.decoration_commit,
-            state.urgent_since.is_some(),
-        )
+        (&state.window, &state.policy, state.urgent_since.is_some())
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {

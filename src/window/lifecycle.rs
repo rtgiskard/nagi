@@ -591,7 +591,6 @@ impl Nagi {
         state.last_focus = None;
         state.tags.clear();
         state.policy = Default::default();
-        state.decoration_commit.increment();
         let old = state.geometry.take();
         let was_candidate = state.render_candidate.take();
         self.scene.invalidate_window(id, old, None, was_candidate);

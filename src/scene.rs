@@ -229,7 +229,6 @@ pub(crate) struct Placement<'a> {
     pub clip: Option<Rectangle<i32, Physical>>,
     pub viewport: Rectangle<i32, Physical>,
     pub policy: &'a crate::config::windows::WindowPolicy,
-    pub decoration_commit: smithay::backend::renderer::utils::CommitCounter,
     pub focused: bool,
     pub urgent: bool,
     pub origin: Point<i32, Physical>,
@@ -309,7 +308,7 @@ impl Projection {
         if !self.bounds.to_f64().contains(point) {
             return None;
         }
-        let (window, policy, _, _) = windows.render_window(self.id);
+        let (window, policy, _) = windows.render_window(self.id);
         trees(window, self.origin, scale, |root, origin| {
             if root == window.toplevel()?.wl_surface()
                 && !self.accepts_root(
@@ -1068,7 +1067,7 @@ impl Scene {
             .expect("bound output stack")
             .focused_window();
         state.frame.candidates.iter().map(move |item| {
-            let (window, policy, decoration_commit, urgent) = windows.render_window(item.id);
+            let (window, policy, urgent) = windows.render_window(item.id);
             Placement {
                 window,
                 scale: item.scale,
@@ -1076,7 +1075,6 @@ impl Scene {
                 clip: item.clip(bounds),
                 viewport: item.viewport.unwrap_or(bounds),
                 policy,
-                decoration_commit,
                 focused: active && focused == Some(item.id),
                 urgent,
                 origin: item.origin,
