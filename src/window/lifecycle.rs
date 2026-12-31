@@ -352,67 +352,94 @@ impl Nagi {
             || previous_root != RootSurface::Plain
             || state.root_surface != RootSurface::Plain;
         if mapped != was_mapped {
-            let mut background = None;
-            let previous = self.scene.layout.focused_window();
             if mapped {
-                let geometry = state.geometry;
-                let windows = &mut self.scene.windows;
-                let layout = &mut self.scene.layout;
-                let place = |layout: &mut crate::layout::LayoutState| {
-                    if parent.is_none()
-                        && let Some(index) = policy.workspace
-                    {
-                        layout.switch_workspace(
-                            crate::layout::WorkspaceTarget::Index(index),
-                            crate::layout::Transfer::Focus,
-                        );
-                    }
-                    windows.place_window(layout, id, parent, limits, policy);
-                    windows.refresh_policy(id, layout.is_floating(id));
-                    let window = windows.windows.get_mut(&id).unwrap();
-                    window.fullscreen_output = None;
-                    window.configure_placement(layout, id);
-                };
-                if let Some(output) = output.filter(|o| layout.active_output() != Some(o)) {
-                    layout.with_output(&output, place);
-                    self.resize_output(&output);
-                    if parent.is_none() && self.can_switch_output() {
-                        self.enter_output(&output, true);
-                        self.refresh_touch_contacts();
-                        return;
-                    }
-                    background = Some(output);
-                } else {
-                    let workspace = layout.active_workspace_id();
-                    place(layout);
-                    if layout.active_workspace_id() != workspace {
-                        self.scene.workspace_changed();
-                        self.resize_layout(None);
-                    } else {
-                        self.scene.update_active_reach(None, geometry);
-                    }
+                self.map_window(id, parent, output, policy);
+            } else {
+                let previous = self.scene.layout.focused_window();
+                if self.unmap_window(id) {
+                    self.mapping_changed(previous);
                 }
-            } else {
-                background = self.unmap_window(id);
             }
-            self.mapping_changed(previous, background);
         } else if mapped {
-            let redraw = if geometry_changed {
-                let geometry = state.geometry.unwrap();
-                let was_candidate = state.render_candidate.get();
-                self.window_geometry_changed(id, old.unwrap(), geometry, was_candidate)
+            let geometry = state.geometry.unwrap();
+            let was_candidate = state.render_candidate.get();
+            if limits != previous_limits {
+                // Reflow already resolves the stack and supersedes a content redraw.
+                self.reflow_window_limits(id, limits, old.unwrap(), geometry);
             } else {
-                self.scene.window_redraw_output(id).cloned()
-            };
-            if limits == previous_limits || !self.reflow_window_limits(id, limits) {
-                self.refresh_window_content(redraw, input_changed);
+                let input_epoch = input_changed.then(|| self.scene.geometry_epoch());
+                let redraw = if geometry_changed {
+                    self.window_geometry_changed(id, old.unwrap(), geometry, was_candidate)
+                } else {
+                    self.scene.window_redraw_output(id).cloned()
+                };
+                self.refresh_window_content(redraw, input_epoch);
             }
         }
         // A parent can unmap and remap a synchronized child before dispatch ends.
         self.refresh_touch_contacts();
     }
 
-    fn reflow_window_limits(&mut self, id: WindowId, limits: crate::layout::Limits) -> bool {
+    fn map_window(
+        &mut self,
+        id: WindowId,
+        parent: Option<WindowId>,
+        output: Option<OutputId>,
+        policy: crate::config::windows::OpenPolicy,
+    ) {
+        let previous = self.scene.layout.focused_window();
+        let state = &self.scene.windows.windows[&id];
+        let geometry = state.geometry;
+        let limits = state.limits;
+        let windows = &mut self.scene.windows;
+        let layout = &mut self.scene.layout;
+        let place = |layout: &mut crate::layout::LayoutState| {
+            if parent.is_none()
+                && let Some(index) = policy.workspace
+            {
+                layout.switch_workspace(
+                    crate::layout::WorkspaceTarget::Index(index),
+                    crate::layout::Transfer::Focus,
+                );
+            }
+            let current = windows.place_window(layout, id, parent, limits, policy);
+            let window = windows.windows.get_mut(&id).unwrap();
+            window.fullscreen_output = None;
+            window.configure_placement(layout, id);
+            current
+        };
+        if let Some(output) = output.filter(|o| layout.active_output() != Some(o)) {
+            if !layout.with_output(&output, place) {
+                // A dialog joined its parent on a parked workspace.
+                self.desktop_changed();
+                return;
+            }
+            self.resize_output(&output);
+            if parent.is_none() && self.can_switch_output() {
+                self.enter_output(&output, true);
+            } else {
+                self.background_layout_changed(&output);
+            }
+        } else {
+            let workspace = layout.active_workspace_id();
+            place(layout);
+            if layout.active_workspace_id() != workspace {
+                self.scene.workspace_changed();
+                self.resize_layout(None);
+            } else {
+                self.scene.update_active_reach(None, geometry);
+            }
+            self.mapping_changed(previous);
+        }
+    }
+
+    fn reflow_window_limits(
+        &mut self,
+        id: WindowId,
+        limits: crate::layout::Limits,
+        old: WindowGeometry,
+        geometry: WindowGeometry,
+    ) {
         let windows = &mut self.scene.windows;
         let (background, changed) = self.scene.layout.with_window(id, |layout| {
             match layout.update_limits(id, limits) {
@@ -429,36 +456,51 @@ impl Nagi {
             }
             true
         });
+        if background.is_none() && old != geometry {
+            self.scene.update_active_reach(Some(old), Some(geometry));
+        }
         if changed {
             if let Some(output) = background {
                 self.background_layout_changed(&output);
             } else {
                 self.active_layout_changed();
             }
-        } else if background.is_none() && self.scene.overview.visible() {
-            // A hidden workspace has no normal target, but new constraints
-            // can move its neighbors into or out of the preview.
-            self.redraw_active_placement();
         } else {
-            return false;
+            if old.visual.size != geometry.visual.size {
+                self.desktop_changed();
+            }
+            if background.is_none() && self.scene.overview.visible() {
+                // Hidden rows can still be visible in the preview.
+                self.redraw_active_placement();
+            } else if background.is_none() {
+                self.refresh_window_content(None, Some(self.scene.geometry_epoch()));
+            }
         }
-        true
     }
 
     pub(crate) fn window_content_changed(&mut self, id: WindowId, input_changed: bool) {
         let output = self.scene.window_redraw_output(id).cloned();
-        self.refresh_window_content(output, input_changed);
+        let input_epoch = input_changed.then(|| self.scene.geometry_epoch());
+        self.refresh_window_content(output, input_epoch);
     }
 
-    fn refresh_window_content(&mut self, output: Option<Output>, input_changed: bool) {
-        // A stationary pointer can have an implicit grab outside the viewport.
-        if input_changed
-            && (output
-                .as_ref()
-                .is_some_and(|o| self.scene.is_active_output(o))
-                || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()))
-        {
-            self.invalidate_pointer();
+    fn refresh_window_content(&mut self, output: Option<Output>, input_epoch: Option<u64>) {
+        if let Some(epoch) = input_epoch {
+            let affects_input = match &output {
+                Some(output) => self.scene.is_active_output(output),
+                // A grab can outlive its target's projection.
+                None => {
+                    self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+                        || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
+                }
+            };
+            if affects_input {
+                // Geometry changes may already have invalidated the mapping.
+                if epoch == self.scene.geometry_epoch() {
+                    self.scene.invalidate_surface_input();
+                }
+                self.invalidate_pointer();
+            }
         }
         if let Some(output) = output {
             self.request_output_redraw(&output);
@@ -479,8 +521,9 @@ impl Nagi {
         state.refresh_geometry(true);
         let geometry = state.geometry.unwrap();
         let was_candidate = state.render_candidate.get();
+        let epoch = self.scene.geometry_epoch();
         let output = self.window_geometry_changed(id, old, geometry, was_candidate);
-        self.refresh_window_content(output, true);
+        self.refresh_window_content(output, Some(epoch));
     }
 
     fn window_geometry_changed(
@@ -647,11 +690,7 @@ impl Nagi {
         true
     }
 
-    fn mapping_changed(&mut self, previous: Option<WindowId>, background: Option<OutputId>) {
-        if let Some(output) = background {
-            self.background_layout_changed(&output);
-            return;
-        }
+    fn mapping_changed(&mut self, previous: Option<WindowId>) {
         if previous != self.scene.layout.focused_window() {
             self.scene.snap_to_target();
         }
@@ -681,7 +720,10 @@ impl Nagi {
         self.focus_selection(serial);
     }
 
-    fn unmap_window(&mut self, id: WindowId) -> Option<OutputId> {
+    // The caller completes active layout and focus changes after retiring
+    // a destroyed role. A null-buffer unmap keeps its registry entry.
+    #[must_use]
+    fn unmap_window(&mut self, id: WindowId) -> bool {
         self.forget_window_drag(id);
         self.forget_overview_window(id);
         let state = self.scene.windows.windows.get_mut(&id).unwrap();
@@ -694,33 +736,43 @@ impl Nagi {
         self.scene.leave(id);
         self.dismiss_window_popups(id);
         let windows = &mut self.scene.windows;
-        let (background, ()) = self.scene.layout.with_window(id, |layout| {
-            if let Some(column) = layout.remove_window(id) {
+        let (background, current) = self.scene.layout.with_window(id, |layout| {
+            let crate::layout::Removal::Current { resize_column } = layout.remove_window(id) else {
+                return false;
+            };
+            if let Some(column) = resize_column {
                 windows.resize_stack(layout, Some(column));
             }
+            true
         });
-        if background.is_none() {
+        if let Some(output) = background {
+            if current {
+                self.background_layout_changed(&output);
+            } else {
+                self.desktop_changed();
+            }
+            false
+        } else {
             self.scene.update_active_reach(old, None);
             self.scene.overview.pan.clear();
+            true
         }
-        background
     }
 
     pub(crate) fn destroy_toplevel(&mut self, surface: &WlSurface) {
         let Some(id) = self.scene.windows.id_for_surface(surface) else {
             return;
         };
-        let previous = self.scene.layout.focused_window();
         let state = &self.scene.windows.windows[&id];
         self.scene
             .windows
             .surfaces
             .remove(&state.toplevel().wl_surface().id());
-        let mapped = matches!(state.mapping, Mapping::Mapped);
-        let background = if mapped { self.unmap_window(id) } else { None };
+        let previous = self.scene.layout.focused_window();
+        let active = matches!(state.mapping, Mapping::Mapped) && self.unmap_window(id);
         self.scene.windows.windows.remove(&id);
-        if mapped {
-            self.mapping_changed(previous, background);
+        if active {
+            self.mapping_changed(previous);
         }
     }
 }

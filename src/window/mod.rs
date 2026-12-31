@@ -318,13 +318,14 @@ impl WindowRegistry {
         parent: Option<WindowId>,
         limits: crate::layout::Limits,
         policy: crate::config::windows::OpenPolicy,
-    ) {
+    ) -> bool {
         let state = self.windows.get_mut(&id).expect("registered window");
         state.modes = state.modes.opening(&policy);
         if !policy.tags.is_empty() {
             state.tags = policy.tags;
         }
-        if parent.is_some() || policy.floating == Some(true) {
+        let floating = parent.is_some() || policy.floating == Some(true);
+        let current = if floating {
             let fallback = state.geometry.unwrap().visual.size.to_f64();
             let size = (
                 policy.width.map_or(fallback.w, f64::from),
@@ -332,9 +333,10 @@ impl WindowRegistry {
             )
                 .into();
             if let Some(parent) = parent {
-                layout.insert_floating(id, limits, size, parent);
+                layout.insert_floating(id, limits, size, parent)
             } else {
                 layout.insert_floating_root(id, limits, size);
+                true
             }
         } else {
             layout.insert_window(id, limits);
@@ -344,7 +346,10 @@ impl WindowRegistry {
             if let Some(height) = policy.height {
                 layout.resize_focused(crate::layout::Resize::SetHeight(height as i32));
             }
-        }
+            true
+        };
+        self.refresh_policy(id, floating);
+        current
     }
 
     pub(crate) fn render_window(
@@ -395,7 +400,6 @@ impl crate::state::Nagi {
         // Hidden windows still expose their style through inspection. Masks
         // affect input, but no style rule moves a window.
         if changed && self.scene.windows.mapped(id) {
-            self.scene.invalidate_surface_input();
             self.window_content_changed(id, true);
         }
     }

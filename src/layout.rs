@@ -26,6 +26,11 @@ pub(crate) enum Reflow {
     Floating,
 }
 
+pub(crate) enum Removal {
+    Hidden,
+    Current { resize_column: Option<usize> },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FocusDirection {
     Left,
@@ -591,9 +596,8 @@ impl LayoutState {
         Some(Reflow::Column(index))
     }
 
-    /// Return the surviving column that needs new client sizes, if any.
-    pub fn remove_window(&mut self, id: WindowId) -> Option<usize> {
-        match self.workspace().find(id) {
+    pub(crate) fn remove_window(&mut self, id: WindowId) -> Removal {
+        let resize_column = match self.workspace().find(id) {
             Some(Slot::Floating(i)) => {
                 self.workspace_mut().take_float(i);
                 None
@@ -611,9 +615,10 @@ impl LayoutState {
                         ws.take_row(index, row);
                     }
                 });
-                None
+                return Removal::Hidden;
             }
-        }
+        };
+        Removal::Current { resize_column }
     }
 
     fn reflow_after_removal(&mut self, column_index: usize, empty: bool) -> Option<usize> {

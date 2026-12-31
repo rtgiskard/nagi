@@ -64,6 +64,7 @@ pub(crate) struct Events {
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
     toplevel_states: Vec<u8>,
+    surface_configures: usize,
     configured_width: i32,
     pub(crate) scales: Vec<(wl_surface::WlSurface, u32)>,
 }
@@ -169,7 +170,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Events {
 
 impl Dispatch<xdg_surface::XdgSurface, ()> for Events {
     fn event(
-        _: &mut Self,
+        events: &mut Self,
         surface: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         _: &(),
@@ -177,6 +178,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
+            events.surface_configures += 1;
             surface.ack_configure(serial);
         }
     }
@@ -560,6 +562,155 @@ fn action(server: &mut Server, name: &str, arg: &str) {
 }
 
 #[test]
+fn destroying_the_focused_role_does_not_configure_its_surviving_xdg_surface() {
+    for neighbor in [false, true] {
+        let (mut server, mut app, mut other) = Server::new();
+        if neighbor {
+            other.editor(&mut server);
+        }
+        let previous = server.nagi.focused_window();
+        let q = app.queue.handle();
+        let root = app
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        for remap in [false, true] {
+            if remap {
+                root.attach(None, 0, 0);
+                root.commit();
+                app.sync(&mut server);
+                assert_eq!(server.nagi.focused_window(), previous);
+            }
+            root.commit();
+            app.sync(&mut server);
+            root.attach(Some(&app.buffer()), 0, 0);
+            root.commit();
+            app.sync(&mut server);
+            assert_ne!(server.nagi.focused_window(), previous);
+        }
+        let before = app.events.surface_configures;
+        top.destroy();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.focused_window(), previous);
+        assert_eq!(app.events.surface_configures, before);
+        xdg.destroy();
+        app.sync(&mut server);
+    }
+}
+
+#[test]
+fn destroying_a_background_role_only_redraws_a_displayed_workspace() {
+    for hidden in [false, true] {
+        let (mut server, mut app, mut other) = Server::new();
+        let q = app.queue.handle();
+        let root = app
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        root.commit();
+        app.sync(&mut server);
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        if hidden {
+            action(&mut server, "focus-workspace", "down");
+        }
+        let output = Output::new("other".into(), server.output.physical_properties());
+        output.change_current_state(server.output.current_mode(), None, None, None);
+        server.nagi.attach_secondary_output(&output);
+        action(&mut server, "focus-output", "other");
+        other.editor(&mut server);
+        let focused = server.nagi.focused_window().unwrap();
+        server.nagi.scene.sync_outputs();
+        for o in [&server.output, &output] {
+            server.nagi.scene.render_candidates_for(o).for_each(drop);
+            server
+                .nagi
+                .finish_frame(Instant::now(), o, &Default::default(), None);
+        }
+        app.sync(&mut server);
+        top.destroy();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.focused_window(), Some(focused));
+        assert!(server.nagi.scanout_settled(&output));
+        assert_eq!(server.nagi.scanout_settled(&server.output), hidden);
+    }
+}
+
+#[test]
+fn floating_tree_reenters_after_fixed_geometry_outlives_a_child() {
+    use smithay::reexports::wayland_server::Resource;
+    let (mut server, mut app, _) = Server::new();
+    server
+        .output
+        .create_global::<Nagi>(&server.display.handle());
+    app.sync(&mut server);
+    let _output = app.bind::<wayland_client::protocol::wl_output::WlOutput>();
+    let q = app.queue.handle();
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let root = compositor.create_surface(&q, ());
+    let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+    let _top = xdg.get_toplevel(&q, ());
+    root.commit();
+    app.sync(&mut server);
+    let child = compositor.create_surface(&q, ());
+    let sub = app
+        .bind::<wl_subcompositor::WlSubcompositor>()
+        .get_subsurface(&child, &root, &q, ());
+    sub.set_position(2000, 0);
+    let buffer = app.buffer();
+    child.attach(Some(&buffer), 0, 0);
+    child.commit();
+    xdg.set_window_geometry(2000, 0, 128, 64);
+    root.attach(Some(&app.buffer()), 0, 0);
+    root.commit();
+    app.sync(&mut server);
+    action(&mut server, "set-floating", "on");
+    let output = server.output.clone();
+    for background in [false, true] {
+        if background {
+            let other = Output::new("other".into(), output.physical_properties());
+            other.change_current_state(output.current_mode(), None, None, None);
+            server.nagi.attach_secondary_output(&other);
+            action(&mut server, "focus-output", "other");
+        }
+        server.nagi.scene.sync_outputs();
+        assert_eq!(server.nagi.scene.render_candidates_for(&output).count(), 1);
+        child.attach(None, 0, 0);
+        child.commit();
+        root.commit();
+        app.sync(&mut server);
+        server.nagi.scene.sync_outputs();
+        assert_eq!(server.nagi.scene.render_candidates_for(&output).count(), 0);
+        server
+            .nagi
+            .finish_frame(Instant::now(), &output, &Default::default(), None);
+        app.sync(&mut server);
+        app.events.membership.clear();
+        child.attach(Some(&buffer), 0, 0);
+        child.commit();
+        root.commit();
+        app.sync(&mut server);
+        assert!(!server.nagi.scanout_settled(&output));
+        server.nagi.scene.sync_outputs();
+        app.sync(&mut server);
+        assert!(app.events.membership.contains(&(child.clone(), true)));
+        assert_eq!(server.nagi.scene.render_candidates_for(&output).count(), 1);
+        if !background {
+            let id = server.nagi.focused_window().unwrap();
+            let scene = &server.nagi.scene;
+            let anchor = scene.layout.geometry(id).unwrap().loc;
+            let hit = scene
+                .hit(anchor + smithay::utils::Point::from((64., 32.)))
+                .unwrap();
+            assert_eq!(hit.surface.id().protocol_id(), child.id().protocol_id());
+        }
+    }
+}
+
+#[test]
 fn hidden_geometry_and_parented_dialog_use_their_own_stack_during_overview() {
     let (mut server, mut app, _) = Server::new();
     let q = app.queue.handle();
@@ -618,6 +769,27 @@ fn hidden_geometry_and_parented_dialog_use_their_own_stack_during_overview() {
     assert!(server.nagi.scanout_settled(&other));
     assert!(server.nagi.scene.overview.open());
     assert_eq!(server.nagi.scene.output(), Some(&other));
+    assert!(server.nagi.scanout_settled(&server.output));
+    let epoch = server.nagi.scene.geometry_epoch();
+    let sub = compositor.create_surface(&q, ());
+    let _role = app
+        .bind::<wl_subcompositor::WlSubcompositor>()
+        .get_subsurface(&sub, &dialog, &q, ());
+    sub.attach(Some(&app.buffer()), 0, 0);
+    sub.commit();
+    dialog.commit();
+    app.sync(&mut server);
+    assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
+    dialog.attach(None, 0, 0);
+    dialog.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scanout_settled(&server.output));
+    child.set_parent(Some(&top));
+    dialog.commit();
+    app.sync(&mut server);
+    dialog.attach(Some(&app.buffer()), 0, 0);
+    dialog.commit();
+    app.sync(&mut server);
     assert!(server.nagi.focus_window_by_id(parent));
     assert_eq!(
         server

@@ -599,9 +599,11 @@ impl Scene {
         } else {
             self.window_output_index(id, old != new)
         };
-        // An implicit grab may still refer to an offscreen child.
-        let active =
-            index.is_none_or(|i| self.outputs.active.as_ref() == Some(&self.outputs.states[i].id));
+        // A multi-output miss for an unchanged tree has no projection.
+        // The caller still refreshes offscreen grabs.
+        let active = index.map_or(self.outputs.states.len() <= 1, |i| {
+            self.outputs.active.as_ref() == Some(&self.outputs.states[i].id)
+        });
         let reach = self.reach.get();
         if active {
             self.invalidate_surface_input();
@@ -656,7 +658,12 @@ impl Scene {
         let view = self.stack_view(&state.id, stack);
         let width = f64::from(state.bounds.size.w) / state.scale;
         let (first, last) = Reach::extent(geometry).columns(stack, state.scale, view, view + width);
-        stack.placements_in_columns(first, last).any(|(key, rect)| {
+        Visible {
+            columns: (first, last),
+            cover: None,
+        }
+        .placements(stack, view)
+        .any(|(key, rect)| {
             key == id
                 && geometry
                     .candidate(id, rect.loc, view, state.scale, state.bounds)
@@ -1036,9 +1043,12 @@ impl Scene {
         let states = &self.outputs.states;
         let mut pending = false;
         for (index, state) in states.iter().enumerate() {
-            if state.frame.membership != MembershipUpdate::Trees {
-                pending = true;
-            } else if state.frame.synced.contains_key(&id) {
+            // Geometry can change overlap, but only layout can move a window
+            // to another stack. A positive hit still identifies its owner.
+            pending |= state.frame.membership != MembershipUpdate::Trees;
+            if state.frame.membership != MembershipUpdate::Layout
+                && state.frame.synced.contains_key(&id)
+            {
                 return Some(index);
             }
         }
