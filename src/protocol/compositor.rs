@@ -21,8 +21,8 @@ use smithay::{
             is_sync_subsurface, with_states,
         },
         input_method::{
-            INPUT_POPUP_SURFACE_ROLE, InputMethodPopupSurfaceUserData, InputMethodSeat,
-            InputMethodUserData,
+            INPUT_POPUP_SURFACE_ROLE, InputMethodKeyboardUserData, InputMethodPopupSurfaceUserData,
+            InputMethodSeat, InputMethodUserData,
         },
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
@@ -133,6 +133,11 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
         data.destroyed(state, client, resource);
         if (data as &dyn Any).is::<ExtLockSurfaceUserData>() {
             state.lock_role_destroyed();
+        }
+        if (data as &dyn Any).is::<InputMethodKeyboardUserData<Self>>() {
+            // The keyboard may outlive the grab, but can no longer return
+            // releases or restore the editor's modifier mask.
+            state.release_ime_keys(None);
         }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
             state.selection_source_destroyed(source.id());
@@ -277,6 +282,9 @@ impl CompositorHandler for Nagi {
                 self.scene.overlay_changed(&root, delta)
             }
         };
+        // A synchronized child can unmap and remap in successive parent
+        // commits before the next input refresh.
+        self.refresh_touch_contacts();
         if redraw {
             self.request_redraw();
         }
@@ -382,6 +390,7 @@ impl Nagi {
         {
             self.request_redraw();
         }
+        self.refresh_touch_contacts();
     }
 }
 

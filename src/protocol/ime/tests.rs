@@ -597,6 +597,10 @@ fn keyboard_removal_after_ungrab_retires_only_authorized_holds() {
     assert_eq!(app.events.depressed, 1);
 
     grab.release();
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42, 42]);
+    assert_eq!(app.events.depressed, 0);
     keyboard.key(2, 30, 1);
     keyboard.destroy();
     ime.sync(&mut server);
@@ -620,20 +624,24 @@ fn physical_and_returned_keys_release_once_in_either_teardown_order() {
             .nagi
             .process_keyboard_event(Keycode::from(code + 8), state, InputTime::now());
     };
-    for code in [30, 31] {
+    for code in [30, 31, 32] {
         physical(&mut server, code, KeyState::Pressed);
         keyboard.key(1, code, 1);
     }
+    ime.sync(&mut server);
+    physical(&mut server, 32, KeyState::Released);
     grab.release();
     ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [30, 31, 32, 32]);
     physical(&mut server, 30, KeyState::Released);
     keyboard.destroy();
     ime.sync(&mut server);
     app.sync(&mut server);
-    assert_eq!(app.events.keys, [30, 31, 30]);
+    assert_eq!(app.events.keys, [30, 31, 32, 32, 30]);
     physical(&mut server, 31, KeyState::Released);
     app.sync(&mut server);
-    assert_eq!(app.events.keys, [30, 31, 30, 31]);
+    assert_eq!(app.events.keys, [30, 31, 32, 32, 30, 31]);
 }
 
 #[test]

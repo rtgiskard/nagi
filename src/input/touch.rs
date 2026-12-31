@@ -104,6 +104,23 @@ impl Nagi {
         }) == Some(true)
     }
 
+    pub(crate) fn refresh_touch_contacts(&mut self) {
+        if !self.contacts.0.is_empty() && self.touch_drag().is_none() {
+            let touch = self.seat.get_touch().expect("active touch");
+            self.validate_touch_target(&touch);
+        }
+    }
+
+    fn validate_touch_target(&mut self, touch: &TouchHandle<Self>) {
+        if touch.with_grab(|_, grab| {
+            grab.downcast_ref::<ContactGrab>()
+                .is_some_and(|grab| grab.mapping(self).is_none())
+        }) == Some(true)
+        {
+            touch.cancel(self);
+        }
+    }
+
     // Finish events that belong only to existing resources before Smithay
     // registers the new one. In particular a stale grab must not leak a cancel.
     pub(crate) fn prepare_touch_bind(&mut self, client: &Client) {
@@ -115,13 +132,7 @@ impl Nagi {
             completed.swap_remove(index);
             send_frame(&touch, client);
         }
-        if touch.with_grab(|_, grab| {
-            grab.downcast_ref::<ContactGrab>()
-                .is_some_and(|grab| &grab.client == client && grab.mapping(self).is_none())
-        }) == Some(true)
-        {
-            self.cancel_touch();
-        }
+        self.validate_touch_target(&touch);
     }
 
     // ContactGrab projects directly to WlSurface, so Smithay has no
@@ -179,18 +190,9 @@ impl Nagi {
         if self.touch_drag().is_some() {
             return;
         }
-        let first = match touch.with_grab(|_, grab| {
-            grab.downcast_ref::<ContactGrab>()
-                .and_then(|grab| grab.mapping(self))
-        }) {
-            None => true,
-            Some(Some(_)) => false,
-            Some(None) => {
-                // Retire the stale gesture before admitting this slot or issuing its serial.
-                self.cancel_touch();
-                true
-            }
-        };
+        // Retire the stale gesture before admitting this slot or issuing its serial.
+        self.validate_touch_target(&touch);
+        let first = self.contacts.0.is_empty();
         let event = DownEvent {
             slot: Some(slot).into(),
             location,
@@ -512,6 +514,108 @@ impl TouchGrab<Nagi> for ContactGrab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ime::tests::{Peer, Server, TouchNotice::*};
+    use wayland_client::protocol::{
+        wl_compositor::WlCompositor, wl_seat::WlSeat, wl_subcompositor::WlSubcompositor,
+    };
+
+    fn touch_editor() -> (
+        Server,
+        Peer,
+        wayland_client::protocol::wl_surface::WlSurface,
+    ) {
+        let (mut server, mut app, _) = Server::new();
+        server.nagi.seat.add_touch();
+        app.bind::<WlSeat>().get_touch(&app.queue.handle(), ());
+        let root = app.editor(&mut server);
+        (server, app, root)
+    }
+
+    fn press(server: &mut Server, slot: u32) {
+        let root = server.nagi.keyboard_root_surface().unwrap();
+        let mapping = server.nagi.scene.surface_mapping(&root).unwrap();
+        let point = mapping.global((24., 24.).into());
+        server.nagi.touch_down(1, slot, point, InputTime::now());
+    }
+
+    #[test]
+    fn stationary_contacts_end_when_a_child_unmaps_even_if_it_returns_in_the_same_batch() {
+        let (mut server, mut app, root) = touch_editor();
+        let q = app.queue.handle();
+        let child = app.bind::<WlCompositor>().create_surface(&q, ());
+        let role = app
+            .bind::<WlSubcompositor>()
+            .get_subsurface(&child, &root, &q, ());
+        child.attach(Some(&app.buffer()), 0, 0);
+        child.commit();
+        root.commit();
+        app.sync(&mut server);
+        press(&mut server, 0);
+        press(&mut server, 1);
+        server.nagi.finish_touch_frame();
+        role.set_position(8, 0);
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Down, Frame]);
+
+        child.attach(None, 0, 0);
+        child.commit();
+        root.commit();
+        child.attach(Some(&app.buffer()), 0, 0);
+        child.commit();
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Down, Frame, Cancel]);
+        app.events.touch.clear();
+        press(&mut server, 2);
+        for slot in [0, 1, 2] {
+            server.nagi.touch_up(slot, InputTime::now());
+        }
+        server.nagi.finish_touch_frame();
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Up, Frame]);
+    }
+
+    #[test]
+    fn switching_workspaces_releases_a_stationary_touch_for_overview() {
+        let (mut server, mut app, _) = touch_editor();
+        press(&mut server, 0);
+        server.nagi.finish_touch_frame();
+        assert!(server.nagi.execute_action(
+            crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
+        ));
+        server.nagi.refresh_input_targets();
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Frame, Cancel]);
+        assert!(server.nagi.set_overview(Some(true)));
+    }
+
+    #[test]
+    fn a_touch_drag_keeps_its_contact_when_the_origin_unmaps() {
+        use smithay::{
+            input::dnd::GrabType, wayland::selection::data_device::WaylandDndGrabHandler,
+        };
+
+        let (mut server, mut app, root) = touch_editor();
+        press(&mut server, 0);
+        server.nagi.finish_touch_frame();
+        let seat = server.nagi.seat.clone();
+        let touch = seat.get_touch().unwrap();
+        let serial = touch.with_grab(|serial, _| serial).unwrap();
+        let origin = server.nagi.keyboard_root_surface().unwrap();
+        server
+            .nagi
+            .dnd_requested(origin, None, seat, serial, GrabType::Touch);
+        root.attach(None, 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        server.nagi.refresh_input_targets();
+        assert!(touch.has_grab(serial));
+        server.nagi.touch_up(0, InputTime::now());
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Frame, Cancel]);
+        assert!(server.nagi.set_overview(Some(true)));
+    }
 
     fn down(slot: u32) -> DownEvent {
         DownEvent {

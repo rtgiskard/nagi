@@ -91,7 +91,7 @@ pub struct PointerState {
     hit: Option<Hit>,
     host_position: Option<Point<f64, Logical>>,
     refresh: Refresh,
-    tablets_dirty: bool,
+    absolute_dirty: bool,
     buttons: Vec<HeldButton>,
     scroll: ScrollScale,
     window_drag: Option<crate::layout::Drag>,
@@ -171,15 +171,16 @@ impl Nagi {
 
     pub fn invalidate_pointer(&mut self) {
         self.recheck_pointer();
-        self.pointer_state.tablets_dirty = true;
+        self.pointer_state.absolute_dirty = true;
         self.touch_drag_dirty = self.touch_drag().is_some();
     }
 
     pub(crate) fn refresh_input_targets(&mut self) {
         if !self.session_lock_active() {
             self.refresh_pointer();
-            if std::mem::take(&mut self.pointer_state.tablets_dirty) {
+            if std::mem::take(&mut self.pointer_state.absolute_dirty) {
                 self.refresh_tablets();
+                self.refresh_touch_contacts();
             }
             self.refresh_touch_drag();
         }
