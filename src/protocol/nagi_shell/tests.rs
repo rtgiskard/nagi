@@ -270,7 +270,7 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
     control.output(1, "B".into(), control::OutputTransfer::Focus);
     session.sync(&mut nagi);
     let map = |nagi: &mut Nagi, session: &mut Session| {
-        let (surface, buffer) = xdg_window(nagi, session);
+        let (surface, buffer, _) = xdg_window(nagi, session);
         surface.attach(Some(&buffer), 0, 0);
         surface.commit();
         session.sync(nagi);
@@ -574,7 +574,7 @@ fn shell_workspace_object_survives_reorder() {
             }));
             session.sync(&mut nagi);
         }
-        let (surface, buffer) = xdg_window(&mut nagi, &mut session);
+        let (surface, buffer, _) = xdg_window(&mut nagi, &mut session);
         surface.attach(Some(&buffer), 0, 0);
         surface.commit();
         assert!(session.sync(&mut nagi).contains(&Event::Enter(i, i)));
@@ -640,7 +640,11 @@ fn shell_drag_sampling_waits_for_redraw_boundary() {
 fn xdg_window(
     nagi: &mut Nagi,
     session: &mut Session,
-) -> (wl_surface::WlSurface, wl_buffer::WlBuffer) {
+) -> (
+    wl_surface::WlSurface,
+    wl_buffer::WlBuffer,
+    xdg_toplevel::XdgToplevel,
+) {
     let queue = session.queue.handle();
     let surface = session
         .bind::<wl_compositor::WlCompositor>()
@@ -659,7 +663,55 @@ fn xdg_window(
         .create_pool(file.as_fd(), 128 * 64 * 4, &queue, ());
     let buffer = pool.create_buffer(0, 128, 64, 512, wl_shm::Format::Argb8888, &queue, ());
     pool.destroy();
-    (surface, buffer)
+    (surface, buffer, top)
+}
+
+#[test]
+fn metadata_batches_coalesce_and_yield_to_membership_changes() {
+    let (mut nagi, mut session) = setup();
+    nagi.scene.layout.set_viewport((800., 600.).into());
+    session.sync(&mut nagi);
+    let mut map = || {
+        let (surface, buffer, top) = xdg_window(&mut nagi, &mut session);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        session.sync(&mut nagi);
+        (surface, top)
+    };
+    let (root, first) = map();
+    let (_, second) = map();
+    first.set_title("intermediate".into());
+    first.set_app_id("editor".into());
+    first.set_title("final".into());
+    let batch = session.sync(&mut nagi);
+    assert!(
+        matches!(batch.as_slice(), [Event::AppId(0, Some(app)), Event::Title(0, Some(title)), Event::Done(_)] if app == "editor" && title == "final"),
+        "{batch:?}"
+    );
+    first.set_title("one".into());
+    second.set_title("two".into());
+    let mixed = session.sync(&mut nagi);
+    assert!(mixed.contains(&Event::Title(0, Some("one".into()))));
+    assert!(mixed.contains(&Event::Title(1, Some("two".into()))));
+    first.set_title("removed".into());
+    root.attach(None, 0, 0);
+    root.commit();
+    let removed = session.sync(&mut nagi);
+    assert!(removed.contains(&Event::ToplevelRemoved(0)));
+    assert!(!removed.iter().any(|e| matches!(e, Event::Title(..))));
+    second.set_title("intermediate".into());
+    second.set_title("two".into());
+    assert!(matches!(
+        session.sync(&mut nagi).as_slice(),
+        [Event::Done(_)]
+    ));
+    session.peer.toplevels[1].destroy();
+    session.sync(&mut nagi);
+    second.set_title("opted out".into());
+    assert!(matches!(
+        session.sync(&mut nagi).as_slice(),
+        [Event::Done(_)]
+    ));
 }
 
 fn unmap_with_pending_destroy(
@@ -670,7 +722,7 @@ fn unmap_with_pending_destroy(
     nagi.scene.layout.set_viewport((800., 600.).into());
     session.peer.delay_destroy = true;
     session.sync(nagi);
-    let (surface, buffer) = xdg_window(nagi, session);
+    let (surface, buffer, _) = xdg_window(nagi, session);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     let mapped = session.sync(nagi);
@@ -707,7 +759,7 @@ fn opted_out_selection_stays_null_when_the_application_unmaps() {
     let (mut nagi, mut session) = setup();
     nagi.scene.layout.set_viewport((800., 600.).into());
     session.sync(&mut nagi);
-    let (surface, buffer) = xdg_window(&mut nagi, &mut session);
+    let (surface, buffer, _) = xdg_window(&mut nagi, &mut session);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     assert!(
@@ -833,7 +885,7 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     // Retire the core workspace before mapping a real XDG window. Inspection
     // must still describe it and resolve its selection without a live proxy.
     session.peer.workspaces[0].destroy();
-    let (surface, buffer) = xdg_window(&mut nagi, &mut session);
+    let (surface, buffer, _) = xdg_window(&mut nagi, &mut session);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     session.sync(&mut nagi);

@@ -102,8 +102,24 @@ pub(crate) struct Shell {
     subscriptions: Vec<Subscription>,
     retired: Retired,
     measurement: Option<diagnostics::Measurement>,
-    pending: bool,
-    drag_pending: bool,
+    pending: Pending,
+}
+
+// A terminal may update its title on every command. Keep that common batch
+// constant-size; mixed batches still use the desktop's ordering and lifetime rules.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    #[default]
+    Idle,
+    Drag,
+    Metadata(WindowId),
+    Desktop,
+}
+
+impl Pending {
+    fn ready(self) -> bool {
+        matches!(self, Self::Metadata(_) | Self::Desktop)
+    }
 }
 
 impl Shell {
@@ -117,27 +133,33 @@ impl Shell {
         }
         // An unmapped window will publish current metadata on its first map.
         if known {
-            self.changed();
+            self.pending = match self.pending {
+                Pending::Idle => Pending::Metadata(id),
+                Pending::Metadata(old) if old == id => self.pending,
+                _ => Pending::Desktop,
+            };
         }
     }
 
     pub(crate) fn changed(&mut self) {
         if !self.subscriptions.is_empty() {
-            self.pending = true;
-            self.drag_pending = false;
+            self.pending = Pending::Desktop;
         }
     }
 
     pub(crate) fn drag_changed(&mut self) {
-        if !self.subscriptions.is_empty() && !self.pending {
-            self.drag_pending = true;
+        if !self.subscriptions.is_empty() {
+            self.pending = if self.pending.ready() {
+                Pending::Desktop
+            } else {
+                Pending::Drag
+            };
         }
     }
 
     pub(crate) fn flush_drag(&mut self) {
-        if self.drag_pending {
-            self.pending = true;
-            self.drag_pending = false;
+        if self.pending == Pending::Drag {
+            self.pending = Pending::Desktop;
         }
     }
 
@@ -145,8 +167,7 @@ impl Shell {
         let index = self.subscriptions.iter().position(|s| s.shell == *shell)?;
         let removed = self.subscriptions.swap_remove(index);
         if self.subscriptions.is_empty() {
-            self.pending = false;
-            self.drag_pending = false;
+            self.pending = Pending::Idle;
         }
         Some(removed)
     }
@@ -219,6 +240,36 @@ struct Toplevel {
     metadata_dirty: bool,
     app_id: Option<String>,
     title: Option<String>,
+}
+
+impl Toplevel {
+    fn publish_metadata(&mut self, scene: &Scene, id: WindowId, new: bool) {
+        let Some(resource) = &self.resource else {
+            return;
+        };
+        self.metadata_dirty = false;
+        let surface = scene
+            .windows
+            .get(id)
+            .toplevel()
+            .expect("mapped xdg toplevel");
+        with_states(surface.wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+            if new || self.app_id != role.app_id {
+                self.app_id.clone_from(&role.app_id);
+                resource.app_id(self.app_id.clone());
+            }
+            if new || self.title != role.title {
+                self.title.clone_from(&role.title);
+                resource.title(self.title.clone());
+            }
+        });
+    }
 }
 
 fn each_workspace<'a, E>(
@@ -361,29 +412,13 @@ impl Subscription {
                     }
                 };
                 item.seen = true;
+                if new || item.metadata_dirty {
+                    item.publish_metadata(scene, id, new);
+                }
                 let Some(resource) = &item.resource else {
                     continue;
                 };
                 let windows = &scene.windows;
-                if new || std::mem::take(&mut item.metadata_dirty) {
-                    let surface = windows.get(id).toplevel().expect("mapped xdg toplevel");
-                    with_states(surface.wl_surface(), |states| {
-                        let role = states
-                            .data_map
-                            .get::<XdgToplevelSurfaceData>()
-                            .unwrap()
-                            .lock()
-                            .unwrap();
-                        if new || item.app_id != role.app_id {
-                            item.app_id.clone_from(&role.app_id);
-                            resource.app_id(item.app_id.clone());
-                        }
-                        if new || item.title != role.title {
-                            item.title.clone_from(&role.title);
-                            resource.title(item.title.clone());
-                        }
-                    });
-                }
                 let fullscreen = windows.fullscreen(id);
                 let mut flags = ToplevelState::empty();
                 flags.set(ToplevelState::Focused, focused == Some(id));
@@ -503,9 +538,10 @@ impl Subscription {
 
 impl Nagi {
     pub(crate) fn publish_shell(&mut self) {
-        if !std::mem::take(&mut self.nagi_shell.pending) {
+        if !self.nagi_shell.pending.ready() {
             return;
         }
+        let pending = std::mem::take(&mut self.nagi_shell.pending);
         let focused = self.focused_window();
         let overview_state = if self.scene.overview.open() {
             OverviewState::Open
@@ -522,6 +558,18 @@ impl Nagi {
                 if !sub.desktop {
                     sub.done();
                 }
+            }
+            if sub.desktop
+                && let Pending::Metadata(id) = pending
+            {
+                if let Some(item) = sub.toplevels.get_mut(&id)
+                    && item.metadata_dirty
+                {
+                    item.publish_metadata(&self.scene, id, false);
+                }
+                // Inspection streams also rely on empty done barriers.
+                sub.done();
+                continue;
             }
             if sub.desktop
                 && !sub.shell.client().is_some_and(|client| {
@@ -700,7 +748,7 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                 } else if sub.overview.is_some() {
                     shell.post_error(0u32, "overview object already exists");
                 } else {
-                    if !state.nagi_shell.pending {
+                    if !state.nagi_shell.pending.ready() {
                         let initial = if state.scene.overview.open() {
                             OverviewState::Open
                         } else {
