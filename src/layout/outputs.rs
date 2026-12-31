@@ -95,7 +95,7 @@ impl LayoutState {
     }
 
     pub(crate) fn remove_output(&mut self, id: &OutputId, fallback: Option<&OutputId>) {
-        let Some(mut removed) = self.stacks.remove(id) else {
+        let Some(removed) = self.stacks.remove(id) else {
             return;
         };
         if self.active_output() == Some(id) {
@@ -122,16 +122,18 @@ impl LayoutState {
                 }
                 layout.reflow_workspace();
             } else {
-                // Below is stored bottom first. Insert the orphaned stack in
-                // reading order after the survivor's selection, keeping IDs.
-                if !removed.workspace.empty() {
-                    removed.below.push(removed.workspace);
-                }
-                removed.below.extend(removed.above.into_iter().rev());
-                for mut ws in removed.below {
+                // Both below stacks are bottom first. Stream the remaining
+                // rows directly into the survivor, without growing the source.
+                let active = (!removed.workspace.empty()).then_some(removed.workspace);
+                let moved = removed
+                    .below
+                    .into_iter()
+                    .chain(active)
+                    .chain(removed.above.into_iter().rev());
+                destination.below.extend(moved.map(|mut ws| {
                     ws.deferred = Some(Default::default());
-                    destination.below.push(ws);
-                }
+                    ws
+                }));
             }
         });
     }
@@ -252,5 +254,36 @@ mod tests {
         ]));
         assert!(layout.focus_hidden_window(id(1)));
         assert_eq!(layout.geometry(id(1)).unwrap().size.h, 352.);
+    }
+
+    #[test]
+    fn unplugging_keeps_source_workspaces_in_display_order() {
+        let (mut layout, a, b) = pair();
+        let id = WindowId::from_raw;
+        // Source is displayed as 1 (above), 2 (active), 3 (below).
+        layout.insert_window(id(1), Default::default());
+        assert!(layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        layout.insert_window(id(2), Default::default());
+        assert!(layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        layout.insert_window(id(3), Default::default());
+        assert!(layout.switch_workspace(WorkspaceTarget::Up, Transfer::Focus));
+        assert!(
+            layout
+                .workspaces()
+                .map(|ws| ws.selected())
+                .eq([1, 2, 3].map(|n| Some(id(n))))
+        );
+
+        layout.bind_output(b.clone());
+        layout.insert_window(id(4), Default::default());
+        layout.bind_output(a.clone());
+        layout.remove_output(&a, Some(&b));
+        layout.bind_output(b);
+        assert!(
+            layout
+                .workspaces()
+                .map(|ws| ws.selected())
+                .eq([4, 1, 2, 3].map(|n| Some(id(n))))
+        );
     }
 }
