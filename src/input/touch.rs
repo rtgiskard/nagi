@@ -90,7 +90,7 @@ fn send_frame(touch: &TouchHandle<Nagi>, client: &Client) {
 }
 
 impl Nagi {
-    pub(crate) fn has_contact_grab(&self, serial: Serial) -> bool {
+    pub(crate) fn contact_drag_matches(&self, origin: &WlSurface, serial: Serial) -> bool {
         if self.session_lock_active() {
             return false;
         }
@@ -98,7 +98,9 @@ impl Nagi {
             touch.with_grab(|active, grab| {
                 active == serial
                     && grab.downcast_ref::<ContactGrab>().is_some_and(|grab| {
-                        self.contacts.owns(grab.start.slot, serial) && grab.mapping(self).is_some()
+                        grab.target() == origin
+                            && self.contacts.owns(grab.start.slot, serial)
+                            && grab.mapping(self).is_some()
                     })
             })
         }) == Some(true)
@@ -592,20 +594,18 @@ mod tests {
 
     #[test]
     fn a_touch_drag_keeps_its_contact_when_the_origin_unmaps() {
-        use smithay::{
-            input::dnd::GrabType, wayland::selection::data_device::WaylandDndGrabHandler,
-        };
-
+        use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
         let (mut server, mut app, root) = touch_editor();
+        let data = app.bind::<WlDataDeviceManager>().get_data_device(
+            &app.bind::<WlSeat>(),
+            &app.queue.handle(),
+            (),
+        );
         press(&mut server, 0);
         server.nagi.finish_touch_frame();
-        let seat = server.nagi.seat.clone();
-        let touch = seat.get_touch().unwrap();
+        let touch = server.nagi.seat.get_touch().unwrap();
         let serial = touch.with_grab(|serial, _| serial).unwrap();
-        let origin = server.nagi.keyboard_root_surface().unwrap();
-        server
-            .nagi
-            .dnd_requested(origin, None, seat, serial, GrabType::Touch);
+        data.start_drag(None, &root, None, serial.into());
         root.attach(None, 0, 0);
         root.commit();
         app.sync(&mut server);

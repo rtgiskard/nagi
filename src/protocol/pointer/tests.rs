@@ -7,7 +7,10 @@ use smithay::{
 use std::sync::{Arc, Mutex};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
-    protocol::{wl_compositor::WlCompositor, wl_pointer, wl_seat::WlSeat},
+    protocol::{
+        wl_compositor::WlCompositor, wl_data_device, wl_data_device_manager::WlDataDeviceManager,
+        wl_pointer, wl_seat::WlSeat, wl_subcompositor::WlSubcompositor,
+    },
 };
 use wayland_protocols::wp::{
     keyboard_shortcuts_inhibit::zv1::client::{
@@ -35,6 +38,11 @@ enum Notice {
     Confined,
     Unconfined,
     Motion(f64, f64),
+    Press(u32),
+    Release,
+    DragEnter,
+    Dropped,
+    DragLeave,
     Relative(f64, f64, f64, f64),
     Active,
     Inactive,
@@ -86,7 +94,14 @@ observe!(inhibitor::ZwpKeyboardShortcutsInhibitorV1,
     inhibitor::Event::Inactive => Inactive,
 );
 observe!(wl_pointer::WlPointer,
+    wl_pointer::Event::Button { serial, state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => Press(serial),
+    wl_pointer::Event::Button { .. } => Release,
     wl_pointer::Event::Motion { surface_x, surface_y, .. } => Motion(surface_x, surface_y),
+);
+observe!(wl_data_device::WlDataDevice,
+    wl_data_device::Event::Enter { .. } => DragEnter,
+    wl_data_device::Event::Drop => Dropped,
+    wl_data_device::Event::Leave => DragLeave,
 );
 observe!(relative::ZwpRelativePointerV1,
     relative::Event::RelativeMotion { dx, dy, dx_unaccel, dy_unaccel, .. } =>
@@ -102,6 +117,73 @@ fn mapping(server: &Server) -> crate::scene::SurfaceMapping {
         .current_focus()
         .unwrap();
     server.nagi.scene.surface_mapping(&root).unwrap()
+}
+
+#[test]
+fn drag_uses_only_its_own_live_chord_and_rejected_starts_do_not_claim_the_icon() {
+    use smithay::backend::input::ButtonState::{Pressed, Released};
+    let (mut server, mut app, _) = Server::new();
+    let trace = Trace::default();
+    let q = app.queue.handle();
+    let seat = app.bind::<WlSeat>();
+    seat.get_pointer(&q, trace.clone());
+    let data = app
+        .bind::<WlDataDeviceManager>()
+        .get_data_device(&seat, &q, trace.clone());
+    let root = app.editor(&mut server);
+    let compositor = app.bind::<WlCompositor>();
+    let icon = compositor.create_surface(&q, ());
+    let child = compositor.create_surface(&q, ());
+    let role = app
+        .bind::<WlSubcompositor>()
+        .get_subsurface(&child, &root, &q, ());
+    child.attach(Some(&app.buffer()), 0, 0);
+    child.commit();
+    root.commit();
+    app.sync(&mut server);
+    let point = mapping(&server).global((20., 20.).into());
+    server.nagi.pointer_absolute(InputTime::now(), point);
+    let button = |server: &mut Server, code, state| {
+        server.nagi.pointer_button(code, state, InputTime::now())
+    };
+    button(&mut server, 0x110, Pressed);
+    role.destroy();
+    child.destroy();
+    app.sync(&mut server);
+    server.nagi.refresh_input_targets();
+    trace.read(&mut app, &mut server);
+
+    button(&mut server, 0x111, Pressed);
+    button(&mut server, 0x112, Pressed);
+    button(&mut server, 0x111, Released);
+    let events = trace.read(&mut app, &mut server);
+    let [Press(expired), Press(_), Release] = events[..] else {
+        panic!("{events:?}")
+    };
+    data.start_drag(None, &root, Some(&icon), expired);
+    app.sync(&mut server);
+    button(&mut server, 0x112, Released);
+    button(&mut server, 0x111, Pressed);
+    let events = trace.read(&mut app, &mut server);
+    let Some(&Press(serial)) = events.last() else {
+        panic!("{events:?}")
+    };
+    button(&mut server, 0x112, Pressed);
+    data.start_drag(None, &root, Some(&icon), serial);
+    app.sync(&mut server);
+    server.nagi.refresh_input_targets();
+    let events = trace.read(&mut app, &mut server);
+    assert!(matches!(events[..], [Press(_), DragEnter]), "{events:?}");
+    button(&mut server, 0x111, Released);
+    assert!(trace.read(&mut app, &mut server).is_empty());
+    button(&mut server, 0x112, Released);
+    let events = trace.read(&mut app, &mut server);
+    assert!(events.starts_with(&[Dropped, DragLeave]), "{events:?}");
+    button(&mut server, 0x111, Pressed);
+    button(&mut server, 0x110, Released);
+    button(&mut server, 0x111, Released);
+    let events = trace.read(&mut app, &mut server);
+    assert!(matches!(events[..], [Press(_), Release]), "{events:?}");
 }
 
 #[test]

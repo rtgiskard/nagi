@@ -506,83 +506,7 @@ impl Nagi {
                 self.pointer_motion(event.time(), relative, |_, _| position);
             }
             InputEvent::PointerButton { event, .. } => {
-                self.refresh_pointer();
-                let pointer = self.seat.get_pointer().expect("pointer device");
-                let event = ButtonEvent {
-                    button: event.button_code(),
-                    state: event.state(),
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time(),
-                };
-                if event.state == ButtonState::Pressed {
-                    self.settle_overview_swipe();
-                }
-                if self.scene.overview.open()
-                    && self.overview_pointer_free(&pointer)
-                    && (self.pointer_state.hit.is_none() || self.pointer_state.overview.pressed())
-                {
-                    self.overview_button(&event, pointer.current_location());
-                    return;
-                }
-                if event.state == ButtonState::Pressed {
-                    let recipient = pointer.current_focus();
-                    if self.dismiss_outside_popup(recipient.as_ref(), event.serial, event.time) {
-                        return;
-                    }
-                    let active = pointer.with_grab(|serial, _| serial);
-                    if active.is_none()
-                        && self.pointer_state.buttons.is_empty()
-                        && self.window_button(&pointer, &event)
-                    {
-                        self.pointer_state.buttons.push(HeldButton {
-                            code: event.button,
-                            serial: event.serial,
-                            sequence: event.serial,
-                            recipient: None,
-                        });
-                        pointer.button(self, &event);
-                        pointer.frame(self);
-                        return;
-                    }
-                    if active.is_none() {
-                        let hit = self.pointer_state.hit.as_ref();
-                        let grab = ButtonGrab::Press {
-                            sequence: event.serial,
-                            start: GrabStartData {
-                                focus: hit.map(|h| (h.surface.clone(), h.event_offset)),
-                                button: event.button,
-                                location: pointer.current_location(),
-                            },
-                            mapping: hit.map(|h| h.mapping),
-                            epoch: self.scene.geometry_epoch(),
-                        };
-                        pointer.set_grab(self, grab, event.serial, Focus::Keep);
-                        if let Some(hit) = &self.pointer_state.hit {
-                            self.focus_input_target(hit.target.clone(), event.serial);
-                        }
-                    }
-                    self.input_trigger = recipient
-                        .as_ref()
-                        .and_then(|surface| self.scene.owner(surface))
-                        .map(|target| InputTrigger::new(event.serial, target));
-                    self.pointer_state.buttons.push(HeldButton {
-                        code: event.button,
-                        serial: event.serial,
-                        sequence: active.unwrap_or(event.serial),
-                        recipient,
-                    });
-                    pointer.button(self, &event);
-                } else {
-                    let Some(button) = self.pointer_state.take_button(event.button) else {
-                        return; // Consumed dismiss or already released on suspend.
-                    };
-                    if self.pointer_state.buttons.is_empty() {
-                        self.check_pointer_drop();
-                    }
-                    self.release_button(&pointer, button, &event);
-                }
-                self.sync_pointer_drag();
-                pointer.frame(self);
+                self.pointer_button(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event, .. } => {
                 let binding = self.wheel_binding::<I>(&event);
@@ -590,6 +514,105 @@ impl Nagi {
                 self.send_axis(scroll, None);
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        self.refresh_pointer();
+        let pointer = self.seat.get_pointer().expect("pointer device");
+        let event = ButtonEvent {
+            button,
+            state,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        };
+        if event.state == ButtonState::Pressed {
+            self.settle_overview_swipe();
+        }
+        if self.scene.overview.open()
+            && self.overview_pointer_free(&pointer)
+            && (self.pointer_state.hit.is_none() || self.pointer_state.overview.pressed())
+        {
+            self.overview_button(&event, pointer.current_location());
+            return;
+        }
+        if event.state == ButtonState::Pressed {
+            let recipient = pointer.current_focus();
+            if self.dismiss_outside_popup(recipient.as_ref(), event.serial, event.time) {
+                return;
+            }
+            let active = pointer.with_grab(|serial, _| serial);
+            if active.is_none()
+                && self.pointer_state.buttons.is_empty()
+                && self.window_button(&pointer, &event)
+            {
+                self.pointer_state.buttons.push(HeldButton {
+                    code: event.button,
+                    serial: event.serial,
+                    sequence: event.serial,
+                    recipient: None,
+                });
+                pointer.button(self, &event);
+                pointer.frame(self);
+                return;
+            }
+            if active.is_none() {
+                let hit = self.pointer_state.hit.as_ref();
+                let grab = ButtonGrab::Press {
+                    sequence: event.serial,
+                    start: GrabStartData {
+                        focus: hit.map(|h| (h.surface.clone(), h.event_offset)),
+                        button: event.button,
+                        location: pointer.current_location(),
+                    },
+                    mapping: hit.map(|h| h.mapping),
+                    epoch: self.scene.geometry_epoch(),
+                };
+                pointer.set_grab(self, grab, event.serial, Focus::Keep);
+                if let Some(hit) = &self.pointer_state.hit {
+                    self.focus_input_target(hit.target.clone(), event.serial);
+                }
+            }
+            self.input_trigger = recipient
+                .as_ref()
+                .and_then(|surface| self.scene.owner(surface))
+                .map(|target| InputTrigger::new(event.serial, target));
+            self.pointer_state.buttons.push(HeldButton {
+                code: event.button,
+                serial: event.serial,
+                sequence: active.unwrap_or(event.serial),
+                recipient,
+            });
+            pointer.button(self, &event);
+        } else {
+            let Some(button) = self.pointer_state.take_button(event.button) else {
+                return; // Consumed dismiss or already released on suspend.
+            };
+            if self.pointer_state.buttons.is_empty() {
+                self.check_pointer_drop();
+            }
+            self.release_button(&pointer, button, &event);
+        }
+        self.sync_pointer_drag();
+        pointer.frame(self);
+    }
+
+    pub(crate) fn take_over_pointer_drag(&mut self, pointer: &PointerHandle<Self>, serial: Serial) {
+        // Smithay ends a drop when the seat's pressed set is empty. Retire
+        // earlier chords under the current implicit grab, before replacing it.
+        for i in (0..self.pointer_state.buttons.len()).rev() {
+            let held = &mut self.pointer_state.buttons[i];
+            held.recipient = None;
+            if held.sequence != serial {
+                let button = self.pointer_state.buttons.swap_remove(i);
+                let event = ButtonEvent {
+                    button: button.code,
+                    state: ButtonState::Released,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::now(),
+                };
+                self.release_button(pointer, button, &event);
+            }
         }
     }
 

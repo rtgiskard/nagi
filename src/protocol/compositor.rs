@@ -343,27 +343,11 @@ impl Nagi {
             return false;
         }
         if let Some(pointer) = self.seat.get_pointer()
-            && pointer.with_grab(|active, grab| {
-                active == serial
-                    && grab
-                        .start_data()
-                        .focus
-                        .as_ref()
-                        .is_some_and(|(s, _)| s == origin)
-            }) == Some(true)
+            && let Some(start) = self.press_start(&pointer, serial)
         {
-            return true;
+            return start.focus.is_some_and(|(s, _)| s == *origin);
         }
-        self.seat.get_touch().and_then(|touch| {
-            touch.with_grab(|active, grab| {
-                active == serial
-                    && grab
-                        .start_data()
-                        .focus
-                        .as_ref()
-                        .is_some_and(|(s, _)| s == origin)
-            })
-        }) == Some(true)
+        self.contact_drag_matches(origin, serial)
     }
 
     pub(super) fn leave_surface_tree(&self, surface: &WlSurface) {

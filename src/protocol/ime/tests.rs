@@ -23,8 +23,9 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_region, wl_registry, wl_seat,
-        wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_keyboard,
+        wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+        wl_surface, wl_touch,
     },
 };
 use wayland_protocols::{
@@ -48,6 +49,9 @@ use wayland_protocols_misc::{
         zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     },
 };
+
+delegate_noop!(Events: ignore wl_data_device_manager::WlDataDeviceManager);
+delegate_noop!(Events: ignore wl_data_device::WlDataDevice);
 
 #[derive(Default)]
 pub(crate) struct Events {

@@ -144,15 +144,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
 
     fn unset(&mut self, data: &mut Nagi) {
         match self {
-            Self::Press { .. } => {
-                if matches!(data.drag, Some(crate::protocol::SeatDrag::Pointer(_))) {
-                    // DnD owns these buttons now, including after cancellation.
-                    for button in &mut data.pointer_state.buttons {
-                        button.recipient = None;
-                    }
-                }
-                data.invalidate_pointer();
-            }
+            Self::Press { .. } => data.invalidate_pointer(),
             Self::Window(_) => {
                 data.finish_window_drag();
                 data.reroute_pointer();

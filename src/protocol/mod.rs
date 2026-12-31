@@ -320,19 +320,12 @@ impl WaylandDndGrabHandler for Nagi {
         serial: Serial,
         kind: GrabType,
     ) {
-        // Smithay matches the serial, including explicit grabs. A popup may
-        // have installed a pointer grab with a keyboard or touch serial.
-        if self.drag.is_some() || self.popup_grab.is_some() {
-            source.cancel();
-            return;
-        }
+        // Dispatch validates the implicit grab before Smithay assigns an
+        // icon role. The callback runs synchronously under that same grab.
         match kind {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().expect("validated pointer grab");
-                let Some(start) = self.press_start(&pointer, serial) else {
-                    source.cancel();
-                    return;
-                };
+                let start = pointer.grab_start_data().unwrap();
                 let Some(drag) = start
                     .focus
                     .as_ref()
@@ -349,16 +342,13 @@ impl WaylandDndGrabHandler for Nagi {
                     source,
                     rejected: drag.rejected.clone(),
                 };
+                self.take_over_pointer_drag(&pointer, serial);
                 self.drag = Some(SeatDrag::Pointer(drag));
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Clear);
                 self.reroute_pointer();
             }
             GrabType::Touch => {
-                if !self.has_contact_grab(serial) {
-                    source.cancel();
-                    return;
-                }
                 let touch = seat.get_touch().expect("validated touch grab");
                 let mut start = touch.grab_start_data().unwrap();
                 // Keep the origin here so cancellation also clears the contact.
