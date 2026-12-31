@@ -146,6 +146,7 @@ impl RoundedSurface {
     // Store it relative to each element so relocating the draw target is safe.
     pub(super) fn new(
         surface: WaylandSurfaceRenderElement<GlesRenderer>,
+        rect: Area,
         mut clip: Area,
         radius: f32,
         scale: f64,
@@ -154,7 +155,6 @@ impl RoundedSurface {
         // Smithay otherwise sizes the surface at the output scale again when
         // querying geometry, damage and opaque regions after tree traversal.
         let scale = scale.into();
-        let rect = surface.geometry(scale);
         clip.loc -= rect.loc;
         let band = band
             .filter(|band| !band.contains_rect(rect))

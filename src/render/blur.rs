@@ -3,7 +3,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             Bind, BlitFrame, Frame, FrameContext, Offscreen, Renderer, Texture, TextureFilter,
-            element::{Element, Id, Kind, RenderElement, surface::WaylandSurfaceRenderElement},
+            element::{Element, Id, RenderElement, surface::WaylandSurfaceRenderElement},
             gles::{
                 GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
                 UniformName, UniformType,
@@ -68,27 +68,20 @@ impl<'a> Layers<'a> {
         root: &WlSurface,
         origin: Point<i32, Physical>,
     ) {
-        crate::scene::visit_tree(root, origin, self.scale, |surface, states, area, rect| {
-            match WaylandSurfaceRenderElement::from_surface(
-                renderer,
-                surface,
-                states,
-                rect.loc,
-                1.,
-                Kind::Unspecified,
-            ) {
-                Ok(Some(element)) => {
-                    let effect = self.effect(states, &element, area);
-                    // Front to back: capture before this surface, after all
-                    // lower siblings, even for synchronized subsurfaces.
-                    elements.push(element.into());
-                    elements.extend(effect.map(FrameElement::Blur));
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("nagi: failed to import layer surface: {error}"),
-            }
-            None::<()>
-        });
+        super::import_tree(
+            renderer,
+            root,
+            origin,
+            self.scale,
+            1.,
+            |element, states, area| {
+                let effect = self.effect(states, &element, area);
+                // Front to back: capture before this surface, after all
+                // lower siblings, even for synchronized subsurfaces.
+                elements.push(element.into());
+                elements.extend(effect.map(FrameElement::Blur));
+            },
+        );
     }
 
     fn effect(

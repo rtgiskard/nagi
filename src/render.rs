@@ -15,11 +15,14 @@ use smithay::{
         Color32F,
         element::{
             Element, Id, Kind, RenderElementStates, render_elements,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            surface::WaylandSurfaceRenderElement,
         },
         gles::GlesRenderer,
     },
     output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Physical, Point, Rectangle},
+    wayland::compositor::SurfaceData,
 };
 use std::sync::LazyLock;
 
@@ -100,22 +103,48 @@ pub(crate) fn background(scene: &crate::scene::Scene, output: &Output) -> [f32; 
     }
 }
 
+// Import in hit-test order, directly into the frame. Smithay needs the
+// unrounded origin; masks and effects need the final shared pixel edges.
+fn import_tree(
+    renderer: &mut GlesRenderer,
+    root: &WlSurface,
+    origin: Point<i32, Physical>,
+    scale: f64,
+    opacity: f32,
+    mut push: impl FnMut(
+        WaylandSurfaceRenderElement<GlesRenderer>,
+        &SurfaceData,
+        Rectangle<i32, Physical>,
+    ),
+) {
+    crate::scene::visit_tree(root, origin, scale, |surface, states, area, rect| {
+        match WaylandSurfaceRenderElement::from_surface(
+            renderer,
+            surface,
+            states,
+            rect.loc,
+            opacity,
+            Kind::Unspecified,
+        ) {
+            Ok(Some(element)) => push(element, states, area),
+            Ok(None) => {}
+            Err(error) => eprintln!("nagi: failed to import surface: {error}"),
+        }
+        None::<()>
+    });
+}
+
 fn append_tree(
     renderer: &mut GlesRenderer,
     elements: &mut Vec<FrameElement>,
-    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    origin: smithay::utils::Point<i32, smithay::utils::Physical>,
+    root: &WlSurface,
+    origin: Point<i32, Physical>,
     scale: f64,
     opacity: f32,
 ) {
-    elements.extend(render_elements_from_surface_tree::<_, FrameElement>(
-        renderer,
-        surface,
-        origin,
-        scale,
-        opacity,
-        Kind::Unspecified,
-    ));
+    import_tree(renderer, root, origin, scale, opacity, |element, _, _| {
+        elements.push(element.into());
+    });
 }
 
 pub(crate) fn append_scene(
@@ -223,22 +252,23 @@ pub(crate) fn append_scene(
                 elements.extend(border.map(FrameElement::Border));
             }
             if overview || radius > 0. || item.policy.clip_to_geometry {
-                let surfaces = render_elements_from_surface_tree::<
-                    _,
-                    WaylandSurfaceRenderElement<GlesRenderer>,
-                >(
-                    renderer, root, origin, scale, opacity, Kind::Unspecified
+                import_tree(
+                    renderer,
+                    root,
+                    origin,
+                    scale,
+                    opacity,
+                    |surface, _, area| {
+                        elements.push(FrameElement::Rounded(round::RoundedSurface::new(
+                            surface, area, clip, radius, scale, item.clip,
+                        )));
+                    },
                 );
-                elements.extend(surfaces.into_iter().map(|surface| {
-                    FrameElement::Rounded(round::RoundedSurface::new(
-                        surface, clip, radius, scale, item.clip,
-                    ))
-                }));
             } else {
                 append_tree(renderer, elements, root, origin, scale, opacity);
             }
             if item.policy.shadow.enabled {
-                let offset = smithay::utils::Point::from((
+                let offset = Point::from((
                     (f64::from(item.policy.shadow.offset[0]) * scale).round() as i32,
                     (f64::from(item.policy.shadow.offset[1]) * scale).round() as i32,
                 ));

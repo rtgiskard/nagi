@@ -1,7 +1,7 @@
 use super::*;
 use smithay::backend::renderer::{
     damage::OutputDamageTracker,
-    element::{render_elements, solid::SolidColorRenderElement},
+    element::{Kind, render_elements, solid::SolidColorRenderElement},
 };
 
 render_elements! {
