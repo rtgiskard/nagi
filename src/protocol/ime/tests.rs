@@ -338,6 +338,42 @@ impl Server {
 }
 
 #[test]
+fn reconfiguration_preserves_membership_and_last_draw_until_replaced() {
+    let (mut server, mut app, _) = Server::new();
+    server
+        .output
+        .create_global::<Nagi>(&server.display.handle());
+    app.sync(&mut server);
+    let _output = app.bind::<wayland_client::protocol::wl_output::WlOutput>();
+    let root = app.editor(&mut server);
+    let output = &server.output;
+    let state = &mut server.nagi;
+    state.scene.sync_outputs();
+    assert_eq!(state.scene.render_candidates_for(output).count(), 1);
+    app.sync(&mut server);
+    assert_eq!(app.events.membership, [(root.clone(), true)]);
+    app.events.membership.clear();
+
+    let output = &server.output;
+    let state = &mut server.nagi;
+    output.change_current_state(None, None, Some(smithay::output::Scale::Integer(2)), None);
+    state.set_output(output);
+    assert!(state.execute_action(
+        crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
+    ));
+    state.scene.sync_outputs();
+    assert_eq!(state.scene.callback_windows(output).count(), 1);
+    app.sync(&mut server);
+    assert_eq!(app.events.membership, [(root, false)]);
+
+    let scene = &mut server.nagi.scene;
+    assert_eq!(scene.render_candidates_for(&server.output).count(), 0);
+    assert_eq!(scene.callback_windows(&server.output).count(), 0);
+    assert_eq!(scene.take_feedback_windows(&server.output).count(), 1);
+    assert_eq!(scene.take_feedback_windows(&server.output).count(), 0);
+}
+
+#[test]
 fn child_membership_tracks_local_commits_even_before_the_first_draw() {
     let (mut server, mut app, _) = Server::new();
     server

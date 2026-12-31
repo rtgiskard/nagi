@@ -205,6 +205,10 @@ impl Layers {
         });
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn mapped(&self) -> impl Iterator<Item = &Panel> {
         self.0.iter().filter(|p| p.actual.is_some())
     }
@@ -265,11 +269,7 @@ impl Scene {
 
     pub(crate) fn panel_bounds(&self, root: &WlSurface) -> Option<Rectangle<i32, Logical>> {
         let panel = self.layers.mapped().find(|p| p.root() == root)?;
-        let state = self
-            .outputs
-            .states
-            .iter()
-            .find(|s| s.output == panel.output)?;
+        let state = self.outputs.get(&panel.output)?;
         let origin = panel.origin.to_f64().to_logical(state.scale).to_i32_round();
         let mut bounds = Rectangle::from_size(
             state
@@ -283,13 +283,18 @@ impl Scene {
         Some(bounds)
     }
 
+    pub(super) fn fullscreen_on(&self, id: &super::OutputId) -> bool {
+        self.layout
+            .stack_for_output(id)
+            .and_then(|stack| stack.focused_window())
+            .is_some_and(|id| self.windows.fullscreen(id))
+    }
+
     pub(crate) fn fullscreen_for(&self, output: &Output) -> bool {
-        !(self.is_active_output(output) && self.overview.visible())
-            && self
-                .output_id(output)
-                .and_then(|id| self.layout.stack_for_output(id))
-                .and_then(|stack| stack.focused_window())
-                .is_some_and(|id| self.windows.fullscreen(id))
+        self.output_id(output).is_some_and(|id| {
+            !(self.outputs.active.as_ref() == Some(id) && self.overview.visible())
+                && self.fullscreen_on(id)
+        })
     }
 
     pub(crate) fn panels_for<'a>(
@@ -308,7 +313,7 @@ impl Scene {
     }
 
     pub(crate) fn arrange_layers_for(&mut self, target: &Output) -> bool {
-        let Some(state) = self.outputs.states.iter().find(|s| &s.output == target) else {
+        let Some(state) = self.outputs.get(target) else {
             return false;
         };
         let scale = state.scale;

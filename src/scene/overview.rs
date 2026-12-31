@@ -207,10 +207,8 @@ impl Scene {
                 });
             }
         };
-        if !self.projection_dirty
-            && let Some(frame) = self.active_frame()
-        {
-            frame.candidates.iter().for_each(test);
+        if !self.projection_dirty {
+            output.frame.candidates.iter().for_each(test);
         } else {
             self.for_each_preview(|item| test(&item));
         }
