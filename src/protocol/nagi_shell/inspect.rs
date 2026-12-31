@@ -19,7 +19,7 @@ pub(super) fn publish(nagi: &Nagi, inspection: &NagiInspectV1, serial: u32) {
         remaining -= count + 1;
         inspection.workspace(ws.id.0.to_string(), ws.index as u32, ws.active.into());
         if inspection.version() >= 2 {
-            inspection.workspace_output(output.map(str::to_owned));
+            inspection.workspace_output(output.map(|id| id.0.to_string()));
         }
         for entry in ws.windows() {
             nagi.with_window_row(&entry, |row| publish_window(inspection, row));

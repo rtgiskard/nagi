@@ -682,17 +682,21 @@ impl Scene {
         self.outputs.states.iter().map(|state| &state.output)
     }
 
+    pub(crate) fn output_ids(&self) -> impl Iterator<Item = &OutputId> {
+        self.outputs.states.iter().map(|state| &state.id)
+    }
+
+    pub(crate) fn primary_output_id(&self) -> Option<&OutputId> {
+        self.outputs.primary.as_ref()
+    }
+
     pub(crate) fn primary_output(&self) -> Option<&Output> {
-        let id = self.outputs.primary.as_ref()?;
+        let id = self.primary_output_id()?;
         self.outputs
             .states
             .iter()
             .find(|state| &state.id == id)
             .map(|state| &state.output)
-    }
-
-    pub(crate) fn is_primary_output(&self, output: &Output) -> bool {
-        self.primary_output() == Some(output)
     }
 
     pub(crate) fn is_active_output(&self, output: &Output) -> bool {
@@ -1290,7 +1294,7 @@ mod tests {
         let first_period = scene.active_state().unwrap().period;
         scene.attach_output(&second, false);
         scene.activate_output(&OutputRegistry::id(&second));
-        assert!(scene.is_primary_output(&first));
+        assert_eq!(scene.primary_output(), Some(&first));
         assert_eq!(
             scene.active_state().unwrap().id,
             OutputRegistry::id(&second)
@@ -1315,7 +1319,7 @@ mod tests {
         scene.layout.insert_window(window, Default::default());
         scene.set_output(&second);
         assert_eq!(scene.output(), Some(&first));
-        assert!(scene.is_primary_output(&second));
+        assert_eq!(scene.primary_output(), Some(&second));
         assert_eq!(scene.layout.focused_window(), Some(window));
         assert!(scene.layout.geometry(window).is_some());
         scene.activate_output(&OutputRegistry::id(&second));

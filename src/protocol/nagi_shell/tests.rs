@@ -3,7 +3,7 @@ use crate::{
     layout::{Transfer, WorkspaceTarget},
     protocol::ClientState,
     state::Nagi,
-    window::{TagAction, WindowId},
+    window::TagAction,
 };
 use smithay::reexports::{
     calloop::EventLoop,
@@ -18,7 +18,7 @@ use wayland_client::{
     },
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base::XdgWmBase};
-use wayland_server::{Client, Display, Resource};
+use wayland_server::{Display, Resource};
 
 use super::client::{
     nagi_control_v1::{self as control, NagiControlV1, Status},
@@ -477,7 +477,6 @@ impl Dispatch<NagiToplevelV1, ()> for Peer {
 
 struct Session {
     display: Display<Nagi>,
-    client: Client,
     connection: Connection,
     registry: wl_registry::WlRegistry,
     queue: EventQueue<Peer>,
@@ -525,7 +524,7 @@ fn setup_version(version: u32) -> (Nagi, Session) {
     )
     .unwrap();
     let (server, socket) = UnixStream::pair().unwrap();
-    let client = handle
+    handle
         .insert_client(server, Arc::new(ClientState::default()))
         .unwrap();
     let connection = Connection::from_socket(socket).unwrap();
@@ -533,7 +532,6 @@ fn setup_version(version: u32) -> (Nagi, Session) {
     let registry = connection.display().get_registry(&queue.handle(), ());
     let mut session = Session {
         display,
-        client,
         connection,
         registry,
         queue,
@@ -566,38 +564,60 @@ fn shell_workspace_object_survives_reorder() {
     nagi.desktop_changed();
     assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
 
-    // Exercise just the workspace publisher for a real layout reorder. The
-    // layout IDs here do not require mapped XDG clients or a renderer.
-    let mut layout = nagi.scene.layout.clone();
-    layout.insert_window(WindowId::from_raw(1), Default::default());
-    assert!(layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
-    layout.insert_window(WindowId::from_raw(2), Default::default());
-    assert!(layout.move_workspace(false));
-    let moved = layout.workspaces().find(|ws| ws.id == first).unwrap();
-    let sub = &mut nagi.nagi_shell.subscriptions[0];
-    sub.publish_workspace(
-        &session.display.handle(),
-        &session.client,
-        moved,
-        false,
-        None,
-    )
-    .unwrap();
-    sub.done();
-    assert_eq!(
-        session.sync(&mut nagi),
-        [
-            Event::Name(0, "2".into()),
-            Event::Index(0, 2),
-            Event::State(0, workspace::State::Hidden),
-            Event::Done(3),
-        ]
+    use crate::action::Action;
+    nagi.scene.layout.set_viewport((800., 600.).into());
+    for i in 0..2 {
+        if i == 1 {
+            assert!(nagi.execute_action(Action::Workspace {
+                target: WorkspaceTarget::Down,
+                transfer: Transfer::Focus
+            }));
+            session.sync(&mut nagi);
+        }
+        let (surface, buffer) = xdg_window(&mut nagi, &mut session);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        assert!(session.sync(&mut nagi).contains(&Event::Enter(i, i)));
+    }
+    assert!(nagi.execute_action(Action::MoveWorkspace { down: false }));
+    let reordered = session.sync(&mut nagi);
+    assert!(reordered.contains(&Event::Name(0, "2".into())));
+    assert!(reordered.contains(&Event::Index(0, 2)));
+    assert!(reordered.contains(&Event::Index(1, 1)));
+    assert!(
+        !reordered
+            .iter()
+            .any(|e| matches!(e, Event::Workspace(_) | Event::Removed(_)))
     );
+
+    // Moving the only window out retires its source in the same batch.
+    assert!(nagi.execute_action(Action::Workspace {
+        target: WorkspaceTarget::Down,
+        transfer: Transfer::Window
+    }));
+    let moved = session.sync(&mut nagi);
+    let links = moved.iter().filter(|e| {
+        matches!(
+            e,
+            Event::Leave(..) | Event::Enter(..) | Event::Selected(..) | Event::Removed(_)
+        )
+    });
+    assert!(
+        links.eq([
+            &Event::Leave(1, 1),
+            &Event::Enter(1, 0),
+            &Event::Selected(0, Some(1)),
+            &Event::Removed(1)
+        ]),
+        "{moved:?}"
+    );
+    assert!(matches!(moved.last(), Some(Event::Done(_))));
     session.peer.shell.as_ref().unwrap().stop();
-    assert_eq!(
-        session.sync(&mut nagi),
-        [Event::Removed(0), Event::Done(4), Event::Finished]
-    );
+    let stopped = session.sync(&mut nagi);
+    assert!(matches!(
+        stopped.as_slice(),
+        [.., Event::Removed(0), Event::Done(_), Event::Finished]
+    ));
 }
 
 #[test]
@@ -680,6 +700,36 @@ fn unmap_with_pending_destroy(
     assert!(unmapped.contains(&Event::Removed(1)));
     assert!(matches!(unmapped.last(), Some(Event::Done(_))));
     (surface, buffer, leading, window)
+}
+
+#[test]
+fn opted_out_selection_stays_null_when_the_application_unmaps() {
+    let (mut nagi, mut session) = setup();
+    nagi.scene.layout.set_viewport((800., 600.).into());
+    session.sync(&mut nagi);
+    let (surface, buffer) = xdg_window(&mut nagi, &mut session);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    assert!(
+        session
+            .sync(&mut nagi)
+            .contains(&Event::Selected(0, Some(0)))
+    );
+    session.peer.toplevels[0].destroy();
+    let events = session.sync(&mut nagi);
+    assert!(events.contains(&Event::Selected(0, None)));
+    assert!(events.contains(&Event::NoFocus));
+    assert!(nagi.focused_window().is_some());
+    surface.attach(None, 0, 0);
+    surface.commit();
+    let unmapped = session.sync(&mut nagi);
+    assert!(nagi.focused_window().is_none());
+    assert!(matches!(unmapped.last(), Some(Event::Done(_))));
+    assert!(
+        !unmapped
+            .iter()
+            .any(|event| matches!(event, Event::Selected(..) | Event::NoFocus))
+    );
 }
 
 #[test]

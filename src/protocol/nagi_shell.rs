@@ -175,8 +175,40 @@ struct Workspace {
     seen: bool,
     index: usize,
     state: WorkspaceState,
+    // Only links actually sent to this subscriber, not the layout selection.
     selected: Option<WindowId>,
-    output: Option<String>,
+    output: Option<OutputId>,
+}
+
+impl Workspace {
+    fn update(
+        &mut self,
+        ws: &WorkspaceView<'_>,
+        urgent: bool,
+        toplevels: &HashMap<WindowId, Toplevel>,
+    ) {
+        let Some(resource) = &self.resource else {
+            return;
+        };
+        let mut flags = if ws.active {
+            WorkspaceState::Active
+        } else {
+            WorkspaceState::Hidden
+        };
+        flags.set(WorkspaceState::Urgent, urgent);
+        if self.state != flags {
+            resource.state(flags);
+            self.state = flags;
+        }
+        let selected = ws.selected();
+        if selected != self.selected {
+            let top = selected.and_then(|id| toplevels[&id].resource.as_ref());
+            if top.is_some() || self.selected.is_some() {
+                resource.selected(top);
+                self.selected = top.and(selected);
+            }
+        }
+    }
 }
 
 struct Toplevel {
@@ -192,17 +224,16 @@ struct Toplevel {
 fn each_workspace<'a, E>(
     scene: &'a Scene,
     version: u32,
-    mut f: impl FnMut(WorkspaceView<'a>, Option<&str>) -> Result<(), E>,
+    mut f: impl FnMut(WorkspaceView<'a>, Option<&'a OutputId>) -> Result<(), E>,
 ) -> Result<(), E> {
-    if version < 2 || scene.output().is_none() {
+    if version < 2 || scene.layout.active_output().is_none() {
         for ws in scene.layout.workspaces() {
             f(ws, None)?;
         }
     } else {
-        for output in scene.outputs() {
-            let id = scene.output_id(output).unwrap();
+        for id in scene.output_ids() {
             for ws in scene.layout.workspaces_for(id) {
-                f(ws, Some(id.0.as_ref()))?;
+                f(ws, Some(id))?;
             }
         }
     }
@@ -231,9 +262,8 @@ impl Subscription {
         &mut self,
         display: &DisplayHandle,
         client: &Client,
-        ws: WorkspaceView<'_>,
-        urgent: bool,
-        output: Option<&str>,
+        ws: &WorkspaceView<'_>,
+        output: Option<&OutputId>,
     ) -> Result<(), InvalidId> {
         let (item, new) = match self.workspaces.entry(ws.id) {
             Entry::Occupied(entry) => (entry.into_mut(), false),
@@ -260,24 +290,14 @@ impl Subscription {
         let Some(resource) = &item.resource else {
             return Ok(());
         };
-        let mut flags = if ws.active {
-            WorkspaceState::Active
-        } else {
-            WorkspaceState::Hidden
-        };
-        flags.set(WorkspaceState::Urgent, urgent);
         if item.index != ws.index {
             resource.name(ws.index.to_string());
             resource.index(ws.index as i32);
             item.index = ws.index;
         }
-        if item.state != flags {
-            resource.state(flags);
-            item.state = flags;
-        }
-        if resource.version() >= 2 && (new || item.output.as_deref() != output) {
-            item.output = output.map(str::to_owned);
-            resource.output(item.output.clone());
+        if resource.version() >= 2 && (new || item.output.as_ref() != output) {
+            item.output = output.cloned();
+            resource.output(output.map(|id| id.0.to_string()));
         }
         Ok(())
     }
@@ -292,12 +312,9 @@ impl Subscription {
     ) -> Result<(), InvalidId> {
         let version = self.shell.version();
         if version >= 2 {
-            for output in scene.outputs() {
-                let id = scene.output_id(output).unwrap();
-                let state = (
-                    scene.is_active_output(output),
-                    scene.is_primary_output(output),
-                );
+            let focus = scene.layout.active_output();
+            for id in scene.output_ids() {
+                let state = (focus == Some(id), scene.primary_output_id() == Some(id));
                 if self.outputs.get(id) != Some(&state) {
                     self.shell
                         .output(id.0.to_string(), state.0.into(), state.1.into());
@@ -311,7 +328,6 @@ impl Subscription {
                 self.shell.output_removed(id.0.to_string());
                 false
             });
-            let focus = scene.layout.active_output();
             if self.serial == 0 || self.output_focus.as_ref() != focus {
                 self.shell.output_focus(focus.map(|id| id.0.to_string()));
                 self.output_focus = focus.cloned();
@@ -319,12 +335,12 @@ impl Subscription {
         }
 
         each_workspace(scene, version, |ws, output| {
-            let urgent = ws.members().any(|(id, _)| scene.windows.urgent(id));
-            self.publish_workspace(display, client, ws, urgent, output)
-        })?;
-
-        each_workspace(scene, version, |ws, _| {
+            self.publish_workspace(display, client, &ws, output)?;
+            let mut urgent = false;
             for (id, floating) in ws.members() {
+                // An opted-out toplevel still contributes to workspace urgency.
+                let window_urgent = scene.windows.urgent(id);
+                urgent |= window_urgent;
                 let (item, new) = match self.toplevels.entry(id) {
                     Entry::Occupied(entry) => (entry.into_mut(), false),
                     Entry::Vacant(entry) => {
@@ -371,7 +387,7 @@ impl Subscription {
                 let fullscreen = windows.fullscreen(id);
                 let mut flags = ToplevelState::empty();
                 flags.set(ToplevelState::Focused, focused == Some(id));
-                flags.set(ToplevelState::Urgent, windows.urgent(id));
+                flags.set(ToplevelState::Urgent, window_urgent);
                 flags.set(ToplevelState::Floating, floating);
                 flags.set(ToplevelState::Fullscreen, fullscreen);
                 flags.set(
@@ -394,23 +410,10 @@ impl Subscription {
                     item.workspace = Some(ws.id);
                 }
             }
-            Ok(())
-        })?;
-
-        each_workspace(scene, version, |ws, _| {
-            let selected = ws.selected();
-            let Some(item) = self.workspaces.get_mut(&ws.id) else {
-                return Ok(());
-            };
-            if item.selected != selected {
-                let selected_resource = selected
-                    .and_then(|id| self.toplevels.get(&id))
-                    .and_then(|item| item.resource.as_ref());
-                if let Some(resource) = &item.resource {
-                    resource.selected(selected_resource);
-                }
-                item.selected = selected;
-            }
+            self.workspaces
+                .get_mut(&ws.id)
+                .unwrap()
+                .update(&ws, urgent, &self.toplevels);
             Ok(())
         })?;
 
@@ -1076,8 +1079,7 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                         transfer: Transfer::Focus,
                     });
                 } else if resource.version() >= 2 {
-                    let target = state.scene.outputs().find_map(|output| {
-                        let target = state.scene.output_id(output)?;
+                    let target = state.scene.output_ids().find_map(|target| {
                         let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
                         Some((target.clone(), ws.index, ws.active))
                     });
@@ -1155,10 +1157,11 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                         // A local opt-out is not a desktop change. Clear only
                         // references this client has already seen.
                         let mut changed = false;
-                        if let Some(ws) = item.workspace.and_then(|ws| sub.workspaces.get(&ws))
+                        if let Some(ws) = item.workspace.and_then(|ws| sub.workspaces.get_mut(&ws))
                             && ws.selected == Some(*id)
                             && let Some(resource) = &ws.resource
                         {
+                            ws.selected = None;
                             resource.selected(None);
                             changed = true;
                         }

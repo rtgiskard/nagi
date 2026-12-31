@@ -47,11 +47,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         || layout.empty_above_first != config.workspaces.empty_above_first;
     if reflow {
         layout.reload_options(config.layout, config.workspaces.empty_above_first);
-        let output_ids: Vec<_> = state
-            .scene
-            .outputs()
-            .filter_map(|output| state.scene.output_id(output).cloned())
-            .collect();
+        let output_ids: Vec<_> = state.scene.output_ids().cloned().collect();
         for output in output_ids {
             state.resize_output(&output);
         }
