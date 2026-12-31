@@ -481,17 +481,15 @@ Nagi can scan out several outputs on the primary GPU. Each output has an
 independent workspace stack and view; a newly attached secondary output starts
 empty rather than mirroring or migrating windows. See
 link:10_desktop.adoc#multiple-outputs[using several outputs] for moving
-between displays. In the example, DP-1 is tried first. If no compatible
-scanout path is available, Nagi tries eDP-1. Unlisted desktop outputs are
-eligible after listed ones. Use
+between displays. The example gives DP-1 priority over eDP-1 when assigning
+scanout resources. Both can be active together. Unlisted desktop outputs
+are eligible after listed ones. Use
 `output HDMI-A-1 { off; }` to exclude a connector. `off` must stand alone.
 Startup needs one usable output. A device error or an ambiguous KMS test
 failure at startup is not treated as an incompatible display.
 
-When a preferred display is connected, Nagi tries to switch to it. If KMS
-rejects the switch, Nagi can return to the previous display while it remains
-available. Reconnecting the display or changing its mode can make it eligible
-again. Disconnecting the last display leaves the session running.
+Connecting a preferred display can change the primary output without moving
+keyboard focus. Disconnecting the last display leaves the session running.
 
 Use a connector name or the monitor identity printed in parentheses in the
 DRM log (`"PNP model serial"` from EDID). Matching ignores ASCII case. The

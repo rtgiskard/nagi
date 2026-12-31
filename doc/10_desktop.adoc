@@ -327,8 +327,10 @@ nagi msg query windows --json
 nagi msg query focused-window --json
 ----
 
-Desktop queries, event streams and actions cover the primary output's
-workspace stack. Only direct sessions expose
+Desktop queries and event streams cover all outputs. Window and workspace
+records include `output`, the connector name or `null` while detached.
+Workspace indices are local to that output. Actions without an explicit
+target use the active output. Only direct sessions expose
 link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
 All commands use the same link:92_nagi_wayland_protocol.adoc[Wayland protocol].
 Use `nagi msg --help` for syntax and add `--json` for machine-readable output.
@@ -422,6 +424,10 @@ Run Layer Shell clients on Nagi's Wayland socket. For example, with `swaybg`
 installed, `nagi --command swaybg -c '#243446'` starts a session with a solid
 background. Layer surfaces are not windows and do not appear in window queries.
 
+A layer surface stays on its requested output, or on the output that was
+active when it was created if the client omitted the target. Disconnecting
+that output closes its layers without closing those on other displays.
+
 A mapped panel can reserve space along an output edge. Tiling, floating and
 maximized windows use the remaining area. Fullscreen covers ordinary panels,
 but overlays and top-layer clients requesting exclusive keyboard focus remain
@@ -462,10 +468,8 @@ a hardware page flip.
 Nagi also advertises `ext-image-capture-source-v1` for outputs and
 `ext-image-copy-capture-v1` for shared-memory streams. The first frame is
 immediate; later requests wait for damage. A nested session cannot include
-the host window system's cursor. The output
-source is suitable for clients that need explicit buffer constraints. A
-window/toplevel source is not exported by this compositor, so clients should
-select an output source instead.
+the host window system's cursor. Only output sources are available, not
+individual windows.
 
 For desktop applications, install `xdg-desktop-portal` and
 `xdg-desktop-portal-wlr`, select the wlr backend in the portal configuration,

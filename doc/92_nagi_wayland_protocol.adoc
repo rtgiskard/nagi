@@ -196,12 +196,13 @@ across both types. This limit is independent of the inspection row limit.
 
 == Multi-output state and actions
 
-Version 2 of the shell interface advertises the `outputs` capability. A root
+Version 2 of the shell interface advertises the `outputs` capability. A full subscription
 reports each connector with `output(identifier, active, primary)` and retires
 missing connectors with `output_removed`; `output_focus` identifies the output
 owning keyboard focus. These events are batched with workspace and toplevel
 changes and become visible at `done`. A workspace carries its owning connector
-name in its `output` event, and inspection rows repeat that association. Output
+name in its `output` event. In an inspection, `workspace_output` follows the
+corresponding `workspace` event and applies to all windows in that group. Output
 names are stable connector identifiers, not Wayland object IDs.
 
 Use the version-2 `nagi_control_v1.output` request for output operations. Its
