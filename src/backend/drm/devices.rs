@@ -29,7 +29,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Devices {
     configured: Vec<Device>,
-    disabled: Vec<(Device, Vec<Press>)>,
+    disabled: Vec<Device>,
+    suppressed: Vec<(Device, Press)>,
     scroll: Vec<(Device, ScrollScale)>,
     touch: Vec<Device>,
     pub tablets: Tablets,
@@ -41,28 +42,34 @@ enum Press {
     Button(u32),
 }
 
-// libinput counts even queued presses from devices disabled at hotplug.
-// Exclude those holds from first-press/last-release decisions on this seat.
+// libinput counts queued presses even after disabling a device, and sends
+// releases for prior holds. Suppress the release only if we suppressed the
+// matching press, independent of the device's mode when the release arrives.
 fn seat_transition<D: PartialEq>(
-    disabled: &mut [(D, Vec<Press>)],
+    disabled: &[D],
+    suppressed: &mut Vec<(D, Press)>,
     source: impl FnOnce() -> (D, Press),
     pressed: bool,
     count: u32,
 ) -> bool {
+    if disabled.is_empty() && suppressed.is_empty() {
+        return count == u32::from(pressed);
+    }
+    let (device, code) = source();
+    if pressed && disabled.contains(&device) {
+        suppressed.push((device, code));
+        return false;
+    }
     let mut expected = u32::from(pressed);
-    if !disabled.is_empty() {
-        let (device, code) = source();
-        for (d, held) in disabled {
-            if *d == device {
-                if pressed {
-                    held.push(code);
-                } else if let Some(i) = held.iter().position(|c| *c == code) {
-                    held.swap_remove(i);
-                }
-                return false;
-            }
-            expected += u32::from(held.contains(&code));
+    for (i, (owner, held)) in suppressed.iter().enumerate() {
+        if *held != code {
+            continue;
         }
+        if !pressed && *owner == device {
+            suppressed.swap_remove(i);
+            return false;
+        }
+        expected += 1;
     }
     count == expected
 }
@@ -72,10 +79,12 @@ impl Direct {
         if !self.card.session.is_active() {
             return false;
         }
-        let disabled = &mut self.devices.disabled;
+        let disabled = &self.devices.disabled;
+        let suppressed = &mut self.devices.suppressed;
         match event {
             InputEvent::Keyboard { event } => seat_transition(
                 disabled,
+                suppressed,
                 || (event.device(), Press::Key(event.key_code())),
                 event.state() == KeyState::Pressed,
                 event.count(),
@@ -84,6 +93,7 @@ impl Direct {
                 let pressed = event.state() == ButtonState::Pressed;
                 seat_transition(
                     disabled,
+                    suppressed,
                     || (event.device(), Press::Button(event.button_code())),
                     pressed,
                     event.seat_button_count(),
@@ -111,7 +121,7 @@ impl Direct {
                     InputEvent::TabletToolButton { event } => event.device(),
                     _ => return true,
                 };
-                !disabled.iter().any(|(d, _)| *d == device)
+                !disabled.contains(&device)
             }
         }
     }
@@ -169,14 +179,8 @@ fn project(
 impl Nagi {
     pub(crate) fn reload_devices(&mut self) {
         let devices = std::mem::take(&mut self.direct().devices.configured);
-        self.direct().devices.scroll.clear();
         for device in &devices {
-            let enabled = !self
-                .direct()
-                .devices
-                .disabled
-                .iter()
-                .any(|(old, _)| old == device);
+            let enabled = !self.direct().devices.disabled.contains(device);
             self.configure_device(device.clone(), enabled);
         }
         self.direct().devices.configured = devices;
@@ -197,26 +201,27 @@ impl Nagi {
                 self.remove_device(device.clone());
             }
             let disabled = &mut self.direct().devices.disabled;
-            if !disabled.iter().any(|(old, _)| *old == device) {
-                disabled.push((device, Vec::new()));
+            if !disabled.contains(&device) {
+                disabled.push(device);
             }
             return;
         }
-        if factor != 1.0
-            || (self.keybinds.has_wheel() && device.has_capability(DeviceCapability::Pointer))
-        {
-            self.direct()
-                .devices
-                .scroll
-                .push((device.clone(), ScrollScale::new(factor)));
+        let track = factor != 1.0
+            || (self.keybinds.has_wheel() && device.has_capability(DeviceCapability::Pointer));
+        let scroll = &mut self.direct().devices.scroll;
+        if let Some(index) = scroll.iter().position(|(old, _)| *old == device) {
+            if !track {
+                scroll.swap_remove(index);
+            } else if scroll[index].1.factor != factor {
+                scroll[index].1 = ScrollScale::new(factor);
+            }
+        } else if track {
+            scroll.push((device.clone(), ScrollScale::new(factor)));
         }
         if was_enabled {
             return;
         }
-        self.direct()
-            .devices
-            .disabled
-            .retain(|(old, _)| *old != device);
+        self.direct().devices.disabled.retain(|old| *old != device);
         if device.has_capability(DeviceCapability::Touch) {
             if self.direct().devices.touch.is_empty() {
                 self.seat.add_touch();
@@ -232,7 +237,7 @@ impl Nagi {
         self.forget_overview_device(&device);
         let devices = &mut self.direct().devices;
         devices.configured.retain(|d| *d != device);
-        devices.disabled.retain(|(d, _)| *d != device);
+        devices.disabled.retain(|d| *d != device);
         devices.scroll.retain(|(d, _)| *d != device);
         if let Some(i) = devices.touch.iter().position(|d| *d == device) {
             devices.touch.swap_remove(i);
@@ -257,6 +262,10 @@ impl Nagi {
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
         // Suspend also generates device removals, even after seat deactivation.
         if let InputEvent::DeviceRemoved { device } = event {
+            self.direct()
+                .devices
+                .suppressed
+                .retain(|(d, _)| *d != device);
             self.remove_device(device);
             return;
         }
@@ -391,10 +400,11 @@ mod tests {
 
     #[test]
     fn disabled_presses_do_not_mask_other_devices_on_the_seat() {
-        let mut disabled = [(1, Vec::new())];
+        let mut suppressed = Vec::new();
         let mut button = |device, pressed, count| {
             seat_transition(
-                &mut disabled,
+                &[1],
+                &mut suppressed,
                 || (device, Press::Button(272)),
                 pressed,
                 count,
@@ -410,6 +420,30 @@ mod tests {
         assert!(!button(1, true, 2));
         assert!(!button(1, false, 1));
         assert!(button(2, false, 0));
+    }
+
+    #[test]
+    fn disabling_a_held_device_delivers_its_release_but_not_queued_pairs() {
+        let mut suppressed = Vec::new();
+        let mut key = |disabled: &[u8], device, down, count| {
+            seat_transition(
+                disabled,
+                &mut suppressed,
+                || (device, Press::Key(38u32.into())),
+                down,
+                count,
+            )
+        };
+        assert!(key(&[], 1, true, 1));
+        assert!(key(&[1], 1, false, 0));
+        assert!(!key(&[1], 1, true, 1));
+        assert!(key(&[], 2, true, 2));
+        assert!(!key(&[], 1, false, 1));
+        assert!(key(&[], 2, false, 0));
+        assert!(key(&[], 1, true, 1));
+        assert!(!key(&[], 2, true, 2));
+        assert!(!key(&[1], 1, false, 1));
+        assert!(key(&[1], 2, false, 0));
     }
 
     #[test]
