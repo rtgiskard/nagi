@@ -688,11 +688,22 @@ fn metadata_batches_coalesce_and_yield_to_membership_changes() {
         matches!(batch.as_slice(), [Event::AppId(0, Some(app)), Event::Title(0, Some(title)), Event::Done(_)] if app == "editor" && title == "final"),
         "{batch:?}"
     );
+    nagi.nagi_shell.drag_changed();
+    first.set_title("during resize".into());
+    assert!(
+        matches!(session.sync(&mut nagi).as_slice(), [Event::Title(0, Some(title)), Event::Done(_)] if title == "during resize")
+    );
+    nagi.nagi_shell.flush_drag();
+    assert!(session.sync(&mut nagi).is_empty());
+    nagi.nagi_shell.drag_changed();
+    nagi.nagi_shell.flush_drag();
     first.set_title("one".into());
     second.set_title("two".into());
     let mixed = session.sync(&mut nagi);
     assert!(mixed.contains(&Event::Title(0, Some("one".into()))));
     assert!(mixed.contains(&Event::Title(1, Some("two".into()))));
+    nagi.nagi_shell.drag_changed();
+    nagi.nagi_shell.flush_drag();
     first.set_title("removed".into());
     root.attach(None, 0, 0);
     root.commit();

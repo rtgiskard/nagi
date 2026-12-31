@@ -112,13 +112,14 @@ enum Pending {
     #[default]
     Idle,
     Drag,
-    Metadata(WindowId),
+    // Geometry is read via inspection. Only metadata needs child events.
+    Sample(Option<WindowId>),
     Desktop,
 }
 
 impl Pending {
     fn ready(self) -> bool {
-        matches!(self, Self::Metadata(_) | Self::Desktop)
+        matches!(self, Self::Sample(_) | Self::Desktop)
     }
 }
 
@@ -134,8 +135,8 @@ impl Shell {
         // An unmapped window will publish current metadata on its first map.
         if known {
             self.pending = match self.pending {
-                Pending::Idle => Pending::Metadata(id),
-                Pending::Metadata(old) if old == id => self.pending,
+                Pending::Idle | Pending::Drag | Pending::Sample(None) => Pending::Sample(Some(id)),
+                Pending::Sample(Some(old)) if old == id => self.pending,
                 _ => Pending::Desktop,
             };
         }
@@ -148,18 +149,14 @@ impl Shell {
     }
 
     pub(crate) fn drag_changed(&mut self) {
-        if !self.subscriptions.is_empty() {
-            self.pending = if self.pending.ready() {
-                Pending::Desktop
-            } else {
-                Pending::Drag
-            };
+        if !self.subscriptions.is_empty() && self.pending == Pending::Idle {
+            self.pending = Pending::Drag;
         }
     }
 
     pub(crate) fn flush_drag(&mut self) {
         if self.pending == Pending::Drag {
-            self.pending = Pending::Desktop;
+            self.pending = Pending::Sample(None);
         }
     }
 
@@ -560,9 +557,10 @@ impl Nagi {
                 }
             }
             if sub.desktop
-                && let Pending::Metadata(id) = pending
+                && let Pending::Sample(metadata) = pending
             {
-                if let Some(item) = sub.toplevels.get_mut(&id)
+                if let Some(id) = metadata
+                    && let Some(item) = sub.toplevels.get_mut(&id)
                     && item.metadata_dirty
                 {
                     item.publish_metadata(&self.scene, id, false);
