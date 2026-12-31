@@ -1,0 +1,72 @@
+use crate::protocol::ime::tests::{Events, Server};
+use std::sync::{Arc, Mutex};
+use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, protocol::wl_seat::WlSeat};
+use wayland_protocols::{
+    ext::idle_notify::v1::client::{
+        ext_idle_notification_v1::{Event, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    },
+    wp::idle_inhibit::zv1::client::{
+        zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    },
+};
+
+delegate_noop!(Events: ignore ExtIdleNotifierV1);
+delegate_noop!(Events: ignore ZwpIdleInhibitManagerV1);
+delegate_noop!(Events: ignore ZwpIdleInhibitorV1);
+type Replies = Arc<Mutex<Vec<Event>>>;
+impl Dispatch<ExtIdleNotificationV1, Replies> for Events {
+    fn event(
+        _: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: Event,
+        replies: &Replies,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        replies.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
+    let (mut server, mut app, _) = Server::new();
+    let surface = app.editor(&mut server);
+    let queue = app.queue.handle();
+    let manager = app.bind::<ZwpIdleInhibitManagerV1>();
+    let first = manager.create_inhibitor(&surface, &queue, ());
+    let second = manager.create_inhibitor(&surface, &queue, ());
+    let replies = Replies::default();
+    app.bind::<ExtIdleNotifierV1>().get_idle_notification(
+        0,
+        &app.bind::<WlSeat>(),
+        &queue,
+        replies.clone(),
+    );
+    app.sync(&mut server);
+    let _ = server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .count();
+    server.nagi.refresh_idle_inhibition();
+    first.destroy();
+    app.sync(&mut server);
+    server.nagi.refresh_idle_inhibition();
+    server.dispatch_zero();
+    app.sync(&mut server);
+    assert!(replies.lock().unwrap().is_empty());
+    second.destroy();
+    app.sync(&mut server);
+    server.nagi.refresh_idle_inhibition();
+    server.dispatch_zero();
+    app.sync(&mut server);
+    assert!(matches!(&replies.lock().unwrap()[..], [Event::Idled]));
+    server.nagi.idle_activity();
+    app.sync(&mut server);
+    assert!(matches!(
+        &replies.lock().unwrap()[..],
+        [Event::Idled, Event::Resumed]
+    ));
+}

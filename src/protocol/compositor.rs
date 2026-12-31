@@ -226,6 +226,7 @@ impl CompositorHandler for Nagi {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.idle.surface_destroyed(surface);
         self.fractional_surfaces.remove(surface);
         if self
             .scene

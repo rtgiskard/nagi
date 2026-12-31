@@ -263,6 +263,12 @@ impl Server {
         (server, app, ime)
     }
 
+    pub(crate) fn dispatch_zero(&mut self) {
+        self.events
+            .dispatch(Duration::ZERO, &mut self.nagi)
+            .unwrap();
+    }
+
     // Only the renderer result is supplied here. The compositor still owns
     // assigning the primary output, pacing and delivering the wire callback.
     fn draw_popup(&mut self) {

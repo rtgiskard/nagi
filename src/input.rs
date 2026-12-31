@@ -403,6 +403,9 @@ impl Nagi {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        if !self.direct_session() {
+            self.idle_activity();
+        }
         if self.session_lock_active() {
             self.lock_input(event);
             return;

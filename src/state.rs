@@ -36,6 +36,7 @@ pub struct Nagi {
     pub(crate) screencopy: crate::protocol::screencopy::Screencopy,
     pub(crate) session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     pub(crate) session_lock: crate::protocol::session_lock::SessionLock,
+    pub(crate) idle: crate::protocol::idle::Idle,
     pub scene: Scene,
     pub pointer_state: PointerState,
     pub popups: PopupManager,
@@ -109,6 +110,7 @@ impl Nagi {
             Self,
             _,
         >(&display_handle, |_| true);
+        let idle = crate::protocol::idle::Idle::new(&display_handle, event_loop.handle());
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&display_handle);
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(
             &display_handle,
@@ -133,6 +135,7 @@ impl Nagi {
             screencopy: Default::default(),
             session_lock_state,
             session_lock: Default::default(),
+            idle,
             scene: {
                 let mut scene = Scene::default();
                 scene.overview.options = config.overview;

@@ -414,6 +414,21 @@ monitor on input. Turning off a monitor does not lock the session.
 Nagi exposes `wlr-output-power-management-v1` only on DRM. Any client on that
 Wayland display can change the power mode of an enabled output.
 
+== Idle state and inhibition
+
+Nagi advertises `ext-idle-notify-v1` and `zwp-idle-inhibit-v1` on every
+Wayland session. Idle notifications are driven by accepted keyboard, pointer,
+touch, tablet and gesture input; they do not poll the input devices. A
+notification's timeout starts when it is created or when activity resumes it,
+and the notification is re-armed by each subsequent input event.
+
+An idle inhibitor is effective while its surface is visible on an enabled
+output. A mapped surface on a hidden workspace, an unmapped surface, and a
+surface on a powered-off output do not inhibit idle. Destroying the surface
+removes its inhibitors and restores normal idle notifications without requiring
+a new client connection. Multiple inhibitor objects for one surface are
+independent and each may be destroyed separately.
+
 == Release archives
 
 On https://github.com/rtgiskard/nagi/releases[GitHub Releases], choose

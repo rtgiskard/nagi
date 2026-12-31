@@ -218,11 +218,20 @@ impl Nagi {
     }
 
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
+        // Suspend also generates device removals, even after seat deactivation.
+        if let InputEvent::DeviceRemoved { device } = event {
+            self.remove_device(device);
+            return;
+        }
+        if !self.direct().accept_input(&event) {
+            return;
+        }
+        if let InputEvent::DeviceAdded { device } = event {
+            self.add_device(device);
+            return;
+        }
+        self.idle_activity();
         match event {
-            // Suspend also generates device removals, even after seat deactivation.
-            InputEvent::DeviceRemoved { device } => self.remove_device(device),
-            _ if !self.direct().accept_input(&event) => (),
-            InputEvent::DeviceAdded { device } => self.add_device(device),
             event if self.session_lock_active() => match event {
                 InputEvent::TouchDown { event } => {
                     if let Some(position) = self.direct().touch_position(&event) {

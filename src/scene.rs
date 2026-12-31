@@ -18,7 +18,7 @@ use smithay::{
     desktop::Window,
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle},
+    utils::{Logical, Physical, Point, Rectangle, Size},
 };
 
 use std::{
@@ -805,6 +805,39 @@ impl Scene {
     // out of view. Only fall back to layout when no current projection exists.
     pub fn surface_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
         self.grab_mapping(surface, None)
+    }
+
+    pub(crate) fn surface_visible_on(&self, surface: &WlSurface, output: &Output) -> bool {
+        let Some(state) = self.outputs.states.iter().find(|s| s.output == *output) else {
+            return false;
+        };
+        let root = crate::window::tree_root(surface);
+        let visible = |s: &WlSurface,
+                       _: &smithay::wayland::compositor::SurfaceData,
+                       area: Rectangle<i32, Physical>,
+                       _: Size<f64, Physical>| {
+            (s == surface && state.bounds.overlaps(area)).then_some(())
+        };
+        if let Some(id) = self.windows.id_for_surface(&root) {
+            return self.windows.mapped(id)
+                && self
+                    .frames
+                    .get(&state.id)
+                    .and_then(|frame| frame.candidates.iter().find(|candidate| candidate.id == id))
+                    .and_then(|item| {
+                        surfaces::find(self.windows.get(id), item.origin, item.scale, visible)
+                    })
+                    .is_some();
+        }
+        self.is_primary_output(output)
+            && self.panels(true).chain(self.panels(false)).any(|panel| {
+                panel.root() == root.as_ref()
+                    && panel
+                        .trees(state.scale, |tree, origin| {
+                            surfaces::find_tree(tree, origin, state.scale, visible)
+                        })
+                        .is_some()
+            })
     }
 
     pub(crate) fn grab_mapping(
