@@ -43,17 +43,24 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
     }
 
     let layout = &mut state.scene.layout;
-    let reflow = layout.options != config.layout
-        || layout.empty_above_first != config.workspaces.empty_above_first;
+    let workspaces = layout.empty_above_first != config.workspaces.empty_above_first;
+    layout.empty_above_first = config.workspaces.empty_above_first;
+    let overview = state.scene.overview.visible()
+        && (state.scene.overview.options != config.overview
+            || layout.options.insert_hint != config.layout.insert_hint);
+    state.scene.overview.options = config.overview;
+    let reflow = layout.reload_options(config.layout);
     if reflow {
-        layout.reload_options(config.layout, config.workspaces.empty_above_first);
+        // Tiled resizing uses the total displacement from the old rectangle.
+        // Floating drags use the work area, independent of tiling margins.
+        if !layout.floating_active() {
+            state.finish_window_drag();
+        }
         let output_ids: Vec<_> = state.scene.output_ids().cloned().collect();
         for output in output_ids {
             state.resize_output(&output);
         }
     }
-    let overview = state.scene.overview.options != config.overview;
-    state.scene.overview.options = config.overview;
     let mut style = false;
     if state.scene.windows.rules != config.windows {
         state.scene.windows.rules = config.windows;
@@ -62,9 +69,16 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
             style |= state.scene.windows.refresh_policy(id, floating);
         }
     }
-    if reflow || style || overview {
+    if reflow || style {
         state.invalidate_scene();
         state.request_redraw();
+    } else {
+        if workspaces {
+            state.desktop_changed();
+        }
+        if overview || (workspaces && state.scene.overview.visible()) {
+            state.redraw_active_placement();
+        }
     }
     Ok(())
 }
@@ -89,6 +103,51 @@ mod tests {
         apply_config(state, config).unwrap();
         assert_eq!(keyboard.repeat_info().1, 425);
         assert!(keyboard.modifier_state().caps_lock);
+    }
+
+    #[test]
+    fn reloading_future_preferences_keeps_a_resize_but_new_margins_end_it() {
+        use smithay::backend::input::ButtonState;
+        let (mut server, mut app, _) = Server::new();
+        app.editor(&mut server);
+        let state = &mut server.nagi;
+        let now = InputTime::now();
+        let logo = Keycode::from(133u32);
+        let root = state.keyboard_root_surface().unwrap();
+        let point = state
+            .scene
+            .surface_mapping(&root)
+            .unwrap()
+            .global((90., 32.).into());
+        state.pointer_absolute(now, point);
+        state.process_keyboard_event(logo, KeyState::Pressed, now);
+        state.pointer_button(0x111, ButtonState::Pressed, now);
+        assert!(state.resizing());
+        let preferences = || {
+            config::Config::for_test(
+                "layout { animation-duration-ms 0; preset-column-widths 300 500; }",
+            )
+        };
+        let initial = state.scene.layout.active_width().unwrap();
+        state.finish_frame(
+            std::time::Instant::now(),
+            &server.output,
+            &crate::protocol::ime::tests::presented(&root),
+            None,
+        );
+        apply_config(state, preferences()).unwrap();
+        assert!(state.scanout_settled(&server.output));
+        state.pointer_absolute(now, (point.x + 20., point.y).into());
+        assert_ne!(state.scene.layout.active_width().unwrap(), initial);
+        let mut margins = preferences();
+        margins.layout.gaps += 10;
+        apply_config(state, margins).unwrap();
+        assert!(!state.resizing());
+        let reflowed = state.scene.layout.active_width();
+        state.pointer_absolute(now, (point.x + 80., point.y).into());
+        state.pointer_button(0x111, ButtonState::Released, now);
+        state.process_keyboard_event(logo, KeyState::Released, now);
+        assert_eq!(state.scene.layout.active_width(), reflowed);
     }
 
     #[test]
