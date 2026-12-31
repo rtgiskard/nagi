@@ -3,6 +3,7 @@ use crate::{config::Config, protocol::ClientState, state::Nagi};
 use smithay::{
     reexports::{
         calloop::EventLoop,
+        rustix::net::{Shutdown, shutdown},
         wayland_server::{Client, Display, protocol::wl_surface::WlSurface},
     },
     utils::SERIAL_COUNTER,
@@ -492,6 +493,8 @@ fn disconnect_clears_only_selections_still_owned_by_that_client() {
         assert!(observer.events.ext_primary.is_some());
         device.set_selection(Some(&survivor));
         observer.sync(&mut server);
+        // Do not depend on all forked copies of this socket closing before dispatch.
+        shutdown(&owner.connection, Shutdown::Both).unwrap();
     }
     observer.sync(&mut server);
     assert!(observer.events.ext_primary.is_none());
