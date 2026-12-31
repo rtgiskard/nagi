@@ -20,8 +20,18 @@ pub(super) struct Modes {
 }
 
 impl Modes {
+    pub(super) fn effective(self) -> Option<Mode> {
+        if self.fullscreen {
+            Some(Mode::Fullscreen)
+        } else if self.maximized {
+            Some(Mode::Maximize)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn active(self) -> bool {
-        self.maximized || self.fullscreen
+        self.effective().is_some()
     }
 
     pub(super) fn size(self, layout: &crate::layout::LayoutState) -> Option<Size<i32, Logical>> {
@@ -49,11 +59,12 @@ impl Modes {
 
     pub(super) fn apply(self, state: &mut ToplevelState) -> bool {
         let mut changed = false;
-        for (flag, set) in [
-            (State::Fullscreen, self.fullscreen),
-            (State::Maximized, self.maximized && !self.fullscreen),
+        let effective = self.effective();
+        for (flag, mode) in [
+            (State::Fullscreen, Mode::Fullscreen),
+            (State::Maximized, Mode::Maximize),
         ] {
-            changed |= if set {
+            changed |= if effective == Some(mode) {
                 state.states.set(flag)
             } else {
                 state.states.unset(flag)
@@ -201,7 +212,7 @@ impl Nagi {
             });
             return true;
         }
-        if old == window.modes || (old.fullscreen && window.modes.fullscreen) {
+        if old.effective() == window.modes.effective() {
             if enable.is_some() {
                 window.toplevel().send_configure();
             }

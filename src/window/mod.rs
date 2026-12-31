@@ -133,7 +133,19 @@ impl ProjectedWindow<'_> {
     }
 }
 
+pub(crate) struct WindowStatus {
+    pub urgent: bool,
+    pub mode: Option<Mode>,
+}
+
 impl WindowState {
+    fn status(&self) -> WindowStatus {
+        WindowStatus {
+            urgent: self.urgent_since.is_some(),
+            mode: self.modes.effective(),
+        }
+    }
+
     fn toplevel(&self) -> &ToplevelSurface {
         self.window.toplevel().expect("registered xdg toplevel")
     }
@@ -186,8 +198,8 @@ impl WindowRegistry {
         self.mapped_toplevel(id).map(|top| top.wl_surface().clone())
     }
 
-    pub(crate) fn urgent(&self, id: WindowId) -> bool {
-        self.windows[&id].urgent_since.is_some()
+    pub(crate) fn status(&self, id: WindowId) -> WindowStatus {
+        self.windows[&id].status()
     }
 
     pub(crate) fn mark_urgent(&mut self, id: WindowId) -> bool {

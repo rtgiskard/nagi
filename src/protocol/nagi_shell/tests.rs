@@ -286,7 +286,7 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
     session.peer.workspaces[workspace].activate();
     session.sync(&mut nagi);
     assert_eq!(nagi.focused_window(), Some(destination));
-    assert!(nagi.scene.windows.urgent(old));
+    assert!(nagi.scene.windows.status(old).urgent);
 }
 
 #[test]
@@ -864,6 +864,45 @@ fn shell_stop_skips_already_removed_children_awaiting_destroy() {
         ws.destroy();
     }
     assert!(session.sync(&mut nagi).is_empty());
+}
+
+#[test]
+fn shell_and_inspection_report_only_the_effective_cover_mode() {
+    use toplevel::State;
+    let (mut nagi, mut session) = setup();
+    nagi.set_output(&monitor("A"));
+    session.sync(&mut nagi);
+    let (surface, buffer, top) = xdg_window(&mut nagi, &mut session);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    session.sync(&mut nagi);
+    let shell = session.peer.shell.as_ref().unwrap().clone();
+    let mut check = |expected| {
+        let inspection = shell.inspect(&session.queue.handle(), ());
+        let flags = State::Focused | expected;
+        assert!(
+            session
+                .sync(&mut nagi)
+                .contains(&Event::ToplevelState(0, flags))
+        );
+        assert!(
+            session
+                .peer
+                .inspection
+                .drain(..)
+                .any(|event| matches!(event,
+            Inspection::Toplevel {flags: WEnum::Value(actual), ..} if actual == flags))
+        );
+        inspection.destroy();
+    };
+    top.set_maximized();
+    check(State::Maximized);
+    top.set_fullscreen(None);
+    check(State::Fullscreen);
+    top.unset_fullscreen();
+    check(State::Maximized);
+    top.unset_maximized();
+    check(State::empty());
 }
 
 #[test]

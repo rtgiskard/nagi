@@ -1,7 +1,4 @@
-use super::{
-    ToplevelState,
-    nagi_inspect_v1::{ColorRole, ColumnDisplay, NagiInspectV1, Request},
-};
+use super::nagi_inspect_v1::{ColorRole, ColumnDisplay, NagiInspectV1, Request};
 use crate::{layout, state::Nagi, window::WindowRow};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 
@@ -35,12 +32,7 @@ pub(super) fn publish(nagi: &Nagi, inspection: &NagiInspectV1, serial: u32) {
 }
 
 fn publish_window(inspection: &NagiInspectV1, row: WindowRow<'_>) {
-    let mut flags = ToplevelState::empty();
-    flags.set(ToplevelState::Focused, row.focused);
-    flags.set(ToplevelState::Urgent, row.urgent);
-    flags.set(ToplevelState::Floating, row.floating);
-    flags.set(ToplevelState::Fullscreen, row.fullscreen);
-    flags.set(ToplevelState::Maximized, row.maximized);
+    let flags = super::toplevel_flags(row.status, row.focused, row.floating);
     inspection.toplevel(
         row.id.to_string(),
         flags,

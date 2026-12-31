@@ -7,9 +7,8 @@ pub(crate) struct WindowRow<'a> {
     pub column_display: Option<crate::layout::ColumnDisplay>,
     pub floating: bool,
     pub focused: bool,
-    pub fullscreen: bool,
     pub id: u64,
-    pub maximized: bool,
+    pub status: super::WindowStatus,
     pub opacity: f32,
     pub border: bool,
     pub border_width: f32,
@@ -31,7 +30,6 @@ pub(crate) struct WindowRow<'a> {
     pub tags: &'a [super::Tag],
     pub target: Option<[f64; 4]>,
     pub title: Option<&'a str>,
-    pub urgent: bool,
 }
 
 impl Nagi {
@@ -43,8 +41,8 @@ impl Nagi {
         let scene = &self.scene;
         let state = &scene.windows.windows[&entry.id];
         let size = state.geometry.unwrap().visual.size;
-        let fullscreen = scene.windows.fullscreen(entry.id);
-        let target = if state.modes.active() {
+        let status = state.status();
+        let target = if status.mode.is_some() {
             scene.visible_cover_area(entry.id)
         } else {
             entry.target
@@ -62,9 +60,8 @@ impl Nagi {
                 column_display: entry.column_display,
                 floating: entry.tile.is_none(),
                 focused: self.focused_window() == Some(entry.id),
-                fullscreen,
                 id: entry.id.0,
-                maximized: state.modes.active() && !fullscreen,
+                status,
                 opacity: state.policy.opacity,
                 border: state.policy.border.enabled,
                 border_width: state.policy.border.width,
@@ -86,7 +83,6 @@ impl Nagi {
                 tags: &state.tags,
                 target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
                 title: role.title.as_deref(),
-                urgent: state.urgent_since.is_some(),
             })
         })
     }

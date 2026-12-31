@@ -7,7 +7,7 @@ use crate::{
     output::OutputId,
     scene::Scene,
     state::Nagi,
-    window::{Mode, TagAction, WindowId},
+    window::{Mode, TagAction, WindowId, WindowStatus},
 };
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -82,6 +82,22 @@ impl Retired {
             }
         }
     }
+}
+
+fn toplevel_flags(status: WindowStatus, focused: bool, floating: bool) -> ToplevelState {
+    let mut flags = ToplevelState::empty();
+    flags.set(ToplevelState::Focused, focused);
+    flags.set(ToplevelState::Urgent, status.urgent);
+    flags.set(ToplevelState::Floating, floating);
+    flags.set(
+        ToplevelState::Fullscreen,
+        status.mode == Some(Mode::Fullscreen),
+    );
+    flags.set(
+        ToplevelState::Maximized,
+        status.mode == Some(Mode::Maximize),
+    );
+    flags
 }
 
 fn capabilities() -> Capability {
@@ -387,8 +403,8 @@ impl Subscription {
             let mut urgent = false;
             for (id, floating) in ws.members() {
                 // An opted-out toplevel still contributes to workspace urgency.
-                let window_urgent = scene.windows.urgent(id);
-                urgent |= window_urgent;
+                let status = scene.windows.status(id);
+                urgent |= status.urgent;
                 let (item, new) = match self.toplevels.entry(id) {
                     Entry::Occupied(entry) => (entry.into_mut(), false),
                     Entry::Vacant(entry) => {
@@ -415,17 +431,7 @@ impl Subscription {
                 let Some(resource) = &item.resource else {
                     continue;
                 };
-                let windows = &scene.windows;
-                let fullscreen = windows.fullscreen(id);
-                let mut flags = ToplevelState::empty();
-                flags.set(ToplevelState::Focused, focused == Some(id));
-                flags.set(ToplevelState::Urgent, window_urgent);
-                flags.set(ToplevelState::Floating, floating);
-                flags.set(ToplevelState::Fullscreen, fullscreen);
-                flags.set(
-                    ToplevelState::Maximized,
-                    !fullscreen && windows.mode_enabled(id, Mode::Maximize),
-                );
+                let flags = toplevel_flags(status, focused == Some(id), floating);
                 if new || item.state != flags {
                     resource.state(flags);
                     item.state = flags;
