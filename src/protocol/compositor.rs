@@ -26,6 +26,7 @@ use smithay::{
         },
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
+        session_lock::ExtLockSurfaceUserData,
         shell::{wlr_layer::LAYER_SURFACE_ROLE, xdg::XDG_POPUP_ROLE},
         shm::{ShmHandler, ShmState},
     },
@@ -121,6 +122,9 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
                 get_parent(child).map(|parent| (child, parent))
             });
         data.destroyed(state, client, resource);
+        if (data as &dyn Any).is::<ExtLockSurfaceUserData>() {
+            state.lock_role_destroyed();
+        }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
             state.selection_source_destroyed(source.id());
         }

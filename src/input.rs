@@ -679,8 +679,9 @@ impl Nagi {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         let time = InputTime::from_millis(0);
         for code in keyboard.pressed_keys() {
-            let serial = SERIAL_COUNTER.next_serial();
-            if self.session_lock_active() {
+            // On lock request, desktop focus can still be pending removal.
+            // Its holds must follow the same filter and grab as their presses.
+            if self.session_lock.confirmed() {
                 self.lock_key(code, KeyState::Released, time);
                 continue;
             }
@@ -688,7 +689,7 @@ impl Nagi {
                 self,
                 code,
                 KeyState::Released,
-                serial,
+                SERIAL_COUNTER.next_serial(),
                 time,
                 |state, _, _| {
                     if state.consumed_keys.contains(&code) {

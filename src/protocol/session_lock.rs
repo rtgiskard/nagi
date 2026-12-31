@@ -38,6 +38,10 @@ impl SessionLock {
         !matches!(self.phase, Phase::Unlocked)
     }
 
+    pub(crate) fn confirmed(&self) -> bool {
+        matches!(self.phase, Phase::Locked(_) | Phase::Abandoned)
+    }
+
     pub(super) fn owns_root(&self, root: &WlSurface) -> bool {
         self.surfaces
             .iter()
@@ -79,6 +83,21 @@ impl SessionLock {
         let mut outputs = state.scene.outputs().peekable();
         outputs.peek().is_some()
             && outputs.all(|output| state.output_dark(output) || self.cleared.contains(output))
+    }
+
+    // Smithay keeps the role resource private but clears the configure history
+    // on destruction, even when the wl_surface and its buffer survive.
+    fn role_alive(lock: &LockSurface) -> bool {
+        lock.alive()
+            && smithay::wayland::compositor::with_states(lock.wl_surface(), |states| {
+                let role = states
+                    .data_map
+                    .get::<smithay::wayland::session_lock::LockSurfaceData>()
+                    .unwrap()
+                    .lock()
+                    .unwrap();
+                role.last_acked.is_some() || !role.pending_configures.is_empty()
+            })
     }
 
     fn configure(output: &Output, surface: &LockSurface) {
@@ -138,22 +157,6 @@ impl Nagi {
             }
             _ => {}
         }
-        // Smithay clears the configure history on role destruction, even
-        // when the client keeps the underlying wl_surface and buffer alive.
-        if self.retain_lock_surfaces(|_, lock| {
-            lock.alive()
-                && smithay::wayland::compositor::with_states(lock.wl_surface(), |states| {
-                    let role = states
-                        .data_map
-                        .get::<smithay::wayland::session_lock::LockSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap();
-                    role.last_acked.is_some() || !role.pending_configures.is_empty()
-                })
-        }) {
-            self.request_redraw();
-        }
         let focus = self.lock_input_surface();
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         if keyboard.current_focus() != focus {
@@ -183,6 +186,14 @@ impl Nagi {
             self.block_input();
         }
         before != self.session_lock.surfaces.len()
+    }
+
+    pub(super) fn lock_role_destroyed(&mut self) {
+        // Retire before a resize can repopulate the history or a nested redraw
+        // can sample the old buffer, both possible before finish_dispatch.
+        if self.retain_lock_surfaces(|_, lock| SessionLock::role_alive(lock)) {
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn session_lock_surface_destroyed(&mut self, surface: &WlSurface) {

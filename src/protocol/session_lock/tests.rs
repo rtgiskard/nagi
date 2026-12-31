@@ -259,6 +259,36 @@ fn destroying_the_lock_role_retires_input_before_its_replacement() {
 }
 
 #[test]
+fn locking_during_dispatch_does_not_release_a_consumed_shortcut_to_the_editor() {
+    let (mut server, mut app, mut locker) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    // Super+U is consumed by the compositor; only Super reached the editor.
+    for code in [125u32, 22] {
+        server.nagi.process_keyboard_event(
+            Keycode::from(code + 8),
+            KeyState::Pressed,
+            InputTime::now(),
+        );
+    }
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [125]);
+
+    server.nagi.deferred_focus = Some(Default::default());
+    let (_lock, _) = lock(&mut locker, &mut server);
+    let pending = server.nagi.deferred_focus.take().unwrap();
+    if let Some(serial) = pending.keyboard {
+        server.nagi.restore_keyboard_root(serial);
+    }
+    app.sync(&mut server);
+    assert!(!app.events.keys.contains(&22));
+    let keyboard = server.nagi.seat.get_keyboard().unwrap();
+    assert!(keyboard.current_focus().is_none());
+    assert!(keyboard.pressed_keys().is_empty());
+}
+
+#[test]
 fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     let (mut server, mut app, mut peer) = Server::new();
     let primary = server.output.clone();
@@ -324,6 +354,18 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     assert!(app.events.keys.is_empty());
     role.destroy();
     peer.sync(&mut server);
+    // A nested redraw or resize can run before the next dispatch boundary.
+    assert!(server.nagi.session_lock_surface(&primary).is_none());
+    primary.change_current_state(
+        Some(Mode {
+            size: (1000, 750).into(),
+            ..mode
+        }),
+        None,
+        None,
+        None,
+    );
+    server.nagi.configure_lock_output(&primary);
     server.nagi.refresh_session_lock();
     assert!(server.nagi.session_lock_surface(&primary).is_none());
     assert!(
