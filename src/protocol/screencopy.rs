@@ -54,6 +54,24 @@ struct Info {
     region: Rectangle<i32, Physical>,
 }
 
+fn capture_region(
+    (x, y, w, h): (i32, i32, i32, i32),
+    scale: f64,
+    bounds: Rectangle<i32, Physical>,
+) -> Option<Rectangle<i32, Physical>> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    // Clip before narrowing client coordinates. Round shared edges, not the
+    // extent: at fractional scales two adjacent requests must meet exactly.
+    let rect =
+        Rectangle::<f64, Logical>::new((x as f64, y as f64).into(), (w as f64, h as f64).into());
+    let rect = rect.to_physical(scale).intersection(bounds.to_f64())?;
+    let start = rect.loc.to_i32_round();
+    let end = (rect.loc + rect.size.to_point()).to_i32_round();
+    Some(Rectangle::new(start, (end - start).to_size()))
+}
+
 impl Info {
     fn belongs_to(&self, output: &Output) -> bool {
         self.output.upgrade().as_ref() == Some(output)
@@ -140,18 +158,8 @@ impl Dispatch<Manager, Arc<History>> for Nagi {
             let transform = output.current_transform();
             let scale = output.current_scale().fractional_scale();
             let bounds = Rectangle::from_size(transform.transform_size(size));
-            let region = if let Some((x, y, w, h)) = region {
-                if w <= 0 || h <= 0 {
-                    return None;
-                }
-                // Clip before converting client coordinates to integer pixels.
-                let rect = Rectangle::<f64, Logical>::new(
-                    (x as f64, y as f64).into(),
-                    (w as f64, h as f64).into(),
-                );
-                rect.to_physical(scale)
-                    .intersection(bounds.to_f64())?
-                    .to_i32_round()
+            let region = if let Some(region) = region {
+                capture_region(region, scale, bounds)?
             } else {
                 bounds
             };
@@ -369,5 +377,31 @@ impl Screencopy {
             false
         });
         captures
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_regions_tile_the_output_without_gaps_or_overread() {
+        let bounds = Rectangle::from_size((5, 5).into());
+        let region = |x, y, w, h| capture_region((x, y, w, h), 1.25, bounds);
+        assert_eq!(
+            region(-1, -1, 2, 2),
+            Some(Rectangle::from_size((1, 1).into()))
+        );
+        assert_eq!(
+            region(1, 1, 1, 1),
+            Some(Rectangle::new((1, 1).into(), (2, 2).into()))
+        );
+        assert_eq!(
+            region(2, 2, i32::MAX, i32::MAX),
+            Some(Rectangle::new((3, 3).into(), (2, 2).into()))
+        );
+        assert_eq!(region(2, 2, 2, 2), region(2, 2, i32::MAX, i32::MAX));
+        assert!(region(i32::MAX, 0, 1, 1).is_none());
+        assert!(region(0, 0, 0, 1).is_none());
     }
 }
