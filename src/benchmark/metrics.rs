@@ -116,9 +116,10 @@ mod tests {
             timings.record(Duration::from_micros(micros));
         }
         let report = timings.report();
-        assert_eq!(report["p50"], 20);
-        assert_eq!(report["p95"], 40);
-        assert_eq!(report["p99"], 40);
+        let distribution = report.distribution.as_ref().unwrap();
+        assert_eq!(distribution.p50, 20);
+        assert_eq!(distribution.p95, 40);
+        assert_eq!(distribution.p99, 40);
     }
 
     #[test]
