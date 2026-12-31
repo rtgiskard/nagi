@@ -25,27 +25,35 @@ use super::client::{
     nagi_inspect_v1::{ColorRole, Event as Inspection, NagiInspectV1},
     nagi_overview_v1::{self as overview, NagiOverviewV1},
     nagi_shell_v1::{self as shell, NagiShellV1},
-    nagi_toplevel_v1::NagiToplevelV1,
+    nagi_toplevel_v1::{self as toplevel, NagiToplevelV1},
     nagi_workspace_v1::{self as workspace, NagiWorkspaceV1},
 };
 
 #[derive(Debug, PartialEq)]
 enum Event {
     Capabilities,
-    Workspace,
-    Toplevel,
-    Focus,
-    Id(String),
-    Name(String),
-    Index(i32),
-    State(workspace::State),
+    Workspace(usize),
+    Toplevel(usize),
+    Focus(usize),
+    Id(usize, String),
+    Name(usize, String),
+    Index(usize, i32),
+    State(usize, workspace::State),
+    Selected(usize, Option<usize>),
+    ToplevelId(usize, String),
+    AppId(usize, Option<String>),
+    Title(usize, Option<String>),
+    ToplevelState(usize, toplevel::State),
+    Enter(usize, usize),
+    Leave(usize, usize),
+    ToplevelRemoved(usize),
     NoFocus,
     Done(u32),
     Result(u32, Status),
     ControlRemoved,
     Overview(overview::State),
     OverviewRemoved,
-    Removed,
+    Removed(usize),
     Finished,
 }
 
@@ -53,14 +61,19 @@ enum Event {
 struct Peer {
     globals: HashMap<String, u32>,
     shell: Option<NagiShellV1>,
-    workspace: Option<NagiWorkspaceV1>,
-    toplevel: Option<NagiToplevelV1>,
+    workspaces: Vec<NagiWorkspaceV1>,
+    toplevels: Vec<NagiToplevelV1>,
+    delay_destroy: bool,
     events: Vec<Event>,
     inspection: Vec<Inspection>,
 }
 
+// Announcement order distinguishes successive proxies for the same desktop ID.
+fn object<T: PartialEq>(objects: &[T], resource: &T) -> usize {
+    objects.iter().position(|item| item == resource).unwrap()
+}
+
 delegate_noop!(Peer: ignore wl_callback::WlCallback);
-delegate_noop!(Peer: ignore NagiToplevelV1);
 delegate_noop!(Peer: ignore wl_compositor::WlCompositor);
 delegate_noop!(Peer: ignore wl_surface::WlSurface);
 delegate_noop!(Peer: ignore wl_shm::WlShm);
@@ -131,19 +144,16 @@ impl Dispatch<NagiShellV1, ()> for Peer {
                 Event::Capabilities
             }
             shell::Event::Workspace { workspace } => {
-                assert!(peer.workspace.replace(workspace).is_none());
-                Event::Workspace
+                peer.workspaces.push(workspace);
+                Event::Workspace(peer.workspaces.len() - 1)
             }
             shell::Event::Toplevel { toplevel } => {
-                assert!(peer.toplevel.replace(toplevel).is_none());
-                Event::Toplevel
+                peer.toplevels.push(toplevel);
+                Event::Toplevel(peer.toplevels.len() - 1)
             }
             shell::Event::Focus {
                 toplevel: Some(top),
-            } => {
-                assert_eq!(peer.toplevel.as_ref(), Some(&top));
-                Event::Focus
-            }
+            } => Event::Focus(object(&peer.toplevels, &top)),
             shell::Event::Focus { toplevel: None } => Event::NoFocus,
             shell::Event::Done { serial } => Event::Done(serial),
             shell::Event::Finished => Event::Finished,
@@ -233,7 +243,7 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
         session.sync(&mut nagi),
         [
             Event::OverviewRemoved,
-            Event::Removed,
+            Event::Removed(0),
             Event::Done(5),
             Event::Finished
         ]
@@ -268,21 +278,59 @@ impl Dispatch<NagiWorkspaceV1, ()> for Peer {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        assert_eq!(peer.workspace.as_ref(), Some(resource));
-        let removed = matches!(event, workspace::Event::Removed);
+        let ws = object(&peer.workspaces, resource);
         peer.events.push(match event {
-            workspace::Event::Id { identifier } => Event::Id(identifier),
-            workspace::Event::Name { name } => Event::Name(name),
-            workspace::Event::Index { index } => Event::Index(index),
+            workspace::Event::Id { identifier } => Event::Id(ws, identifier),
+            workspace::Event::Name { name } => Event::Name(ws, name),
+            workspace::Event::Index { index } => Event::Index(ws, index),
             workspace::Event::State {
                 flags: WEnum::Value(flags),
-            } => Event::State(flags),
-            workspace::Event::Removed => Event::Removed,
+            } => Event::State(ws, flags),
+            workspace::Event::Selected { toplevel } => {
+                Event::Selected(ws, toplevel.map(|top| object(&peer.toplevels, &top)))
+            }
+            workspace::Event::Removed => {
+                if !peer.delay_destroy {
+                    resource.destroy();
+                }
+                Event::Removed(ws)
+            }
             other => panic!("unexpected workspace event {other:?}"),
         });
-        if removed {
-            resource.destroy();
-        }
+    }
+}
+
+impl Dispatch<NagiToplevelV1, ()> for Peer {
+    fn event(
+        peer: &mut Self,
+        resource: &NagiToplevelV1,
+        event: toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let top = object(&peer.toplevels, resource);
+        peer.events.push(match event {
+            toplevel::Event::Id { identifier } => Event::ToplevelId(top, identifier),
+            toplevel::Event::AppId { app_id } => Event::AppId(top, app_id),
+            toplevel::Event::Title { title } => Event::Title(top, title),
+            toplevel::Event::State {
+                flags: WEnum::Value(flags),
+            } => Event::ToplevelState(top, flags),
+            toplevel::Event::WorkspaceEnter { workspace } => {
+                Event::Enter(top, object(&peer.workspaces, &workspace))
+            }
+            toplevel::Event::WorkspaceLeave { workspace } => {
+                Event::Leave(top, object(&peer.workspaces, &workspace))
+            }
+            toplevel::Event::Removed => {
+                if !peer.delay_destroy {
+                    resource.destroy();
+                }
+                Event::ToplevelRemoved(top)
+            }
+            other => panic!("unexpected toplevel event {other:?}"),
+        });
     }
 }
 
@@ -358,11 +406,11 @@ fn shell_workspace_object_survives_reorder() {
         session.sync(&mut nagi),
         [
             Event::Capabilities,
-            Event::Workspace,
-            Event::Id(first.0.to_string()),
-            Event::Name("1".into()),
-            Event::Index(1),
-            Event::State(workspace::State::Active),
+            Event::Workspace(0),
+            Event::Id(0, first.0.to_string()),
+            Event::Name(0, "1".into()),
+            Event::Index(0, 1),
+            Event::State(0, workspace::State::Active),
             Event::NoFocus,
             Event::Done(1),
         ]
@@ -379,24 +427,22 @@ fn shell_workspace_object_survives_reorder() {
     assert!(layout.move_workspace(false));
     let moved = layout.workspaces().find(|ws| ws.id == first).unwrap();
     let sub = &mut nagi.nagi_shell.subscriptions[0];
-    assert!(
-        sub.publish_workspace(&session.display.handle(), &session.client, moved, false)
-            .unwrap()
-    );
+    sub.publish_workspace(&session.display.handle(), &session.client, moved, false)
+        .unwrap();
     sub.done();
     assert_eq!(
         session.sync(&mut nagi),
         [
-            Event::Name("2".into()),
-            Event::Index(2),
-            Event::State(workspace::State::Hidden),
+            Event::Name(0, "2".into()),
+            Event::Index(0, 2),
+            Event::State(0, workspace::State::Hidden),
             Event::Done(3),
         ]
     );
     session.peer.shell.as_ref().unwrap().stop();
     assert_eq!(
         session.sync(&mut nagi),
-        [Event::Removed, Event::Done(4), Event::Finished]
+        [Event::Removed(0), Event::Done(4), Event::Finished]
     );
 }
 
@@ -415,6 +461,142 @@ fn shell_drag_sampling_waits_for_redraw_boundary() {
 
     nagi.nagi_shell.flush_drag();
     assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
+}
+
+fn xdg_window(
+    nagi: &mut Nagi,
+    session: &mut Session,
+) -> (wl_surface::WlSurface, wl_buffer::WlBuffer) {
+    let queue = session.queue.handle();
+    let surface = session
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&queue, ());
+    let xdg = session
+        .bind::<XdgWmBase>()
+        .get_xdg_surface(&surface, &queue, ());
+    let top = xdg.get_toplevel(&queue, ());
+    top.set_app_id("test.app".into());
+    surface.commit();
+    session.sync(nagi);
+    let file = memfd_create("shell-test", MemfdFlags::CLOEXEC).unwrap();
+    ftruncate(&file, 128 * 64 * 4).unwrap();
+    let pool = session
+        .bind::<wl_shm::WlShm>()
+        .create_pool(file.as_fd(), 128 * 64 * 4, &queue, ());
+    let buffer = pool.create_buffer(0, 128, 64, 512, wl_shm::Format::Argb8888, &queue, ());
+    pool.destroy();
+    (surface, buffer)
+}
+
+fn unmap_with_pending_destroy(
+    nagi: &mut Nagi,
+    session: &mut Session,
+) -> (wl_surface::WlSurface, wl_buffer::WlBuffer, String, String) {
+    nagi.scene.layout.empty_above_first = true;
+    nagi.scene.layout.set_viewport((800., 600.).into());
+    session.peer.delay_destroy = true;
+    session.sync(nagi);
+    let (surface, buffer) = xdg_window(nagi, session);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    let mapped = session.sync(nagi);
+    let leading = nagi
+        .scene
+        .layout
+        .workspaces()
+        .next()
+        .unwrap()
+        .id
+        .0
+        .to_string();
+    let window = nagi.scene.layout.focused_window().unwrap().to_string();
+    assert!(mapped.contains(&Event::Id(1, leading.clone())));
+    assert!(mapped.contains(&Event::Index(1, 1)));
+    assert!(mapped.contains(&Event::ToplevelId(0, window.clone())));
+    assert!(mapped.contains(&Event::Enter(0, 0)));
+    assert!(mapped.contains(&Event::Selected(0, Some(0))));
+    assert!(mapped.contains(&Event::Focus(0)));
+
+    surface.attach(None, 0, 0);
+    surface.commit();
+    let unmapped = session.sync(nagi);
+    assert!(unmapped.contains(&Event::Selected(0, None)));
+    assert!(unmapped.contains(&Event::NoFocus));
+    assert!(unmapped.contains(&Event::ToplevelRemoved(0)));
+    assert!(unmapped.contains(&Event::Removed(1)));
+    assert!(matches!(unmapped.last(), Some(Event::Done(_))));
+    (surface, buffer, leading, window)
+}
+
+#[test]
+fn shell_remap_replaces_removed_proxies_before_destroy() {
+    let (mut nagi, mut session) = setup();
+    let (surface, buffer, leading, window) = unmap_with_pending_destroy(&mut nagi, &mut session);
+    // Start another configure cycle without replacing the XDG role.
+    surface.commit();
+    session.sync(&mut nagi);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    let remapped = session.sync(&mut nagi);
+    assert!(remapped.contains(&Event::Workspace(2)));
+    assert!(remapped.contains(&Event::Id(2, leading)));
+    assert!(remapped.contains(&Event::Index(2, 1)));
+    assert!(remapped.contains(&Event::Toplevel(1)));
+    assert!(remapped.contains(&Event::ToplevelId(1, window)));
+    assert!(remapped.contains(&Event::ToplevelState(1, toplevel::State::Focused)));
+    let links = remapped.iter().filter(|event| {
+        matches!(
+            event,
+            Event::Enter(..)
+                | Event::Leave(..)
+                | Event::Selected(..)
+                | Event::Focus(_)
+                | Event::NoFocus
+        )
+    });
+    assert!(
+        links.eq([
+            &Event::Enter(1, 0),
+            &Event::Selected(0, Some(1)),
+            &Event::Focus(1)
+        ]),
+        "{remapped:?}"
+    );
+    assert!(matches!(remapped.last(), Some(Event::Done(_))));
+
+    // Neither stale requests nor late destructors may target the replacements.
+    session.peer.workspaces[1].activate();
+    assert!(session.sync(&mut nagi).is_empty());
+    session.peer.workspaces[2].activate();
+    assert!(session.sync(&mut nagi).contains(&Event::NoFocus));
+    session.peer.toplevels[0].activate();
+    assert!(session.sync(&mut nagi).is_empty());
+    session.peer.workspaces[1].destroy();
+    session.peer.toplevels[0].destroy();
+    session.peer.toplevels[1].activate();
+    let focused = session.sync(&mut nagi);
+    assert!(focused.contains(&Event::Focus(1)));
+    assert!(focused.contains(&Event::State(2, workspace::State::Hidden)));
+}
+
+#[test]
+fn shell_stop_skips_already_removed_children_awaiting_destroy() {
+    let (mut nagi, mut session) = setup();
+    unmap_with_pending_destroy(&mut nagi, &mut session);
+    session.peer.shell.as_ref().unwrap().stop();
+    let stopped = session.sync(&mut nagi);
+    assert!(
+        matches!(
+            stopped.as_slice(),
+            [Event::Removed(0), Event::Done(_), Event::Finished]
+        ),
+        "{stopped:?}"
+    );
+    session.peer.toplevels[0].destroy();
+    for ws in &session.peer.workspaces {
+        ws.destroy();
+    }
+    assert!(session.sync(&mut nagi).is_empty());
 }
 
 #[test]
@@ -446,24 +628,8 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
 
     // Retire the core workspace before mapping a real XDG window. Inspection
     // must still describe it and resolve its selection without a live proxy.
-    session.peer.workspace.take().unwrap().destroy();
-    let surface = session
-        .bind::<wl_compositor::WlCompositor>()
-        .create_surface(&queue, ());
-    let xdg = session
-        .bind::<XdgWmBase>()
-        .get_xdg_surface(&surface, &queue, ());
-    let top = xdg.get_toplevel(&queue, ());
-    top.set_app_id("test.app".into());
-    surface.commit();
-    session.sync(&mut nagi);
-    let file = memfd_create("inspection", MemfdFlags::CLOEXEC).unwrap();
-    ftruncate(&file, 128 * 64 * 4).unwrap();
-    let pool = session
-        .bind::<wl_shm::WlShm>()
-        .create_pool(file.as_fd(), 128 * 64 * 4, &queue, ());
-    let buffer = pool.create_buffer(0, 128, 64, 512, wl_shm::Format::Argb8888, &queue, ());
-    pool.destroy();
+    session.peer.workspaces[0].destroy();
+    let (surface, buffer) = xdg_window(&mut nagi, &mut session);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     session.sync(&mut nagi);
@@ -622,7 +788,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
         [
             Event::Result(42, NotApplied),
             Event::ControlRemoved,
-            Event::Removed,
+            Event::Removed(0),
             Event::Done(2),
             Event::Finished,
         ]

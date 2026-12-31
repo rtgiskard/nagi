@@ -7,6 +7,10 @@
       by done. Subsequent batches contain only changes. Clients publish state
       only at done. Requests require the corresponding capability and do not
       imply that the requested change will take place.
+      When desktop subscriptions are full, a root may advertise only control,
+      inspection, overview and (on DRM) diagnostics. In this case the initial
+      done follows capabilities without desktop objects or focus. Check for
+      workspaces before waiting for incremental desktop batches.
     </description>
     <enum name="capability" bitfield="true">
       <entry name="workspaces" value="0x01"/>

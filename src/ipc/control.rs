@@ -11,7 +11,6 @@ use crate::{
     },
     window,
 };
-use std::ffi::OsStr;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 // Each invocation owns a fresh control object and sends exactly one request.
@@ -159,12 +158,12 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
     })
 }
 
-pub(super) fn send(display: &OsStr, request: Request<'_>) -> Result<bool> {
+pub(super) fn send(request: Request<'_>) -> Result<bool> {
     let mut required = Capability::Control;
     if matches!(request, Request::SetOverview { .. }) {
         required |= Capability::Overview;
     }
-    let (mut client, mut queue) = Client::connect(display, required, None)?;
+    let (mut client, mut queue) = Client::connect(required, None)?;
     let control = client.shell().control(&queue.handle(), ());
     // Never retry an unacknowledged action: it may already have taken effect.
     control.send_request(request)?;

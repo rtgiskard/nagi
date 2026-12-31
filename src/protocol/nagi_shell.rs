@@ -9,10 +9,10 @@ use crate::{
     window::{Mode, TagAction, WindowId},
 };
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use wayland_server::{
     self, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
-    backend::{ClientId, GlobalId, InvalidId},
+    backend::{ClientId, GlobalId, InvalidId, ObjectId},
     protocol::wl_output,
 };
 
@@ -54,6 +54,34 @@ use nagi_toplevel_v1::State as ToplevelState;
 use nagi_workspace_v1::State as WorkspaceState;
 
 const MAX_SUBSCRIPTIONS: usize = 16;
+const MAX_ROOTS: usize = MAX_SUBSCRIPTIONS + 8;
+const MAX_RETIRED: usize = 4096;
+
+// Removed children can outlive their root and a new mapping of the same
+// logical ID. Wire numbers are unique within one client until destroyed(),
+// which releases the number before it can be reused.
+#[derive(Default)]
+struct Retired(HashMap<ClientId, HashSet<u32>>);
+
+impl Retired {
+    fn add(&mut self, shell: &NagiShellV1, client: &Client, id: ObjectId) {
+        let children = self.0.entry(client.id()).or_default();
+        if children.len() == MAX_RETIRED {
+            shell.post_error(0u32, "too many removed shell objects awaiting destroy");
+        } else {
+            children.insert(id.protocol_id());
+        }
+    }
+
+    fn release(&mut self, client: ClientId, id: ObjectId) {
+        if let Entry::Occupied(mut entry) = self.0.entry(client) {
+            entry.get_mut().remove(&id.protocol_id());
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+}
 
 fn capabilities() -> Capability {
     Capability::Workspaces
@@ -71,12 +99,27 @@ fn capabilities() -> Capability {
 #[derive(Default)]
 pub(crate) struct Shell {
     subscriptions: Vec<Subscription>,
+    retired: Retired,
     measurement: Option<diagnostics::Measurement>,
     pending: bool,
     drag_pending: bool,
 }
 
 impl Shell {
+    pub(super) fn metadata_changed(&mut self, id: WindowId) {
+        let mut known = false;
+        for sub in &mut self.subscriptions {
+            if let Some(item) = sub.toplevels.get_mut(&id) {
+                item.metadata_dirty = true;
+                known = true;
+            }
+        }
+        // An unmapped window will publish current metadata on its first map.
+        if known {
+            self.changed();
+        }
+    }
+
     pub(crate) fn changed(&mut self) {
         if !self.subscriptions.is_empty() {
             self.pending = true;
@@ -110,6 +153,7 @@ impl Shell {
 
 struct Subscription {
     shell: NagiShellV1,
+    desktop: bool,
     control: Option<NagiControlV1>,
     inspection: Option<NagiInspectV1>,
     diagnostics: Option<NagiDiagnosticsV1>,
@@ -122,11 +166,9 @@ struct Subscription {
     toplevels: HashMap<WindowId, Toplevel>,
 }
 
-// A desktop object removed from the scene stays retired until the client
-// destroys its resource. It must not be recreated or referenced on the next change.
+// A missing resource means the client opted out of this still-live object.
 struct Workspace {
     resource: Option<NagiWorkspaceV1>,
-    retired: bool,
     seen: bool,
     index: usize,
     state: WorkspaceState,
@@ -135,10 +177,10 @@ struct Workspace {
 
 struct Toplevel {
     resource: Option<NagiToplevelV1>,
-    retired: bool,
     seen: bool,
     workspace: Option<WorkspaceId>,
     state: ToplevelState,
+    metadata_dirty: bool,
     app_id: Option<String>,
     title: Option<String>,
 }
@@ -147,13 +189,13 @@ impl Subscription {
     fn workspace_active(&self, id: &WorkspaceId, resource: &NagiWorkspaceV1) -> bool {
         self.workspaces
             .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource) && !item.retired)
+            .is_some_and(|item| item.resource.as_ref() == Some(resource))
     }
 
     fn toplevel_active(&self, id: &WindowId, resource: &NagiToplevelV1) -> bool {
         self.toplevels
             .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource) && !item.retired)
+            .is_some_and(|item| item.resource.as_ref() == Some(resource))
     }
 
     fn done(&mut self) {
@@ -167,7 +209,7 @@ impl Subscription {
         client: &Client,
         ws: WorkspaceView<'_>,
         urgent: bool,
-    ) -> Result<bool, InvalidId> {
+    ) -> Result<(), InvalidId> {
         let item = match self.workspaces.entry(ws.id) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -180,7 +222,6 @@ impl Subscription {
                 resource.id(ws.id.0.to_string());
                 entry.insert(Workspace {
                     resource: Some(resource),
-                    retired: false,
                     seen: false,
                     index: 0,
                     state: WorkspaceState::empty(),
@@ -188,12 +229,9 @@ impl Subscription {
                 })
             }
         };
-        if item.retired {
-            return Ok(false);
-        }
         item.seen = true;
         let Some(resource) = &item.resource else {
-            return Ok(false);
+            return Ok(());
         };
         let mut flags = if ws.active {
             WorkspaceState::Active
@@ -201,19 +239,16 @@ impl Subscription {
             WorkspaceState::Hidden
         };
         flags.set(WorkspaceState::Urgent, urgent);
-        let mut changed = false;
         if item.index != ws.index {
             resource.name(ws.index.to_string());
             resource.index(ws.index as i32);
             item.index = ws.index;
-            changed = true;
         }
         if item.state != flags {
             resource.state(flags);
             item.state = flags;
-            changed = true;
         }
-        Ok(changed)
+        Ok(())
     }
 
     fn publish(
@@ -222,12 +257,11 @@ impl Subscription {
         client: &Client,
         scene: &Scene,
         focused: Option<WindowId>,
-        force_done: bool,
+        retired: &mut Retired,
     ) -> Result<(), InvalidId> {
-        let mut changed = false;
         for ws in scene.layout.workspaces() {
             let urgent = ws.members().any(|(id, _)| scene.windows.urgent(id));
-            changed |= self.publish_workspace(display, client, ws, urgent)?;
+            self.publish_workspace(display, client, ws, urgent)?;
         }
 
         for ws in scene.layout.workspaces() {
@@ -244,49 +278,39 @@ impl Subscription {
                         resource.id(id.to_string());
                         let item = entry.insert(Toplevel {
                             resource: Some(resource),
-                            retired: false,
                             seen: false,
                             workspace: None,
                             state: ToplevelState::empty(),
+                            metadata_dirty: false,
                             app_id: None,
                             title: None,
                         });
                         (item, true)
                     }
                 };
-                if item.retired {
-                    continue;
-                }
                 item.seen = true;
                 let Some(resource) = &item.resource else {
                     continue;
                 };
                 let windows = &scene.windows;
-                let surface = windows.get(id).toplevel().expect("mapped xdg toplevel");
-                let (app_changed, title_changed) = with_states(surface.wl_surface(), |states| {
-                    let role = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .expect("xdg toplevel data")
-                        .lock()
-                        .unwrap();
-                    let app_changed = new || item.app_id.as_deref() != role.app_id.as_deref();
-                    let title_changed = new || item.title.as_deref() != role.title.as_deref();
-                    if app_changed {
-                        item.app_id = role.app_id.clone();
-                    }
-                    if title_changed {
-                        item.title = role.title.clone();
-                    }
-                    (app_changed, title_changed)
-                });
-                if app_changed {
-                    resource.app_id(item.app_id.clone());
-                    changed = true;
-                }
-                if title_changed {
-                    resource.title(item.title.clone());
-                    changed = true;
+                if new || std::mem::take(&mut item.metadata_dirty) {
+                    let surface = windows.get(id).toplevel().expect("mapped xdg toplevel");
+                    with_states(surface.wl_surface(), |states| {
+                        let role = states
+                            .data_map
+                            .get::<XdgToplevelSurfaceData>()
+                            .unwrap()
+                            .lock()
+                            .unwrap();
+                        if new || item.app_id != role.app_id {
+                            item.app_id.clone_from(&role.app_id);
+                            resource.app_id(item.app_id.clone());
+                        }
+                        if new || item.title != role.title {
+                            item.title.clone_from(&role.title);
+                            resource.title(item.title.clone());
+                        }
+                    });
                 }
                 let fullscreen = windows.fullscreen(id);
                 let mut flags = ToplevelState::empty();
@@ -301,18 +325,15 @@ impl Subscription {
                 if new || item.state != flags {
                     resource.state(flags);
                     item.state = flags;
-                    changed = true;
                 }
                 if item.workspace != Some(ws.id) {
                     if let Some(old) = item.workspace
                         && let Some(old) = &self.workspaces[&old].resource
                     {
                         resource.workspace_leave(old);
-                        changed = true;
                     }
                     if let Some(next) = &self.workspaces[&ws.id].resource {
                         resource.workspace_enter(next);
-                        changed = true;
                     }
                     item.workspace = Some(ws.id);
                 }
@@ -332,43 +353,30 @@ impl Subscription {
                     resource.selected(selected_resource);
                 }
                 item.selected = selected;
-                changed = true;
             }
         }
 
         // Keep old workspace resources through all leaves, even if a move
         // removes the source workspace in this same batch.
         self.toplevels.retain(|_, item| {
-            let live = std::mem::take(&mut item.seen);
-            if live {
+            if std::mem::take(&mut item.seen) {
                 return true;
             }
             if let Some(resource) = &item.resource {
-                if !item.retired {
-                    resource.removed();
-                    item.retired = true;
-                    changed = true;
-                }
-                true
-            } else {
-                false
+                resource.removed();
+                retired.add(&self.shell, client, Resource::id(resource));
             }
+            false
         });
         self.workspaces.retain(|_, item| {
-            let live = std::mem::take(&mut item.seen);
-            if live {
+            if std::mem::take(&mut item.seen) {
                 return true;
             }
             if let Some(resource) = &item.resource {
-                if !item.retired {
-                    resource.removed();
-                    item.retired = true;
-                    changed = true;
-                }
-                true
-            } else {
-                false
+                resource.removed();
+                retired.add(&self.shell, client, Resource::id(resource));
             }
+            false
         });
         let focus =
             focused.filter(|id| self.toplevels.get(id).is_some_and(|t| t.resource.is_some()));
@@ -376,18 +384,15 @@ impl Subscription {
             self.shell
                 .focus(focus.and_then(|id| self.toplevels[&id].resource.as_ref()));
             self.focus = focus;
-            changed = true;
         }
         // A pending publication is also a valid empty batch. This keeps the
         // shell done barrier aligned with catalog-only redraw samples used by
         // the inspection-backed event stream.
-        if changed || force_done {
-            self.done();
-        }
+        self.done();
         Ok(())
     }
 
-    fn finish(mut self) {
+    fn finish(mut self, client: &Client, retired: &mut Retired) {
         if let Some(control) = self.control.take() {
             control.removed();
         }
@@ -402,9 +407,11 @@ impl Subscription {
         }
         for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
             item.removed();
+            retired.add(&self.shell, client, Resource::id(item));
         }
         for item in self.workspaces.values().filter_map(|w| w.resource.as_ref()) {
             item.removed();
+            retired.add(&self.shell, client, Resource::id(item));
         }
         self.done();
         self.shell.finished();
@@ -439,32 +446,39 @@ impl Nagi {
             return;
         }
         let focused = self.focused_window();
-        let subscriptions = std::mem::take(&mut self.nagi_shell.subscriptions);
-        let mut retained = Vec::with_capacity(subscriptions.len());
-        for mut sub in subscriptions {
-            let overview_state = if self.scene.overview.open() {
-                OverviewState::Open
-            } else {
-                OverviewState::Closed
-            };
+        let overview_state = if self.scene.overview.open() {
+            OverviewState::Open
+        } else {
+            OverviewState::Closed
+        };
+        for i in (0..self.nagi_shell.subscriptions.len()).rev() {
+            let sub = &mut self.nagi_shell.subscriptions[i];
             if let Some(overview) = &sub.overview
                 && sub.overview_state != Some(overview_state)
             {
                 overview.state(overview_state);
                 sub.overview_state = Some(overview_state);
+                if !sub.desktop {
+                    sub.done();
+                }
             }
-            let published = sub.shell.client().is_some_and(|client| {
-                sub.publish(&self.display_handle, &client, &self.scene, focused, true)
+            if sub.desktop
+                && !sub.shell.client().is_some_and(|client| {
+                    sub.publish(
+                        &self.display_handle,
+                        &client,
+                        &self.scene,
+                        focused,
+                        &mut self.nagi_shell.retired,
+                    )
                     .is_ok()
-            });
-            if published {
-                retained.push(sub);
-            } else {
+                })
+            {
+                let sub = self.nagi_shell.subscriptions.swap_remove(i);
                 diagnostics::cancel(self, sub.diagnostics.as_ref());
                 sub.cancel(&self.display_handle);
             }
         }
-        self.nagi_shell.subscriptions = retained;
     }
 }
 
@@ -479,7 +493,7 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
     ) {
         let shell = data_init.init(resource, ());
         let subscriptions = &state.nagi_shell.subscriptions;
-        if subscriptions.len() >= MAX_SUBSCRIPTIONS
+        if subscriptions.len() >= MAX_ROOTS
             || subscriptions
                 .iter()
                 .any(|s| s.shell.id().same_client_as(&shell.id()))
@@ -487,11 +501,18 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             shell.post_error(0u32, "shell subscription limit reached");
             return;
         }
-        let mut flags = capabilities();
+        // Keep short requests usable even when every desktop stream is taken.
+        let desktop = subscriptions.iter().filter(|sub| sub.desktop).count() < MAX_SUBSCRIPTIONS;
+        let mut flags = if desktop {
+            capabilities()
+        } else {
+            Capability::Control | Capability::Inspection | Capability::Overview
+        };
         flags.set(Capability::Diagnostics, state.direct_session());
         shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
+            desktop,
             control: None,
             inspection: None,
             diagnostics: None,
@@ -503,19 +524,29 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             workspaces: HashMap::new(),
             toplevels: HashMap::new(),
         };
-        if sub
-            .publish(display, client, &state.scene, state.focused_window(), true)
-            .is_ok()
+        if !desktop {
+            sub.done();
+        } else if sub
+            .publish(
+                display,
+                client,
+                &state.scene,
+                state.focused_window(),
+                &mut state.nagi_shell.retired,
+            )
+            .is_err()
         {
-            state.nagi_shell.subscriptions.push(sub);
+            sub.cancel(display);
+            return;
         }
+        state.nagi_shell.subscriptions.push(sub);
     }
 }
 
 impl Dispatch<NagiShellV1, ()> for Nagi {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         shell: &NagiShellV1,
         request: nagi_shell_v1::Request,
         _: &(),
@@ -586,7 +617,7 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
             nagi_shell_v1::Request::Stop => {
                 if let Some(sub) = state.nagi_shell.remove(shell) {
                     diagnostics::cancel(state, sub.diagnostics.as_ref());
-                    sub.finish();
+                    sub.finish(client, &mut state.nagi_shell.retired);
                 }
             }
             nagi_shell_v1::Request::Overview { overview } => {
@@ -936,6 +967,12 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
 }
 
 impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
+    fn destroyed(state: &mut Self, client: ClientId, resource: &NagiWorkspaceV1, _: &WorkspaceId) {
+        state
+            .nagi_shell
+            .retired
+            .release(client, Resource::id(resource));
+    }
     fn request(
         state: &mut Self,
         _: &Client,
@@ -962,7 +999,7 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                     .find(|w| w.id == *id)
                     .map(|w| w.index);
                 if let Some(index) = index {
-                    state.execute_action(Action::Workspace {
+                    state.apply_control(Action::Workspace {
                         target: WorkspaceTarget::Index(index.try_into().unwrap()),
                         transfer: Transfer::Focus,
                     });
@@ -983,6 +1020,12 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
 }
 
 impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
+    fn destroyed(state: &mut Self, client: ClientId, resource: &NagiToplevelV1, _: &WindowId) {
+        state
+            .nagi_shell
+            .retired
+            .release(client, Resource::id(resource));
+    }
     fn request(
         state: &mut Self,
         _: &Client,
@@ -1000,7 +1043,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                     .iter()
                     .any(|sub| sub.toplevel_active(id, resource));
                 if active {
-                    state.execute_action(Action::FocusWindow(WindowTarget::Id(*id)));
+                    state.apply_control(Action::FocusWindow(WindowTarget::Id(*id)));
                 }
             }
             nagi_toplevel_v1::Request::Close => {
@@ -1019,7 +1062,24 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                         && item.resource.as_ref() == Some(resource)
                     {
                         item.resource = None;
-                        state.nagi_shell.pending = true;
+                        // A local opt-out is not a desktop change. Clear only
+                        // references this client has already seen.
+                        let mut changed = false;
+                        if let Some(ws) = item.workspace.and_then(|ws| sub.workspaces.get(&ws))
+                            && ws.selected == Some(*id)
+                            && let Some(resource) = &ws.resource
+                        {
+                            resource.selected(None);
+                            changed = true;
+                        }
+                        if sub.focus == Some(*id) {
+                            sub.focus = None;
+                            sub.shell.focus(None);
+                            changed = true;
+                        }
+                        if changed {
+                            sub.done();
+                        }
                         break;
                     }
                 }

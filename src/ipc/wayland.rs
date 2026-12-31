@@ -12,9 +12,7 @@ use smithay::reexports::rustix::{
     net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with},
 };
 use std::{
-    env,
-    ffi::OsStr,
-    io,
+    env, io,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -27,11 +25,11 @@ use wayland_client::{
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-fn connection(display: &OsStr) -> Result<Connection> {
+fn connection() -> Result<Connection> {
     if env::var_os("WAYLAND_SOCKET").is_some() {
         return Ok(Connection::connect_to_env()?);
     }
-    let mut path = PathBuf::from(display);
+    let mut path = PathBuf::from(env::var_os("WAYLAND_DISPLAY").ok_or("set WAYLAND_DISPLAY")?);
     if !path.is_absolute() {
         let dir = env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
         path = PathBuf::from(dir).join(path);
@@ -59,12 +57,8 @@ pub(super) struct Client<T> {
 }
 
 impl<T: 'static> Client<T> {
-    pub(super) fn connect(
-        display: &OsStr,
-        capability: Capability,
-        data: T,
-    ) -> Result<(Self, EventQueue<Self>)> {
-        let conn = connection(display)?;
+    pub(super) fn connect(capability: Capability, data: T) -> Result<(Self, EventQueue<Self>)> {
+        let conn = connection()?;
         let mut queue = conn.new_event_queue();
         let handle = queue.handle();
         conn.display().get_registry(&handle, ());
@@ -78,6 +72,11 @@ impl<T: 'static> Client<T> {
         };
         client.wait(&mut queue, |client| client.changed)?;
         if !client.capabilities.contains(capability) {
+            if capability.contains(Capability::Workspaces)
+                && client.capabilities.contains(Capability::Inspection)
+            {
+                return Err("desktop subscription limit reached".into());
+            }
             if capability == Capability::Diagnostics {
                 return Err("DRM session required".into());
             }

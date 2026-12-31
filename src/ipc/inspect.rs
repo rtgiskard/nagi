@@ -9,16 +9,17 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    ffi::OsStr,
     io::{self, Write},
     mem,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 
 // None selects the complete, continuously refreshed desktop snapshot.
-pub(super) fn run(display: &OsStr, query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
-    let (mut client, mut queue) =
-        Client::connect(display, Capability::Inspection, Catalog::new(query))?;
+pub(super) fn run(query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
+    let mut required = Capability::Inspection;
+    required.set(Capability::Workspaces, query.is_none());
+    let (mut client, mut queue) = Client::connect(required, Catalog::new(query))?;
+    let mut previous = None;
     loop {
         // Consume the shell barrier before requesting. Barriers arriving during
         // this inspection coalesce into one refresh after its destruction.
@@ -28,6 +29,9 @@ pub(super) fn run(display: &OsStr, query: Option<DesktopQuery>, json_out: bool) 
         let value = mem::replace(&mut client.data, Catalog::new(query)).into_value();
         if query.is_some() {
             return super::print_response(&value, json_out);
+        }
+        if previous.as_ref() == Some(&value) {
+            continue;
         }
         if json_out {
             let mut out = io::stdout().lock();
@@ -41,6 +45,7 @@ pub(super) fn run(display: &OsStr, query: Option<DesktopQuery>, json_out: bool) 
             crate::cli::print_human(&value);
             println!();
         }
+        previous = Some(value);
     }
 }
 

@@ -46,10 +46,6 @@ fn parse_query(name: &str) -> Option<DesktopQuery> {
     }
 }
 
-fn wayland_display() -> Result<std::ffi::OsString> {
-    env::var_os("WAYLAND_DISPLAY").ok_or_else(|| "set WAYLAND_DISPLAY".into())
-}
-
 pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
     let command = args.next().ok_or(HELP)?;
     let mut json_out = false;
@@ -92,7 +88,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 .transpose()?;
             let action = Action::parse(name, arg, second, wrap).ok_or(HELP)?;
             let request = control::request(action).ok_or("action is not supported by Wayland")?;
-            let applied = control::send(&wayland_display()?, request)?;
+            let applied = control::send(request)?;
             print_response(&json!({"applied": applied}), json_out)
         }
         Some("event-stream") => {
@@ -102,7 +98,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 }
                 json_out = true;
             }
-            inspect::run(&wayland_display()?, None, json_out)
+            inspect::run(None, json_out)
         }
         Some("query") => {
             let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
@@ -113,15 +109,9 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 json_out = true;
             }
             match name.as_str() {
-                "drm" => diagnostics::run(&wayland_display()?, diagnostics::Query::Drm, json_out),
-                "outputs" => {
-                    diagnostics::run(&wayland_display()?, diagnostics::Query::Outputs, json_out)
-                }
-                _ => inspect::run(
-                    &wayland_display()?,
-                    Some(parse_query(&name).ok_or(HELP)?),
-                    json_out,
-                ),
+                "drm" => diagnostics::run(diagnostics::Query::Drm, json_out),
+                "outputs" => diagnostics::run(diagnostics::Query::Outputs, json_out),
+                _ => inspect::run(Some(parse_query(&name).ok_or(HELP)?), json_out),
             }
         }
         Some("stats") => {
@@ -148,7 +138,6 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 return Err("duration must be positive".into());
             }
             diagnostics::run(
-                &wayland_display()?,
                 diagnostics::Query::Stats {
                     warmup_ms: warm as u32,
                     duration_ms: duration as u32,

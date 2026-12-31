@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::{ffi::OsStr, time::Duration};
+use std::time::Duration;
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, protocol::wl_output::Transform};
 
 #[cfg(test)]
@@ -25,9 +25,8 @@ pub(super) enum Query {
     Stats { warmup_ms: u32, duration_ms: u32 },
 }
 
-pub(super) fn run(display: &OsStr, query: Query, json_out: bool) -> Result<()> {
-    let (mut client, mut queue) =
-        Client::connect(display, Capability::Diagnostics, Reply::new(query))?;
+pub(super) fn run(query: Query, json_out: bool) -> Result<()> {
+    let (mut client, mut queue) = Client::connect(Capability::Diagnostics, Reply::new(query))?;
     let resource = client.shell().diagnostics(&queue.handle(), ());
     let mut measurement = Duration::ZERO;
     match query {

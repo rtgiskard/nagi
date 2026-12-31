@@ -67,8 +67,8 @@ impl XdgShellHandler for Nagi {
                 self.invalidate_scene();
                 self.request_redraw();
             }
+            self.nagi_shell.metadata_changed(id);
         }
-        self.desktop_changed();
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
@@ -82,8 +82,8 @@ impl XdgShellHandler for Nagi {
                 self.invalidate_scene();
                 self.request_redraw();
             }
+            self.nagi_shell.metadata_changed(id);
         }
-        self.desktop_changed();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
