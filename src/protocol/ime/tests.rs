@@ -560,6 +560,76 @@ fn action(server: &mut Server, name: &str, arg: &str) {
 }
 
 #[test]
+fn hidden_geometry_and_parented_dialog_use_their_own_stack_during_overview() {
+    let (mut server, mut app, _) = Server::new();
+    let q = app.queue.handle();
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let shell = app.bind::<XdgWmBase>();
+    let root = compositor.create_surface(&q, ());
+    let xdg = shell.get_xdg_surface(&root, &q, ());
+    let top = xdg.get_toplevel(&q, ());
+    root.commit();
+    app.sync(&mut server);
+    root.attach(Some(&app.buffer()), 0, 0);
+    root.commit();
+    app.sync(&mut server);
+    let parent = server.nagi.focused_window().unwrap();
+    action(&mut server, "focus-workspace", "down");
+    let other = Output::new("other".into(), server.output.physical_properties());
+    other.change_current_state(server.output.current_mode(), None, None, None);
+    server.nagi.attach_secondary_output(&other);
+    action(&mut server, "focus-output", "other");
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    server.nagi.scene.sync_outputs();
+    for output in [&server.output, &other] {
+        server
+            .nagi
+            .scene
+            .render_candidates_for(output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), output, &Default::default(), None);
+    }
+    action(&mut server, "set-overview", "on");
+    let epoch = server.nagi.scene.geometry_epoch();
+    xdg.set_window_geometry(4, 4, 120, 56);
+    root.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scanout_settled(&server.output));
+    assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
+    server
+        .nagi
+        .scene
+        .render_candidates_for(&other)
+        .for_each(drop);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &other, &Default::default(), None);
+    let dialog = compositor.create_surface(&q, ());
+    let role = shell.get_xdg_surface(&dialog, &q, ());
+    let child = role.get_toplevel(&q, ());
+    child.set_parent(Some(&top));
+    dialog.commit();
+    app.sync(&mut server);
+    dialog.attach(Some(&app.buffer()), 0, 0);
+    dialog.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scanout_settled(&other));
+    assert!(server.nagi.scene.overview.open());
+    assert_eq!(server.nagi.scene.output(), Some(&other));
+    assert!(server.nagi.focus_window_by_id(parent));
+    assert_eq!(
+        server
+            .nagi
+            .scene
+            .render_candidates_for(&server.output)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn reactivating_a_tab_supersedes_a_resize_acked_without_a_commit() {
     let (mut server, mut app, mut other) = Server::new();
     let root = app.editor(&mut server);

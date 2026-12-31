@@ -481,11 +481,7 @@ impl crate::window::WindowGeometry {
 
 impl Scene {
     pub fn view_x(&self) -> f64 {
-        self.view_x_for(self.outputs.active.as_ref())
-    }
-
-    fn view_x_for(&self, output: Option<&OutputId>) -> f64 {
-        let Some(id) = output else {
+        let Some(id) = self.outputs.active.as_ref() else {
             return self.layout.view_x();
         };
         self.layout
@@ -581,29 +577,37 @@ impl Scene {
         self.projection_dirty = true;
     }
 
+    pub(crate) fn update_active_reach(
+        &self,
+        old: Option<WindowGeometry>,
+        new: Option<WindowGeometry>,
+    ) {
+        if let Some(reach) = self.reach.get() {
+            self.reach.set(reach.updated(old, new));
+        }
+    }
+
     pub fn invalidate_window(
         &mut self,
         id: WindowId,
-        old: Option<WindowGeometry>,
-        new: Option<WindowGeometry>,
+        old: WindowGeometry,
+        new: WindowGeometry,
         was_candidate: bool,
     ) -> Option<&Output> {
-        let reach = self.reach.get();
-        if old != new {
-            self.reach.set(reach.and_then(|r| r.updated(old, new)));
-        }
-        // Mapping changes reflow their stack after insertion or removal.
-        let (Some(_), Some(geometry)) = (old, new) else {
-            return None;
-        };
         let index = if self.outputs.states.len() == 1 {
             (old != new || self.projection_dirty || was_candidate).then_some(0)
         } else {
             self.window_output_index(id, old != new)
         };
         // An implicit grab may still refer to an offscreen child.
-        if index.is_none_or(|i| self.outputs.active.as_ref() == Some(&self.outputs.states[i].id)) {
+        let active =
+            index.is_none_or(|i| self.outputs.active.as_ref() == Some(&self.outputs.states[i].id));
+        let reach = self.reach.get();
+        if active {
             self.invalidate_surface_input();
+            if old != new {
+                self.update_active_reach(Some(old), Some(new));
+            }
         }
         let index = index?;
         if old == new {
@@ -621,36 +625,36 @@ impl Scene {
             return Some(&state.output);
         }
         let state = &self.outputs.states[index];
-        let active = self.outputs.active.as_ref() == Some(&state.id);
-        if active && !self.projection_dirty {
-            self.projection_dirty = was_candidate
-                || self.overview.visible()
-                || self.outputs.states.len() > 1
-                || self.enters_view(id, geometry, state);
+        // A background stack has its own cover and viewport, never the
+        // seat's overview. Its membership can also be ahead of its last draw.
+        let redraw = was_candidate
+            || (active && (self.projection_dirty || self.overview.visible()))
+            || (!active && state.frame.synced.contains_key(&id))
+            || self.enters_view(id, new, state);
+        // A shrinking maximum can drop previously synced windows without a draw.
+        if !redraw && self.reach.get() == reach {
+            return None;
         }
-        let redraw = !active || self.projection_dirty;
+        self.projection_dirty |= active && redraw;
         let state = &mut self.outputs.states[index];
         state.frame.dirty = true;
-        // A shrinking maximum can drop previously synced windows without a draw.
-        if (redraw || self.reach.get() != reach)
-            && state.frame.membership == MembershipUpdate::Trees
-        {
+        if state.frame.membership == MembershipUpdate::Trees {
             state.frame.membership = MembershipUpdate::Geometry;
         }
         redraw.then_some(&state.output)
     }
 
     fn enters_view(&self, id: WindowId, geometry: WindowGeometry, state: &OutputState) -> bool {
-        let view = self.view_x_for(Some(&state.id));
-        let width = f64::from(state.bounds.size.w) / state.scale;
-        if let Some(cover) = self.covering() {
-            return id == cover;
-        }
-        // Search only columns this window could reach, not the whole layout.
         let stack = self
             .layout
             .stack_for_output(&state.id)
             .expect("bound output stack");
+        if let Some(cover) = self.covering_for(stack) {
+            return id == cover;
+        }
+        // Search only columns this window could reach, not the whole layout.
+        let view = self.stack_view(&state.id, stack);
+        let width = f64::from(state.bounds.size.w) / state.scale;
         let (first, last) = Reach::extent(geometry).columns(stack, state.scale, view, view + width);
         stack.placements_in_columns(first, last).any(|(key, rect)| {
             key == id
@@ -1588,15 +1592,15 @@ mod tests {
         };
         scene.reach.set(Some(Reach::extent(geometry)));
         let epoch = scene.geometry_epoch();
-        scene.invalidate_window(id, Some(geometry), Some(geometry), false);
+        scene.invalidate_window(id, geometry, geometry, false);
         assert_ne!(scene.geometry_epoch(), epoch);
         assert!(!scene.affects_frame(id));
         assert!(!scene.projection_dirty);
         let mut wider = geometry;
         wider.bounds.size.w += 200;
-        scene.invalidate_window(id, Some(geometry), Some(wider), false);
+        scene.invalidate_window(id, geometry, wider, false);
         assert_eq!(scene.reach.get().unwrap().right, 550.);
-        scene.invalidate_window(id, Some(wider), Some(geometry), false);
+        scene.invalidate_window(id, wider, geometry, false);
         assert!(scene.reach.get().is_none());
         scene.invalidate_layout();
         assert!(!scene.affects_frame(id));
@@ -1656,7 +1660,7 @@ mod tests {
             let id = WindowId::from_raw(id);
             scene.reach.set(Some(Reach::extent(wider)));
             let epoch = scene.geometry_epoch();
-            scene.invalidate_window(id, Some(wider), Some(plain), false);
+            scene.invalidate_window(id, wider, plain, false);
             assert_ne!(scene.geometry_epoch(), epoch);
             assert!(!scene.projection_dirty);
             assert!(scene.reach.get().is_none());
@@ -1666,18 +1670,18 @@ mod tests {
                 visual,
                 bounds: visual.merge(Rectangle::new((x, 0).into(), (20, 20).into())),
             };
-            scene.invalidate_window(id, Some(plain), Some(popup), false);
+            scene.invalidate_window(id, plain, popup, false);
             assert!(scene.projection_dirty);
-            scene.invalidate_window(id, Some(popup), Some(plain), false);
+            scene.invalidate_window(id, popup, plain, false);
             assert!(scene.projection_dirty);
 
             // After composition the old projection must be retired even if
             // the new one no longer reaches the output.
             scene.projection_dirty = false;
             scene.outputs.states[0].frame.membership = MembershipUpdate::Trees;
-            scene.invalidate_window(id, Some(popup), Some(popup), true);
+            scene.invalidate_window(id, popup, popup, true);
             assert!(!scene.projection_dirty);
-            scene.invalidate_window(id, Some(popup), Some(plain), true);
+            scene.invalidate_window(id, popup, plain, true);
             assert!(scene.projection_dirty);
         }
     }
