@@ -233,6 +233,10 @@ impl WindowRegistry {
             .map(|(_, id)| id)
     }
 
+    pub(crate) fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.windows.keys().copied()
+    }
+
     pub(crate) fn activate(&mut self, previous: Option<WindowId>, focused: Option<WindowId>) {
         for id in [previous, focused].into_iter().flatten() {
             if let Some(state) = self.windows.get_mut(&id)

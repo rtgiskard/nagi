@@ -461,6 +461,32 @@ impl LayoutState {
         self.set_output_geometry(viewport, Rectangle::from_size(viewport));
     }
 
+    /// Replace desktop layout preferences without discarding output-local
+    /// workspaces. Active workspaces are reflowed immediately; hidden previews
+    /// are invalidated and retain their state until they are shown again.
+    pub(crate) fn reload_options(
+        &mut self,
+        options: crate::config::layout::LayoutConfig,
+        empty_above_first: bool,
+    ) {
+        self.options = options;
+        self.empty_above_first = empty_above_first;
+        let center_always = self.options.center_focused_column
+            == crate::config::layout::CenterFocusedColumn::Always;
+        let center_single = self.options.always_center_single_column;
+        let centered = |workspace: &Workspace| {
+            center_always || (center_single && workspace.columns.len() == 1)
+        };
+        for stack in std::iter::once(&mut self.default_stack).chain(self.stacks.values_mut()) {
+            stack.area = Area::new(stack.work_area, &self.options);
+            for workspace in stack.above.iter_mut().chain(&mut stack.below) {
+                workspace.deferred = Some(Default::default());
+            }
+            let center = centered(&stack.workspace);
+            stack.workspace.reflow(stack.area, stack.work_area, center);
+        }
+    }
+
     pub(crate) fn set_output_geometry(
         &mut self,
         viewport: Size<f64, Logical>,
@@ -790,6 +816,17 @@ mod tests {
             layout.insert_window(WindowId::from_raw(id), Default::default());
         }
         layout
+    }
+
+    #[test]
+    fn reloading_gaps_reflows_existing_geometry() {
+        let mut layout = layout();
+        let before = layout.geometry(WindowId::from_raw(1)).unwrap();
+        let mut options = layout.options.clone();
+        options.gaps += 8;
+        layout.reload_options(options, layout.empty_above_first);
+        let after = layout.geometry(WindowId::from_raw(1)).unwrap();
+        assert_ne!(before, after);
     }
 
     #[test]

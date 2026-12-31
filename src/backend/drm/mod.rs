@@ -84,6 +84,7 @@ enum Probe<'a> {
     Retry,
     Test(&'a [Option<Settings>]),
     Apply(&'a [Option<Settings>]),
+    Reload { outputs_changed: bool },
 }
 
 #[derive(Default)]
@@ -549,6 +550,21 @@ impl Nagi {
         Ok(())
     }
 
+    pub(crate) fn reload_backend_config(&mut self, config: BackendConfig) -> Result<()> {
+        let Some(Backend::Drm(direct)) = &mut self.backend else {
+            return Ok(());
+        };
+        let outputs_changed = direct.config.outputs != config.outputs;
+        let rebuild = outputs_changed || direct.config.drm != config.drm;
+        let old = std::mem::replace(&mut direct.config, config);
+        if rebuild && let Err(error) = self.update_monitor(Probe::Reload { outputs_changed }) {
+            self.direct().config = old;
+            self.restore_outputs();
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn configure_outputs(
         &mut self,
         plan: &[Option<Settings>],
@@ -605,7 +621,7 @@ impl Nagi {
             Probe::Apply(plan) | Probe::Test(plan) => Some(plan),
             _ => None,
         };
-        let strict = requested.is_some();
+        let strict = requested.is_some() || matches!(probe, Probe::Reload { .. });
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Err("no direct session".into());
         };
@@ -626,7 +642,16 @@ impl Nagi {
             &direct.config.outputs,
             &formats,
             probe == Probe::Retry,
-            &self.output_management.heads,
+            if matches!(
+                probe,
+                Probe::Reload {
+                    outputs_changed: true
+                }
+            ) {
+                &[]
+            } else {
+                &self.output_management.heads
+            },
             requested,
         );
         let snapshot = match candidates {

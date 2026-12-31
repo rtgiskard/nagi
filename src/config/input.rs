@@ -56,7 +56,7 @@ impl Group for Input {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Keyboard {
     xkb: Xkb,
     pub repeat_delay: u16,
@@ -97,7 +97,7 @@ impl Keyboard {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct Xkb {
     rules: String,
     model: String,

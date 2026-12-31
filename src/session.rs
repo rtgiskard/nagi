@@ -3,7 +3,7 @@ pub(crate) mod xwayland;
 
 use crate::{Nagi, Result, backend, config, finish_dispatch, session_env, stop};
 use signal_hook::{
-    consts::{SIGINT, SIGTERM},
+    consts::{SIGHUP, SIGINT, SIGTERM},
     low_level::{pipe, unregister},
 };
 use smithay::reexports::{
@@ -16,6 +16,7 @@ use smithay::reexports::{
 };
 use std::{
     cell::{Cell, RefCell},
+    io::Read,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
@@ -69,7 +70,7 @@ struct Session {
     children: Vec<Weak<OwnedFd>>,
     pending: Option<(config::Startup, Option<Command>)>,
     stopping: Rc<Cell<bool>>,
-    signals: [signal_hook::SigId; 2],
+    signals: [signal_hook::SigId; 3],
 }
 
 impl Session {
@@ -86,15 +87,39 @@ impl Session {
                 Ok(PostAction::Disable)
             },
         )?;
+        let (reload_read, reload_write) = UnixStream::pair()?;
         let term = pipe::register(SIGTERM, write.try_clone()?)?;
         let interrupt = pipe::register(SIGINT, write).inspect_err(|_| {
             unregister(term);
+        })?;
+        state
+            .events
+            .insert_source(
+                Generic::new(reload_read, Interest::READ, Mode::Level),
+                |_, stream, state| {
+                    let mut signal = [0; 64];
+                    if (&**stream).read(&mut signal)? == 0 {
+                        return Ok(PostAction::Remove);
+                    }
+                    if let Err(error) = crate::reload::apply(state) {
+                        eprintln!("nagi: configuration reload rejected: {error}");
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .inspect_err(|_| {
+                unregister(term);
+                unregister(interrupt);
+            })?;
+        let reload = pipe::register(SIGHUP, reload_write).inspect_err(|_| {
+            unregister(term);
+            unregister(interrupt);
         })?;
         Ok(Self {
             children: Vec::new(),
             pending: Some((startup, command)),
             stopping,
-            signals: [term, interrupt],
+            signals: [term, interrupt, reload],
         })
     }
 

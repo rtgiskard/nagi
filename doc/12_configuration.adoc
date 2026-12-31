@@ -4,10 +4,33 @@
 
 == Configuration file
 
-Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` once at startup. If
+Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` at startup. If
 `XDG_CONFIG_HOME` is unset, empty or relative, it uses
 `~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
-or invalid file stops startup. Restart Nagi to apply changes.
+or invalid file stops startup.
+
+=== Reloading a running session
+
+Send `SIGHUP` to the compositor process (replace `NAGI_PID` with that
+instance's PID) to parse and validate the active file again:
+
+[source,sh]
+----
+kill -HUP "$NAGI_PID"
+----
+
+Reload is transactional: a parse, XKB or output-probe failure is reported and
+leaves the active configuration unchanged. Successful reloads update keyboard
+shortcuts and repeat settings, layout and overview styling, cursor appearance,
+environment values used by future shortcut launches, and the reloadable input
+device properties and output rules. Existing windows keep the opening window
+policy they were created with. Session startup is intentionally one-shot:
+`startup` programs, the input method, `--command`, Xwayland selection and
+server-side decoration globals are not restarted or replaced by reload.
+
+Explicit libinput properties are reapplied to connected devices. Removing a
+property leaves its current device value in place until reconnect; set a value
+explicitly to change it immediately.
 
 Run `nagi validate` to check the active configuration and compile its XKB
 keymap without starting a session. Use `nagi validate PATH` to check a

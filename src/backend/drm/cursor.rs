@@ -45,6 +45,15 @@ fn surface_origin(surface: &WlSurface, location: Point<f64, Logical>) -> Point<f
     location - hotspot.to_f64()
 }
 
+impl super::Direct {
+    pub(crate) fn reload_cursor(&mut self, config: &crate::config::CursorConfig) {
+        let image = std::mem::replace(&mut self.cursor, Cursor::new(config)).image;
+        self.cursor.image = image;
+        self.devices.tablets.reload_cursor(&self.cursor);
+        self.request_redraw();
+    }
+}
+
 impl crate::state::Nagi {
     pub(crate) fn sync_cursor_output(&mut self) {
         let cursor = match &self.backend {

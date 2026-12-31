@@ -10,6 +10,7 @@ mod layout;
 mod output;
 mod overview;
 mod protocol;
+mod reload;
 mod render;
 mod scene;
 mod session;

@@ -257,12 +257,16 @@ impl Config {
     }
 
     pub fn validate(path: Option<&Path>) -> crate::Result<()> {
-        use smithay::input::keyboard::xkb;
         let config = match path {
             Some(path) => Self::read(path, false)?,
             None => Self::load()?,
         };
-        let keyboard = config.input.keyboard.xkb_config();
+        config.compile_keymap().map(drop)
+    }
+
+    pub(crate) fn compile_keymap(&self) -> crate::Result<smithay::input::keyboard::xkb::Keymap> {
+        use smithay::input::keyboard::xkb;
+        let keyboard = self.input.keyboard.xkb_config();
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         xkb::Keymap::new_from_names(
             &context,
@@ -273,8 +277,7 @@ impl Config {
             keyboard.options,
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
-        .ok_or("cannot compile XKB keymap")?;
-        Ok(())
+        .ok_or_else(|| "cannot compile XKB keymap".into())
     }
 
     fn read(path: &Path, optional: bool) -> crate::Result<Self> {
@@ -326,6 +329,17 @@ mod tests {
         for zoom in [0.099, 0.751] {
             assert!(parse(zoom).is_err());
         }
+    }
+
+    #[test]
+    fn reloadable_settings_parse_and_validate_together() {
+        let config = Config::parse(
+            "keybinds { Super+q unbind; }; layout { gaps 12; }; cursor { size 32; }".into(),
+        )
+        .unwrap();
+        config.compile_keymap().unwrap();
+        assert_eq!(config.layout.gaps, 12);
+        assert_eq!(config.cursor.size, 32);
     }
 
     #[test]

@@ -30,10 +30,10 @@ use crate::{
 
 mod touch;
 
-// Keep only devices which need state after configuration. In particular, never
-// query udev for a tablet descriptor or a pointer class on the motion path.
+// Reconfigure connected devices on reload, never on the motion path.
 #[derive(Default)]
 pub(super) struct Devices {
+    configured: Vec<Device>,
     disabled: Vec<(Device, Vec<Press>)>,
     scroll: Vec<(Device, ScrollScale)>,
     touch: Vec<Device>,
@@ -174,13 +174,39 @@ fn project(
 }
 
 impl Nagi {
-    fn add_device(&mut self, mut device: Device) {
+    pub(crate) fn reload_devices(&mut self) {
+        let devices = std::mem::take(&mut self.direct().devices.configured);
+        self.direct().devices.scroll.clear();
+        for device in &devices {
+            let enabled = !self
+                .direct()
+                .devices
+                .disabled
+                .iter()
+                .any(|(old, _)| old == device);
+            self.configure_device(device.clone(), enabled);
+        }
+        self.direct().devices.configured = devices;
+    }
+
+    fn add_device(&mut self, device: Device) {
+        self.direct().devices.configured.push(device.clone());
+        self.configure_device(device, false);
+    }
+
+    fn configure_device(&mut self, mut device: Device, was_enabled: bool) {
         let factor = input::configure(&mut device, &self.direct().config.input);
         if device
             .config_send_events_mode()
             .contains(SendEventsMode::DISABLED)
         {
-            self.direct().devices.disabled.push((device, Vec::new()));
+            if was_enabled {
+                self.remove_device(device.clone());
+            }
+            let disabled = &mut self.direct().devices.disabled;
+            if !disabled.iter().any(|(old, _)| *old == device) {
+                disabled.push((device, Vec::new()));
+            }
             return;
         }
         if factor != 1.0
@@ -191,6 +217,13 @@ impl Nagi {
                 .scroll
                 .push((device.clone(), ScrollScale::new(factor)));
         }
+        if was_enabled {
+            return;
+        }
+        self.direct()
+            .devices
+            .disabled
+            .retain(|(old, _)| *old != device);
         if device.has_capability(DeviceCapability::Touch) {
             if self.direct().devices.touch.is_empty() {
                 self.seat.add_touch();
@@ -205,6 +238,7 @@ impl Nagi {
     fn remove_device(&mut self, device: Device) {
         self.forget_overview_device(&device);
         let devices = &mut self.direct().devices;
+        devices.configured.retain(|d| *d != device);
         devices.disabled.retain(|(d, _)| *d != device);
         devices.scroll.retain(|(d, _)| *d != device);
         if let Some(i) = devices.touch.iter().position(|d| *d == device) {

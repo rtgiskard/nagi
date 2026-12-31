@@ -64,6 +64,16 @@ pub(super) struct Pen {
     contact: Contact,
 }
 
+impl Tablets {
+    pub(super) fn reload_cursor(&mut self, cursor: &Cursor) {
+        for tool in &mut self.tools {
+            let Some(pen) = &mut tool.pen else { continue };
+            let image = std::mem::replace(&mut pen.cursor, cursor.for_tool()).image;
+            pen.cursor.image = image;
+        }
+    }
+}
+
 struct Focus {
     surface: WlSurface,
     client: Client,
