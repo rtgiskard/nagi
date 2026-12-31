@@ -58,6 +58,20 @@ pub enum Action {
 }
 
 impl Action {
+    pub(crate) fn output(
+        target: impl AsRef<str> + Into<String>,
+        transfer: OutputTransfer,
+    ) -> Option<Self> {
+        let name = target.as_ref();
+        if name.is_empty() || name.trim() != name || name.contains(char::is_control) {
+            return None;
+        }
+        Some(Self::Output {
+            target: target.into(),
+            transfer,
+        })
+    }
+
     pub(crate) fn parse(
         name: &str,
         arg: Option<&str>,
@@ -104,18 +118,13 @@ impl Action {
             | "move-window-to-output"
             | "move-column-to-output"
             | "move-workspace-to-output" => {
-                if arg.is_empty() || arg.trim() != arg || arg.contains(char::is_control) {
-                    return None;
-                }
-                Self::Output {
-                    target: arg.into(),
-                    transfer: match name {
-                        "focus-output" => OutputTransfer::Focus,
-                        "move-window-to-output" => OutputTransfer::Window,
-                        "move-column-to-output" => OutputTransfer::Column,
-                        _ => OutputTransfer::Workspace,
-                    },
-                }
+                let transfer = match name {
+                    "focus-output" => OutputTransfer::Focus,
+                    "move-window-to-output" => OutputTransfer::Window,
+                    "move-column-to-output" => OutputTransfer::Column,
+                    _ => OutputTransfer::Workspace,
+                };
+                return Self::output(arg, transfer);
             }
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
                 let target = match arg {

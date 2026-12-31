@@ -235,8 +235,8 @@ impl Subscription {
         urgent: bool,
         output: Option<&str>,
     ) -> Result<(), InvalidId> {
-        let item = match self.workspaces.entry(ws.id) {
-            Entry::Occupied(entry) => entry.into_mut(),
+        let (item, new) = match self.workspaces.entry(ws.id) {
+            Entry::Occupied(entry) => (entry.into_mut(), false),
             Entry::Vacant(entry) => {
                 let resource = client.create_resource::<NagiWorkspaceV1, _, Nagi>(
                     display,
@@ -245,14 +245,15 @@ impl Subscription {
                 )?;
                 self.shell.workspace(&resource);
                 resource.id(ws.id.0.to_string());
-                entry.insert(Workspace {
+                let item = entry.insert(Workspace {
                     resource: Some(resource),
                     seen: false,
                     index: 0,
                     state: WorkspaceState::empty(),
                     selected: None,
                     output: None,
-                })
+                });
+                (item, true)
             }
         };
         item.seen = true;
@@ -274,7 +275,7 @@ impl Subscription {
             resource.state(flags);
             item.state = flags;
         }
-        if item.output.as_deref() != output {
+        if resource.version() >= 2 && (new || item.output.as_deref() != output) {
             item.output = output.map(str::to_owned);
             resource.output(item.output.clone());
         }
@@ -844,16 +845,13 @@ fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Action
 }
 
 fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> Option<Action> {
-    if target.is_empty() {
-        return None;
-    }
     let transfer = match transfer.into_result().ok()? {
         control::OutputTransfer::Focus => OutputTransfer::Focus,
         control::OutputTransfer::Window => OutputTransfer::Window,
         control::OutputTransfer::Column => OutputTransfer::Column,
         control::OutputTransfer::Workspace => OutputTransfer::Workspace,
     };
-    Some(Action::Output { target, transfer })
+    Action::output(target, transfer)
 }
 
 impl Nagi {

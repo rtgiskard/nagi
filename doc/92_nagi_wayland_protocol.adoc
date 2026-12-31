@@ -39,9 +39,11 @@ extension type. Destroy it before requesting a replacement.
 === Output scope and standard protocols
 
 Version 1 follows the active output's workspace stack. Version 2 reports all
-stacks, connector membership and output focus. Workspace indices are local
-to each output. Use `wl_output` and XDG Output for display information and geometry. A
-DRM output record is diagnostic data, not a membership event.
+stacks, connector membership and output focus. Each new workspace reports its
+`output` in the initial batch, with a null identifier while detached. Workspace
+indices are local to each output. Use `wl_output` and XDG Output for display
+information and geometry. A DRM output record is diagnostic data, not a
+membership event.
 
 Create panels and launchers with link:10_desktop.adoc#desktop-layers[Layer Shell],
 lock surfaces with `ext-session-lock-v1` and captures with

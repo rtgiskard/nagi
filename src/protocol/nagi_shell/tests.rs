@@ -248,6 +248,47 @@ fn second_output_can_be_activated_by_workspace_identity() {
     );
 }
 
+#[test]
+fn v2_reports_detached_workspace_output() {
+    let (mut nagi, mut session) = setup_version(2);
+    let events = session.sync(&mut nagi);
+    assert!(events.contains(&Event::OnOutput(0, None)));
+    nagi.nagi_shell.changed();
+    assert!(!session.sync(&mut nagi).contains(&Event::OnOutput(0, None)));
+    nagi.set_output(&monitor("A"));
+    assert!(
+        session
+            .sync(&mut nagi)
+            .contains(&Event::OnOutput(0, Some("A".into())))
+    );
+}
+
+#[test]
+fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
+    let (mut nagi, mut session) = setup_version(2);
+    nagi.set_output(&monitor("A"));
+    session.sync(&mut nagi);
+    let control = session
+        .peer
+        .shell
+        .as_ref()
+        .unwrap()
+        .control(&session.queue.handle(), ());
+    for (serial, target) in [(1, ""), (2, " A"), (3, "A "), (4, "D\tP"), (5, "DP-1")] {
+        control.output(serial, target.into(), control::OutputTransfer::Focus);
+    }
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Result(1, Status::Rejected),
+            Event::Result(2, Status::Rejected),
+            Event::Result(3, Status::Rejected),
+            Event::Result(4, Status::Rejected),
+            Event::Result(5, Status::NotApplied),
+        ]
+    );
+}
+
 fn monitor(name: &str) -> smithay::output::Output {
     use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
     let output = Output::new(
