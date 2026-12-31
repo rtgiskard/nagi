@@ -104,6 +104,15 @@ fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) -> Result<()> {
     crate::render::init_crop_shader(renderer)?;
     crate::render::init_round_shaders(renderer)?;
     crate::render::init_shadow_shaders(renderer)?;
+    if renderer
+        .capabilities()
+        .contains(&smithay::backend::renderer::gles::Capability::Blit)
+    {
+        crate::render::init_blur_shader(renderer)?;
+        smithay::wayland::background_effect::BackgroundEffectState::new::<Nagi>(
+            &state.display_handle,
+        );
+    }
     let _ = renderer.bind_wl_display(&state.display_handle);
     let formats = renderer.dmabuf_formats();
     let render_node = EGLDevice::device_for_display(renderer.egl_context().display())

@@ -113,6 +113,9 @@ impl Nagi {
 
 impl OutputHandler for Nagi {}
 
+// Smithay double-buffers the region, including removal on object destruction.
+impl smithay::wayland::background_effect::ExtBackgroundEffectHandler for Nagi {}
+
 impl FractionalScaleHandler for Nagi {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         if let Some(scale) = self.scene.surface_scale(&surface) {

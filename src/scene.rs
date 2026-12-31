@@ -6,7 +6,7 @@ mod outputs;
 mod overlay;
 mod overview;
 mod surfaces;
-pub(crate) use surfaces::{SurfaceMapping, trees};
+pub(crate) use surfaces::{SurfaceMapping, trees, visit_tree};
 
 use crate::{
     config::layout::AnimationCurve,

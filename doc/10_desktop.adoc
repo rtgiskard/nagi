@@ -432,6 +432,20 @@ launchers on the top or overlay layer receive keys before window shortcuts.
 When they leave, focus returns to the current selection. Window actions such
 as close and resize do not affect the window underneath a focused launcher.
 
+[[background-blur]]
+=== Background blur
+
+On renderers with OpenGL ES 3 framebuffer blits, Nagi advertises the `blur`
+capability of `ext-background-effect-v1`. Layer Shell clients can request it
+for a panel, launcher, popup or subsurface. Only the background behind the
+requested region is blurred; use a translucent surface to see the effect.
+Ordinary application windows and lock surfaces do not receive this effect.
+
+Specify the region in surface-local logical coordinates and commit the
+surface. A null region or destruction of the effect object removes the blur
+on the next commit. The effect is optional: Nagi can skip excessively complex
+regions or additional effects when an output's blur budget is exhausted.
+
 [[screencopy]]
 == Capturing the output
 

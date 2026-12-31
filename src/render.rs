@@ -1,3 +1,4 @@
+mod blur;
 pub(crate) mod capture;
 mod cursor;
 mod round;
@@ -5,6 +6,7 @@ mod shadow;
 mod surface;
 
 use crate::config::paint::Paint;
+pub(crate) use blur::init_blur_shader;
 pub(crate) use cursor::PhysicalCursorElement;
 pub(crate) use round::init_round_shaders;
 pub(crate) use shadow::init_shadow_shaders;
@@ -73,6 +75,7 @@ render_elements! {
     Rounded = round::RoundedSurface,
     Border = round::Border,
     Shadow = shadow::Shadow,
+    Blur = blur::Blur,
     Default=PhysicalCursorElement,
 }
 
@@ -139,6 +142,7 @@ pub(crate) fn append_scene(
         }
         return;
     }
+    let mut layers = blur::Layers::new(output, scale);
     let active = scene.is_active_output(output);
     let overview = active && scene.overview.visible();
     if active {
@@ -158,7 +162,7 @@ pub(crate) fn append_scene(
     }
     for panel in scene.panels_for(output, true) {
         panel.trees(scale, |root, origin| {
-            append_tree(renderer, elements, root, origin, scale, 1.0);
+            layers.append_tree(renderer, elements, root, origin);
             None::<()>
         });
     }
@@ -258,7 +262,7 @@ pub(crate) fn append_scene(
     }
     for panel in scene.panels_for(output, false) {
         panel.trees(scale, |root, origin| {
-            append_tree(renderer, elements, root, origin, scale, 1.0);
+            layers.append_tree(renderer, elements, root, origin);
             None::<()>
         });
     }

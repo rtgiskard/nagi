@@ -149,6 +149,18 @@ pub(super) fn find_tree<T>(
     scale: f64,
     mut query: impl FnMut(&WlSurface, &SurfaceData, Area, Size<f64, Physical>) -> Option<T>,
 ) -> Option<T> {
+    visit_tree(root, origin, scale, |surface, states, area, rect| {
+        query(surface, states, area, rect.size)
+    })
+}
+
+// Rendering needs the unrounded origin as well as the final pixel bounds.
+pub(crate) fn visit_tree<T>(
+    root: &WlSurface,
+    origin: Pixel,
+    scale: f64,
+    mut query: impl FnMut(&WlSurface, &SurfaceData, Area, Rectangle<f64, Physical>) -> Option<T>,
+) -> Option<T> {
     let mut found = None;
     let done = Cell::new(false);
     with_surface_tree_downward(
@@ -171,7 +183,7 @@ pub(super) fn find_tree<T>(
             if let Some(rect) = slot.get() {
                 let area = pixels(rect);
                 if !area.is_empty() {
-                    found = query(surface, states, area, rect.size);
+                    found = query(surface, states, area, rect);
                     done.set(found.is_some());
                 }
             }
