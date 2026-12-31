@@ -134,19 +134,28 @@ impl Scene {
         &self,
         root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<f64> {
-        if let Some(window) = self.windows.id_for_surface(root)
-            && let Some(id) = self.layout.output_for_window(window)
-        {
-            return self
-                .outputs
-                .states
-                .iter()
-                .find(|s| &s.id == id)
-                .map(|s| s.scale);
+        if let [only] = self.outputs.states.as_slice() {
+            return Some(only.scale);
+        }
+        if let Some(id) = self.windows.id_for_surface(root) {
+            return if self.windows.mapped(id) {
+                self.scale_for_target(self.layout.output_for_window(id))
+            } else {
+                let (_, output, _) = self.opening_placement(id);
+                self.scale_for_target(output.as_ref())
+            };
         }
         self.layer_output(root)
             .and_then(|output| self.scale_for(output))
             .or_else(|| self.active_state().map(|s| s.scale))
+    }
+
+    pub(crate) fn scale_for_target(&self, target: Option<&OutputId>) -> Option<f64> {
+        match target {
+            Some(id) => self.outputs.states.iter().find(|s| &s.id == id),
+            None => self.active_state(),
+        }
+        .map(|s| s.scale)
     }
 
     pub(crate) fn activate_output(&mut self, id: &OutputId) {

@@ -154,7 +154,7 @@ impl Nagi {
 // A client can bind fractional scale before assigning a role. Give it the
 // target output's scale before it allocates the first buffer, including for
 // lock surfaces which are not part of desktop membership synchronization.
-fn set_tree_scale(root: &WlSurface, scale: impl FnOnce() -> Option<f64>) {
+pub(crate) fn set_tree_scale(root: &WlSurface, scale: impl FnOnce() -> Option<f64>) {
     // Resolve the owner at most once, and only for a subscribed tree.
     let scale = std::cell::LazyCell::new(scale);
     smithay::desktop::utils::with_surfaces_surface_tree(root, |_, states| {

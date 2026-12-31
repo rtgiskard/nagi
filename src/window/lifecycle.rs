@@ -234,33 +234,61 @@ impl WindowState {
     }
 }
 
+impl crate::scene::Scene {
+    // Resolve again at map time: a connector or parent may have left since
+    // configure. Dialogs follow their parent even on a parked workspace.
+    pub(crate) fn opening_placement(
+        &self,
+        id: WindowId,
+    ) -> (
+        Option<WindowId>,
+        Option<crate::output::OutputId>,
+        crate::config::windows::OpenPolicy,
+    ) {
+        let window = &self.windows.windows[&id];
+        let parent = window
+            .toplevel()
+            .parent()
+            .and_then(|s| self.windows.id_for_surface(&s))
+            .filter(|&parent| self.windows.mapped(parent));
+        let policy = self.windows.opening(id);
+        let output = if let Some(parent) = parent {
+            self.layout.output_for_window(parent).cloned()
+        } else {
+            window
+                .fullscreen_output
+                .as_ref()
+                .filter(|id| self.layout.stack_for_output(id).is_some())
+                .cloned()
+                .or_else(|| self.connector_id(policy.output.as_deref()?))
+        };
+        (parent, output, policy)
+    }
+}
+
 impl Nagi {
+    pub(super) fn set_opening_scale(
+        &self,
+        surface: &WlSurface,
+        output: Option<&crate::output::OutputId>,
+    ) {
+        if !self.fractional_surfaces.is_empty() {
+            crate::protocol::set_tree_scale(surface, || self.scene.scale_for_target(output));
+        }
+    }
+
     pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) -> WindowCommit {
         let settled = self.scanout_settled();
         let registry = &self.scene.windows;
         let window = &registry.windows[&id];
         let was_mapped = matches!(window.mapping, Mapping::Mapped);
-        // A dialog belongs to its parent, even on a parked workspace. Recheck
-        // at map time: a connector or the parent may have left since configure.
         let (parent, output, policy) = if was_mapped {
             (None, None, Default::default())
         } else {
-            let parent = window
-                .toplevel()
-                .parent()
-                .and_then(|s| registry.id_for_surface(&s))
-                .filter(|&parent| registry.mapped(parent));
-            let policy = registry.opening(id);
-            let output = if let Some(parent) = parent {
-                self.scene.layout.output_for_window(parent).cloned()
-            } else {
-                window
-                    .fullscreen_output
-                    .as_ref()
-                    .filter(|id| self.scene.layout.stack_for_output(id).is_some())
-                    .cloned()
-                    .or_else(|| self.scene.connector_id(policy.output.as_deref()?))
-            };
+            let (parent, output, policy) = self.scene.opening_placement(id);
+            if matches!(window.mapping, Mapping::AwaitingCommit) {
+                self.set_opening_scale(surface, output.as_ref());
+            }
             (parent, output, policy)
         };
         let state = self
@@ -460,6 +488,7 @@ impl Nagi {
         self.session_lock_output_removed(output);
         self.scene.remove_output(output);
         if self.scene.output().is_some() {
+            self.refresh_surface_scales();
             self.resize_layout(None);
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());

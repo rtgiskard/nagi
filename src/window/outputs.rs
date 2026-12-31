@@ -32,6 +32,12 @@ impl Nagi {
         self.configure_desktop_output(output, false);
     }
 
+    pub(super) fn refresh_surface_scales(&self) {
+        for surface in &self.fractional_surfaces {
+            self.refresh_surface_scale(surface);
+        }
+    }
+
     pub(super) fn configure_desktop_output(&mut self, output: &Output, primary: bool) {
         let active = self.scene.output().is_none() || self.scene.is_active_output(output);
         if active {
@@ -48,9 +54,7 @@ impl Nagi {
         }
         self.capture.output_changed(output);
         if previous != self.scene.scale_for(output) {
-            for surface in &self.fractional_surfaces {
-                self.refresh_surface_scale(surface);
-            }
+            self.refresh_surface_scales();
         }
         let id = self.scene.output_id(output).unwrap().clone();
         self.resize_output(&id);
@@ -209,10 +213,21 @@ mod tests {
             .bind::<wl_compositor::WlCompositor>()
             .create_surface(&q, ());
         let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        peer.track_scale(&root);
         let top = xdg.get_toplevel(&q, ());
         top.set_fullscreen(Some(&output));
         root.commit();
         peer.sync(&mut server);
+        assert_eq!(
+            peer.events.scales,
+            [(root.clone(), 150), (root.clone(), 180)]
+        );
+        top.unset_fullscreen();
+        peer.sync(&mut server);
+        assert_eq!(peer.events.scales.last(), Some(&(root.clone(), 150)));
+        top.set_fullscreen(Some(&output));
+        peer.sync(&mut server);
+        assert_eq!(peer.events.scales.last(), Some(&(root.clone(), 180)));
         assert_eq!(server.nagi.focused_window(), Some(original));
         root.attach(Some(&peer.buffer()), 0, 0);
         root.commit();
@@ -254,6 +269,40 @@ mod tests {
                 .size,
             (800., 600.).into()
         );
+    }
+
+    #[test]
+    fn late_scale_binding_follows_opening_rules_until_the_target_leaves() {
+        let (mut server, mut peer, _) = Server::new();
+        let other = secondary(&mut server);
+        server.nagi.scene.windows.rules = crate::config::Config::for_test(
+            r#"windows { rule { match app-id=editor; open { output "DP-2"; }; }; }"#,
+        )
+        .windows;
+        let q = peer.queue.handle();
+        let root = peer
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        top.set_app_id("editor".into());
+        root.commit();
+        peer.sync(&mut server);
+        peer.track_scale(&root);
+        peer.sync(&mut server);
+        assert_eq!(peer.events.scales, [(root.clone(), 180)]);
+        other.change_current_state(None, None, Some(Scale::Fractional(1.75)), None);
+        server.nagi.attach_secondary_output(&other);
+        peer.sync(&mut server);
+        assert_eq!(peer.events.scales.last(), Some(&(root.clone(), 210)));
+        server.nagi.remove_output(&other);
+        peer.sync(&mut server);
+        assert_eq!(peer.events.scales.last(), Some(&(root.clone(), 150)));
+        root.attach(Some(&peer.buffer()), 0, 0);
+        root.commit();
+        peer.sync(&mut server);
+        assert!(server.nagi.focused_window().is_some());
+        assert_eq!(server.nagi.scene.output(), Some(&server.output));
     }
 
     #[test]

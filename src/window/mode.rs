@@ -176,41 +176,49 @@ impl Nagi {
         if matches!(window.mapping, Mapping::AwaitingCommit) {
             return true;
         }
+        if !mapped {
+            // A repeated fullscreen request can change the target even when
+            // the mode flags are identical and no buffer has arrived yet.
+            let (_, output, _) = self.scene.opening_placement(id);
+            self.set_opening_scale(
+                self.scene.windows.windows[&id].toplevel().wl_surface(),
+                output.as_ref(),
+            );
+            let window = self.scene.windows.windows.get_mut(&id).unwrap();
+            let size = |layout: &mut crate::layout::LayoutState| {
+                if window.modes.active() {
+                    window.modes.size(layout)
+                } else {
+                    layout.new_window_size(window.limits)
+                }
+            };
+            let layout = &mut self.scene.layout;
+            window.configure_mode(match output {
+                Some(output) => layout.with_output(&output, size),
+                None => size(layout),
+            });
+            return true;
+        }
         if old == window.modes || (old.fullscreen && window.modes.fullscreen) {
             if enable.is_some() {
                 window.toplevel().send_configure();
             }
             return true;
         }
-        let layout = &mut self.scene.layout;
-        let size = if mapped {
-            layout.with_window(id, |layout| {
-                if window.modes.active() {
-                    window.modes.size(layout)
-                } else {
-                    layout.target_size(id)
-                }
-            })
-        } else if let Some(output) = &window.fullscreen_output
-            && layout.stack_for_output(output).is_some()
-        {
-            layout.with_output(output, |layout| window.modes.size(layout))
-        } else if window.modes.active() {
-            window.modes.size(layout)
-        } else {
-            layout.new_window_size(window.limits)
-        };
+        let size = self.scene.layout.with_window(id, |layout| {
+            if window.modes.active() {
+                window.modes.size(layout)
+            } else {
+                layout.target_size(id)
+            }
+        });
         window.configure_mode(size);
-        if mapped && !focused {
-            self.invalidate_scene();
-            self.request_redraw();
-        }
-        if mapped && focused {
+        if focused {
             self.scene.snap_to_target();
             self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
-            self.invalidate_scene();
-            self.request_redraw();
         }
+        self.invalidate_scene();
+        self.request_redraw();
         true
     }
 }
