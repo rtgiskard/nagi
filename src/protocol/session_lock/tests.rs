@@ -240,7 +240,7 @@ fn destroying_the_lock_role_retires_input_before_its_replacement() {
     server.nagi.refresh_session_lock();
     let target = server.nagi.lock_input_surface().unwrap();
     assert_eq!(keyboard.current_focus(), Some(target.clone()));
-    server.nagi.lock_motion((20., 20.).into(), InputTime::now());
+    // refresh_session_lock establishes pointer focus without requiring motion.
     assert_eq!(pointer.current_focus(), Some(target));
     peer.sync(&mut server);
     peer.events.keys.clear();

@@ -1,4 +1,5 @@
 use smithay::{
+    backend::input::InputTime,
     output::Output,
     reexports::{
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
@@ -161,6 +162,13 @@ impl Nagi {
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         if keyboard.current_focus() != focus {
             keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        }
+        // Lock activation and output changes clear or replace pointer focus;
+        // establish the lock owner before a stationary axis/button event.
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.current_focus() != self.lock_input_surface()
+        {
+            self.lock_motion(pointer.current_location(), InputTime::now());
         }
     }
 
