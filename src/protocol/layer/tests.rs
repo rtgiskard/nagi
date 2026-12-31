@@ -119,9 +119,18 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
     surface.commit();
     peer.sync(&mut server);
     assert_eq!(peer.events.scales.last(), Some(&(surface.clone(), 180)));
+    for output in [&server.output, &other] {
+        server
+            .nagi
+            .finish_frame(std::time::Instant::now(), output, &Default::default(), None);
+    }
+    let epoch = server.nagi.scene.geometry_epoch();
     surface.attach(Some(&peer.buffer()), 0, 0);
     surface.commit();
     peer.sync(&mut server);
+    assert!(server.nagi.scanout_settled(&server.output));
+    assert!(!server.nagi.scanout_settled(&other));
+    assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
     let scene = &mut server.nagi.scene;
     let id = scene.output_id(&other).unwrap().clone();
     let area = scene.layout.stack_for_output(&id).unwrap().work_area();

@@ -169,8 +169,7 @@ impl Nagi {
         }
         if !self.scene.layout.floating_active() && self.scene.scrolling() {
             self.scene.snap_to_target();
-            self.invalidate_scene();
-            self.request_redraw();
+            self.active_layout_changed();
         }
         true
     }

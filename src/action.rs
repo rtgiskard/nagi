@@ -400,8 +400,7 @@ impl Nagi {
                 }
                 self.desktop_changed();
                 if self.scene.overview.visible() {
-                    self.invalidate_placement();
-                    self.request_redraw();
+                    self.redraw_active_placement();
                 }
                 return true;
             }
@@ -454,8 +453,7 @@ impl Nagi {
                 self.resize_layout(Some(self.scene.layout.active_column()));
             }
         }
-        self.invalidate_scene();
-        self.request_redraw();
+        self.active_layout_changed();
         true
     }
 }

@@ -532,6 +532,17 @@ impl Nagi {
         self.invalidate_pointer();
     }
 
+    pub(crate) fn active_layout_changed(&mut self) {
+        self.desktop_changed();
+        self.redraw_active_placement();
+    }
+
+    pub(crate) fn background_layout_changed(&mut self, id: &crate::output::OutputId) {
+        self.desktop_changed();
+        let output = self.scene.invalidate_background_layout(id).clone();
+        self.request_output_redraw(&output);
+    }
+
     pub(crate) fn redraw_active_placement(&mut self) {
         self.scene.invalidate_active_layout();
         self.invalidate_pointer();
@@ -591,8 +602,8 @@ impl Nagi {
         self.finish_window_drag();
         self.scene.workspace_changed();
         self.resize_layout(None);
+        self.active_layout_changed();
         self.apply_focus(previous, serial);
-        self.request_redraw();
         true
     }
 
@@ -607,8 +618,8 @@ impl Nagi {
             return false;
         }
         self.scene.scroll_from(view);
+        self.active_layout_changed();
         self.apply_focus(previous, serial);
-        self.request_redraw();
         true
     }
 
@@ -616,12 +627,12 @@ impl Nagi {
         if previous != self.scene.layout.focused_window() {
             self.scene.snap_to_target();
         }
+        self.invalidate_scene();
         self.apply_focus(previous, SERIAL_COUNTER.next_serial());
         self.request_redraw();
     }
 
     fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
-        self.invalidate_scene();
         let focused = self.scene.layout.focused_window();
         if previous == focused {
             return;

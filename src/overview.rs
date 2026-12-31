@@ -168,8 +168,7 @@ impl Nagi {
             self.scene.layout.clear_workspace_previews();
         }
         self.focus_selection(SERIAL_COUNTER.next_serial());
-        self.invalidate_scene();
-        self.request_redraw();
+        self.active_layout_changed();
         true
     }
 
@@ -180,8 +179,7 @@ impl Nagi {
             self.cancel_overview_input();
             self.scene.overview.reset();
             self.scene.layout.clear_workspace_previews();
-            self.invalidate_scene();
-            self.request_redraw();
+            self.active_layout_changed();
         }
     }
 

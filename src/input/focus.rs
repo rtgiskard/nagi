@@ -235,8 +235,7 @@ impl Nagi {
                 .remove(&self.scene.layout.active_workspace_id())
                 .is_some()
         {
-            self.invalidate_placement();
-            self.request_redraw();
+            self.redraw_active_placement();
         }
         self.selected_layer = None;
         self.refresh_keyboard_root(serial);

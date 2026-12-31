@@ -60,10 +60,10 @@ impl Nagi {
         self.resize_output(&id);
         if active {
             self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
+            self.invalidate_pointer();
         }
         self.desktop_changed();
-        self.invalidate_pointer();
-        self.request_redraw();
+        self.request_output_redraw(output);
     }
 
     pub(super) fn can_switch_output(&self) -> bool {
@@ -86,6 +86,7 @@ impl Nagi {
         if self.direct_session() {
             self.cancel_absolute_input();
         }
+        self.request_active_redraw();
         self.scene.activate_output(output);
         self.input_trigger = None;
         self.focus_selection(SERIAL_COUNTER.next_serial());
@@ -100,7 +101,7 @@ impl Nagi {
                 .downscale(2.);
             self.pointer_absolute(InputTime::now(), center);
         }
-        self.request_redraw();
+        self.request_active_redraw();
     }
 
     // The real pointer event still owns its serial, time and relative delta.
@@ -190,6 +191,56 @@ mod tests {
         }
         assert!(nagi.scanout_settled(&other));
         assert!(!nagi.scanout_settled(&server.output));
+    }
+
+    #[test]
+    fn successive_transfers_retire_each_source_without_disturbing_other_outputs() {
+        let (mut server, mut peer, _) = Server::new();
+        let root = peer.editor(&mut server);
+        let second = secondary(&mut server);
+        let add = |name: &str, x| {
+            let output = Output::new(name.into(), second.physical_properties());
+            output.change_current_state(second.current_mode(), None, None, Some((x, 0).into()));
+            output
+        };
+        let third = add("DP-3", 1600);
+        let idle = add("DP-4", 2500);
+        let state = &mut server.nagi;
+        state.attach_secondary_output(&third);
+        state.attach_secondary_output(&idle);
+        state.scene.sync_outputs();
+        for output in [&server.output, &second, &third, &idle] {
+            state.scene.render_candidates_for(output).for_each(drop);
+            state.finish_frame(std::time::Instant::now(), output, &Default::default(), None);
+        }
+        let transfer =
+            |target| Action::parse("move-window-to-output", Some(target), None, None).unwrap();
+        assert!(state.execute_action(transfer("DP-2")));
+        assert!(!state.scanout_settled(&server.output));
+        assert!(!state.scanout_settled(&second));
+        assert!(state.scanout_settled(&third));
+        assert_eq!(state.scene.render_candidates_for(&second).count(), 1);
+        state.finish_frame(
+            std::time::Instant::now(),
+            &second,
+            &Default::default(),
+            None,
+        );
+        assert!(state.execute_action(transfer("DP-3")));
+        assert!(!state.scanout_settled(&second));
+        assert!(!state.scanout_settled(&third));
+        assert_eq!(state.scene.render_candidates_for(&third).count(), 1);
+        state.finish_frame(std::time::Instant::now(), &third, &Default::default(), None);
+        // Neither membership nor the source draws have caught up yet.
+        root.attach(Some(&peer.buffer()), 0, 0);
+        root.commit();
+        peer.sync(&mut server);
+        let state = &mut server.nagi;
+        assert!(!state.scanout_settled(&third));
+        assert!(state.scanout_settled(&idle));
+        assert_eq!(state.scene.render_candidates_for(&second).count(), 0);
+        assert_eq!(state.scene.render_candidates_for(&server.output).count(), 0);
+        assert_eq!(state.scene.callback_windows(&third).count(), 1);
     }
 
     #[test]

@@ -162,10 +162,33 @@ impl Scene {
         if let Some(old) = self.output().cloned() {
             self.leave_seat_output(&old);
         }
+        // The source may still show a scroll offset or a transferred window.
+        // Retire it independently of when the destination can next draw.
+        for state in &mut self.outputs.states {
+            if self.outputs.active.as_ref() == Some(&state.id) || &state.id == id {
+                state.frame.invalidate_layout();
+            }
+        }
         self.outputs.active = Some(id.clone());
         self.layout.bind_output(id.clone());
         self.workspace_changed();
-        self.invalidate_layout();
+        self.invalidate_surface_input();
+        self.projection_dirty = true;
+    }
+
+    pub(crate) fn invalidate_background_layout(
+        &mut self,
+        id: &OutputId,
+    ) -> &smithay::output::Output {
+        debug_assert_ne!(self.outputs.active.as_ref(), Some(id));
+        let state = self
+            .outputs
+            .states
+            .iter_mut()
+            .find(|s| &s.id == id)
+            .unwrap();
+        state.frame.invalidate_layout();
+        &state.output
     }
 
     pub(super) fn leave_seat_output(&mut self, old: &smithay::output::Output) {

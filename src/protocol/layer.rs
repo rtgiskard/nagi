@@ -72,7 +72,6 @@ impl Nagi {
                     self.retire_layer(root);
                 }
                 self.layers_changed(&output);
-                self.request_redraw();
             }
         }
     }
@@ -89,7 +88,6 @@ impl Nagi {
         if let Some(output) = self.scene.layers.remove(root) {
             self.retire_layer(root);
             self.layers_changed(&output);
-            self.request_redraw();
         }
     }
 
@@ -98,7 +96,9 @@ impl Nagi {
         if !self.scene.is_active_output(output) {
             if changed && let Some(id) = self.scene.output_id(output).cloned() {
                 self.resize_output(&id);
-                self.invalidate_scene();
+                self.background_layout_changed(&id);
+            } else {
+                self.request_output_redraw(output);
             }
             return;
         }
@@ -106,10 +106,11 @@ impl Nagi {
             self.finish_window_drag();
             self.scene.snap_to_target();
             self.resize_layout(None);
-            self.invalidate_scene();
+            self.active_layout_changed();
         } else {
             self.scene.invalidate_surface_input();
             self.invalidate_pointer();
+            self.request_output_redraw(output);
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
     }
