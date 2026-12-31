@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol::ime::tests::{Events, Peer, Server, TouchNotice};
 use smithay::{
-    backend::input::{InputTime, KeyState, Keycode},
+    backend::input::{ButtonState, InputTime, KeyState, Keycode},
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::rustix::{
         fs::{MemfdFlags, ftruncate, memfd_create},
@@ -146,7 +146,7 @@ fn owner_loss_cancels_only_unconfirmed_requests() {
 }
 
 #[test]
-fn destroying_the_lock_role_cancels_touch_on_the_surviving_surface() {
+fn destroying_the_lock_role_retires_input_before_its_replacement() {
     let (mut server, mut peer, _) = Server::new();
     server.nagi.seat.add_touch();
     let primary = server.output.clone();
@@ -189,9 +189,29 @@ fn destroying_the_lock_role_cancels_touch_on_the_surviving_surface() {
     server.nagi.finish_touch_frame();
     peer.sync(&mut server);
     assert_eq!(peer.events.touch, [Down, Down, Frame]);
+
+    peer.bind::<wl_seat::WlSeat>().get_keyboard(&q, ());
+    peer.sync(&mut server);
+    let keyboard = server.nagi.seat.get_keyboard().unwrap();
+    let pointer = server.nagi.seat.get_pointer().unwrap();
+    let code = Keycode::from(38u32);
+    server
+        .nagi
+        .lock_key(code, KeyState::Pressed, InputTime::now());
+    server
+        .nagi
+        .lock_button(0x110, ButtonState::Pressed, InputTime::now());
+    peer.sync(&mut server);
+    assert_eq!(peer.events.keys, [30]);
+    assert!(pointer.is_grabbed());
+    assert_eq!(pointer.current_focus(), server.nagi.lock_input_surface());
+
     role.destroy();
     peer.sync(&mut server);
     server.nagi.refresh_session_lock();
+    assert!(!keyboard.pressed_keys().contains(&code));
+    assert!(!pointer.is_grabbed());
+    assert!(pointer.current_focus().is_none());
     server
         .nagi
         .touch_motion(0, (20., 20.).into(), InputTime::now());
@@ -204,6 +224,38 @@ fn destroying_the_lock_role_cancels_touch_on_the_surviving_surface() {
     peer.bind::<wl_seat::WlSeat>().get_touch(&q, ());
     peer.sync(&mut server);
     assert_eq!(peer.events.touch, [Down, Down, Frame, Cancel]);
+
+    let compositor = peer.bind::<wl_compositor::WlCompositor>();
+    let replacement = compositor.create_surface(&q, ());
+    let replacement_role = lock.get_lock_surface(
+        &replacement,
+        &peer.bind::<wl_output::WlOutput>(),
+        &q,
+        Sizes::default(),
+    );
+    peer.sync(&mut server);
+    replacement.attach(Some(&peer.buffer()), 0, 0);
+    replacement.commit();
+    peer.sync(&mut server);
+    server.nagi.refresh_session_lock();
+    let target = server.nagi.lock_input_surface().unwrap();
+    assert_eq!(keyboard.current_focus(), Some(target.clone()));
+    server.nagi.lock_motion((20., 20.).into(), InputTime::now());
+    assert_eq!(pointer.current_focus(), Some(target));
+    peer.sync(&mut server);
+    peer.events.keys.clear();
+    server
+        .nagi
+        .lock_key(code, KeyState::Released, InputTime::now());
+    server
+        .nagi
+        .lock_button(0x110, ButtonState::Released, InputTime::now());
+    for state in [KeyState::Pressed, KeyState::Released] {
+        server.nagi.lock_key(code, state, InputTime::now());
+    }
+    peer.sync(&mut server);
+    assert_eq!(peer.events.keys, [30, 30]);
+    replacement_role.destroy();
 }
 
 #[test]

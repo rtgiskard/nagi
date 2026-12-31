@@ -19,35 +19,7 @@ impl Nagi {
                 }
             }
             InputEvent::PointerButton { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
-                self.lock_motion(pointer.current_location(), event.time());
-                let button = ButtonEvent {
-                    button: event.button_code(),
-                    state: event.state(),
-                    time: event.time(),
-                    serial: SERIAL_COUNTER.next_serial(),
-                };
-                if button.state == ButtonState::Released {
-                    let Some(held) = self.pointer_state.take_button(button.button) else {
-                        return;
-                    };
-                    self.release_button(&pointer, held, &button);
-                } else {
-                    let Some(owner) = self.lock_input_surface() else {
-                        return;
-                    };
-                    if pointer.current_focus().as_ref() != Some(&owner) {
-                        return;
-                    }
-                    self.pointer_state.buttons.push(HeldButton {
-                        code: button.button,
-                        serial: button.serial,
-                        sequence: button.serial,
-                        recipient: Some(owner),
-                    });
-                    pointer.button(self, &button);
-                }
-                pointer.frame(self);
+                self.lock_button(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => {
                 let pointer = self.seat.get_pointer().unwrap();
@@ -62,6 +34,39 @@ impl Nagi {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn lock_button(&mut self, code: u32, state: ButtonState, time: InputTime) {
+        let pointer = self.seat.get_pointer().unwrap();
+        self.lock_motion(pointer.current_location(), time);
+        let serial = SERIAL_COUNTER.next_serial();
+        let button = ButtonEvent {
+            button: code,
+            state,
+            time,
+            serial,
+        };
+        if state == ButtonState::Released {
+            let Some(held) = self.pointer_state.take_button(code) else {
+                return;
+            };
+            self.release_button(&pointer, held, &button);
+        } else {
+            let Some(owner) = self.lock_input_surface() else {
+                return;
+            };
+            if pointer.current_focus().as_ref() != Some(&owner) {
+                return;
+            }
+            self.pointer_state.buttons.push(HeldButton {
+                code,
+                serial,
+                sequence: serial,
+                recipient: Some(owner),
+            });
+            pointer.button(self, &button);
+        }
+        pointer.frame(self);
     }
 
     pub(crate) fn lock_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {

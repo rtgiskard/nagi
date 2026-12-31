@@ -176,10 +176,11 @@ impl Nagi {
             lost_target |= !retain && self.scene.is_active_output(output);
             retain
         });
-        // Touch keeps its down-time target even when keyboard focus changes.
-        // Retiring only the role can leave that wl_surface alive indefinitely.
+        // A lock surface owns every input stream while it is presented. Retiring
+        // only the role can leave a pointer grab, keyboard hold, or touch contact
+        // targeting a dead surface until the backend happens to send a release.
         if lost_target && matches!(self.session_lock.phase, Phase::Locked(_)) {
-            self.cancel_touch();
+            self.block_input();
         }
         before != self.session_lock.surfaces.len()
     }
