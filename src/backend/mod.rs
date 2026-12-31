@@ -171,6 +171,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                 output.change_current_state(Some(mode), None, None, None);
                 output.delete_mode(previous);
                 state.set_output(&output);
+                state.configure_lock_output(&output);
                 state.request_redraw();
             }
             WinitEvent::Input(event) => state.process_input_event(event),

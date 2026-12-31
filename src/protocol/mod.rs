@@ -3,7 +3,7 @@ mod client;
 mod compositor;
 pub(crate) mod cursor;
 mod decoration;
-mod ime;
+pub(crate) mod ime;
 mod layer;
 pub(crate) mod nagi_shell;
 mod offer;

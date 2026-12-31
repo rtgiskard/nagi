@@ -295,10 +295,15 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         DrmEvent::VBlank(crtc) => {
             if let Some(active) = state.direct().active.as_mut() {
                 for slot in active.slots.values_mut() {
-                    if let Err(error) = slot.vblank(crtc, *metadata) {
-                        state.fail(error);
-                        break;
+                    match slot.vblank(crtc, *metadata) {
+                        Ok(None) => continue,
+                        Ok(Some(request)) => {
+                            let output = slot.monitor.output.clone();
+                            state.session_lock.presented(&output, request);
+                        }
+                        Err(error) => state.fail(error),
                     }
+                    break;
                 }
             }
         }
@@ -701,6 +706,7 @@ impl Nagi {
                 primary_changed |= previous.as_ref() != Some(&slot.monitor.output);
                 primary = Some(id.clone());
             }
+            self.configure_lock_output(&slot.monitor.output);
             slots.insert(id, slot);
         }
         for slot in old.into_values() {
@@ -799,7 +805,6 @@ impl Nagi {
     fn draw_scanout(&mut self) -> std::result::Result<(), (OutputId, Box<dyn std::error::Error>)> {
         let failed = self.failure.is_some();
         let lock_active = self.session_lock_active();
-        let lock_surfaces = self.session_lock_surfaces_snapshot();
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Ok(());
         };
@@ -826,7 +831,7 @@ impl Nagi {
                 continue;
             }
             let started = std::time::Instant::now();
-            let lock_surface = lock_surfaces.get(&OutputId(slot.monitor.output.name().into()));
+            let lock_surface = self.session_lock.surface_for(&slot.monitor.output);
             match slot.draw(
                 &mut active.renderer,
                 &mut self.scene,
@@ -835,6 +840,7 @@ impl Nagi {
                 position,
                 lock_active,
                 lock_surface,
+                self.session_lock.frame_request(&slot.monitor.output),
             ) {
                 Ok((output, frame)) => drawn.push((id.clone(), output, started, frame)),
                 Err(error) => {
@@ -844,10 +850,8 @@ impl Nagi {
             }
         }
         for (id, output, started, frame) in drawn {
-            let submitted = frame.submitted;
             self.finish_tick(&output, started, frame)
                 .map_err(|error| (id.clone(), error))?;
-            self.session_lock_frame_submitted(&output, submitted);
         }
         if let Some(failed) = failed_slot {
             return Err(failed);

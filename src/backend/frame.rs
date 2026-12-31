@@ -41,7 +41,8 @@ impl WinitFrame {
             state.invalidate_pointer();
         }
         let locked = state.session_lock_active();
-        let lock_surface = state.session_lock_surface(output).cloned();
+        let request = state.session_lock.frame_request(output);
+        let lock_surface = state.session_lock.surface_for(output);
         let Some(super::Backend::Winit(backend)) = &mut state.backend else {
             unreachable!("Winit redraw without a window");
         };
@@ -63,7 +64,7 @@ impl WinitFrame {
                 renderer,
                 &mut self.elements,
                 locked,
-                lock_surface.as_ref(),
+                lock_surface,
             );
             let background = crate::render::background(&state.scene);
             state
@@ -74,7 +75,7 @@ impl WinitFrame {
             let mut result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,
-                age,
+                if request.is_some() { 0 } else { age },
                 &self.elements,
                 background,
             );
@@ -90,7 +91,7 @@ impl WinitFrame {
             result?
         };
         let damage = result.damage.map(Vec::as_slice);
-        let submitted_at = if locked || damage.is_some_and(|rects| !rects.is_empty()) {
+        let submitted_at = if request.is_some() || damage.is_some_and(|rects| !rects.is_empty()) {
             #[cfg(feature = "benchmark")]
             let before = state.benchmark.as_ref().map(|_| Instant::now());
             backend.submit(damage)?;
@@ -104,7 +105,11 @@ impl WinitFrame {
             None
         };
         state.finish_frame(started, output, &result.states, submitted_at);
-        state.session_lock_frame_submitted(output, submitted_at.is_some());
+        if submitted_at.is_some()
+            && let Some(request) = request
+        {
+            state.session_lock.presented(output, request);
+        }
         Ok(())
     }
 }

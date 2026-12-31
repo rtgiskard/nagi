@@ -2,6 +2,7 @@ mod bindings;
 mod focus;
 mod interactive;
 mod keybinds;
+mod lock;
 mod overview;
 mod press;
 
@@ -403,6 +404,7 @@ impl Nagi {
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         if self.session_lock_active() {
+            self.lock_input(event);
             return;
         }
         match event {
@@ -563,6 +565,10 @@ impl Nagi {
         self.refresh_keyboard_root(serial);
         // A panel menu can own a grab even when there was no keyboard root.
         self.release_popup(serial);
+        self.restore_keyboard_root(serial);
+        if let Some(touch) = self.seat.get_touch() {
+            touch.cancel(self);
+        }
         self.finish_window_drag();
         if self.direct_session() {
             self.cancel_absolute_input();
@@ -597,6 +603,10 @@ impl Nagi {
         let time = InputTime::from_millis(0);
         for code in keyboard.pressed_keys() {
             let serial = SERIAL_COUNTER.next_serial();
+            if self.session_lock_active() {
+                self.lock_key(code, KeyState::Released, time);
+                continue;
+            }
             keyboard.input(
                 self,
                 code,

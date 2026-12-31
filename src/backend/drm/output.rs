@@ -1,4 +1,5 @@
 use std::time::Duration;
+use wayland_server::backend::ObjectId;
 
 use smithay::{
     backend::{
@@ -81,7 +82,7 @@ pub(super) struct Scanout {
     refresh: Refresh,
     cursor_mode: CursorMode,
     defer_cursor: bool,
-    pending: Option<(OutputPresentationFeedback, Planes)>,
+    pending: Option<(OutputPresentationFeedback, Planes, Option<ObjectId>)>,
     last: Option<(Planes, Option<u32>)>,
     sequence: u64,
     vrr_support: Option<VrrSupport>,
@@ -375,7 +376,7 @@ impl Scanout {
             self.compositor.vrr_enabled().into(),
             self.defer_cursor.into(),
         );
-        if let Some((_, planes)) = &self.pending {
+        if let Some((_, planes, _)) = &self.pending {
             planes.publish(resource, PlaneSet::Queued);
         }
         if let Some((planes, _)) = self.last {
@@ -538,12 +539,13 @@ impl Scanout {
         &mut self,
         metadata: Option<DrmEventMetadata>,
         stats: Option<&mut Stats>,
-    ) -> Result<()> {
+    ) -> Result<Option<ObjectId>> {
         let dispatched = stats.as_ref().map(|_| now());
         if self.compositor.frame_submitted()?.is_none() {
-            return Ok(());
+            return Ok(None);
         }
-        let (mut feedback, planes) = self.pending.take().expect("feedback for queued DRM frame");
+        let (mut feedback, planes, request) =
+            self.pending.take().expect("feedback for queued DRM frame");
         self.last = Some((planes, metadata.map(|m| m.sequence)));
         let mut flags = Kind::Vsync | Kind::HwCompletion;
         let time = match metadata.map(|m| m.time) {
@@ -563,7 +565,7 @@ impl Scanout {
                 dispatched,
             );
         }
-        Ok(())
+        Ok(request)
     }
 }
 
@@ -572,13 +574,13 @@ impl OutputSlot {
         &mut self,
         crtc: crtc::Handle,
         metadata: Option<DrmEventMetadata>,
-    ) -> Result<()> {
+    ) -> Result<Option<ObjectId>> {
         if let Some(scanout) = &mut self.scanout
             && scanout.compositor.crtc() == crtc
         {
-            scanout.complete(metadata, self.stats.as_deref_mut())?;
+            return scanout.complete(metadata, self.stats.as_deref_mut());
         }
-        Ok(())
+        Ok(None)
     }
 
     #[allow(
@@ -594,6 +596,7 @@ impl OutputSlot {
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
         locked: bool,
         lock_surface: Option<&smithay::wayland::session_lock::LockSurface>,
+        lock_request: Option<ObjectId>,
     ) -> Result<(Output, FrameOutcome)> {
         let output = &self.monitor.output;
         let primary = scene.is_primary_output(output);
@@ -602,6 +605,10 @@ impl OutputSlot {
             s.begin_draw();
         }
         let scanout = self.scanout.as_mut().expect("active scanout");
+        if lock_request.is_some() {
+            // Even an already blank output needs a new, observable lock flip.
+            scanout.compositor.reset_buffer_ages();
+        }
         let defer = primary && scanout.defer_cursor;
         if primary && !defer {
             cursor.prepare(
@@ -655,7 +662,8 @@ impl OutputSlot {
         } else {
             &cursor.image
         };
-        let (mut feedback, callbacks_pending) = collect_feedback(scene, output, &states, image);
+        let (mut feedback, callbacks_pending) =
+            collect_feedback(scene, output, &states, image, locked, lock_surface);
         if primary && !defer {
             let visible = cursor.finish_frame(output, &states, &mut feedback);
             if visible
@@ -665,7 +673,7 @@ impl OutputSlot {
                 planes.cursor = CursorPath::Software;
             }
         }
-        scanout.pending = planes.map(|planes| (feedback, planes));
+        scanout.pending = planes.map(|planes| (feedback, planes, lock_request));
         let frame = FrameOutcome {
             submitted,
             callbacks_pending,

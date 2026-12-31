@@ -1,78 +1,97 @@
-use std::collections::{HashMap, HashSet};
-
 use smithay::{
     output::Output,
     reexports::{
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
         wayland_server::{
-            Resource, protocol::wl_output::WlOutput, protocol::wl_surface::WlSurface,
+            Resource, backend::ObjectId, protocol::wl_output::WlOutput,
+            protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Size},
+    utils::{Logical, SERIAL_COUNTER, Size},
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
     },
 };
 
-use crate::{output::OutputId, state::Nagi};
+use crate::state::Nagi;
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Unlocked,
+    Pending(SessionLocker),
+    Locked(ExtSessionLockV1),
+    // A disconnected owner cannot authorize an unlock or transfer ownership.
+    Abandoned,
+}
 
 #[derive(Default)]
 pub(crate) struct SessionLock {
-    pending: Option<SessionLocker>,
-    locked: bool,
-    active_lock: Option<ExtSessionLockV1>,
-    surfaces: HashMap<OutputId, LockSurface>,
-    cleared: HashSet<OutputId>,
+    phase: Phase,
+    // Compare the actual outputs, not connector names reused after hotplug.
+    surfaces: Vec<(Output, LockSurface)>,
+    cleared: Vec<Output>,
 }
 
 impl SessionLock {
     pub(crate) fn active(&self) -> bool {
-        self.locked || self.pending.is_some()
+        !matches!(self.phase, Phase::Unlocked)
+    }
+
+    pub(super) fn owns_root(&self, root: &WlSurface) -> bool {
+        self.surfaces
+            .iter()
+            .any(|(_, lock)| lock.wl_surface() == root)
+    }
+
+    fn owner(&self) -> Option<&ExtSessionLockV1> {
+        match &self.phase {
+            Phase::Pending(locker) => Some(locker.ext_session_lock()),
+            Phase::Locked(lock) => Some(lock),
+            _ => None,
+        }
     }
 
     pub(crate) fn surface_for(&self, output: &Output) -> Option<&LockSurface> {
-        self.surfaces.get(&OutputId(output.name().into()))
+        self.surfaces
+            .iter()
+            .find(|(o, _)| o == output)
+            .map(|(_, s)| s)
     }
 
-    fn owns_surface(&self, surface: &LockSurface) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|locker| locker.ext_session_lock() == surface.ext_session_lock())
-            || self
-                .active_lock
-                .as_ref()
-                .is_some_and(|lock| lock == surface.ext_session_lock())
+    pub(crate) fn frame_request(&self, output: &Output) -> Option<ObjectId> {
+        match &self.phase {
+            Phase::Pending(locker) if !self.cleared.contains(output) => {
+                Some(locker.ext_session_lock().id())
+            }
+            _ => None,
+        }
+    }
+
+    // A flip submitted before locking (or for a cancelled request) is not evidence.
+    pub(crate) fn presented(&mut self, output: &Output, request: ObjectId) {
+        if self.frame_request(output).as_ref() == Some(&request) {
+            self.cleared.push(output.clone());
+        }
     }
 
     fn all_outputs_cleared(&self, state: &Nagi) -> bool {
-        let outputs = state
-            .scene
-            .outputs()
-            .map(|output| OutputId(output.name().into()));
-        all_outputs_cleared(&self.cleared, outputs)
+        let mut outputs = state.scene.outputs().peekable();
+        outputs.peek().is_some() && outputs.all(|output| self.cleared.contains(output))
     }
 
-    fn output_size(output: &Output) -> Option<Size<u32, Logical>> {
-        let mode = output.current_mode()?;
+    fn configure(output: &Output, surface: &LockSurface) {
+        let Some(mode) = output.current_mode() else {
+            return;
+        };
         let physical = output.current_transform().transform_size(mode.size);
         let logical = physical
             .to_f64()
             .to_logical(output.current_scale().fractional_scale())
             .to_i32_ceil::<i32>();
-        (logical.w > 0 && logical.h > 0).then(|| (logical.w as u32, logical.h as u32).into())
-    }
-
-    fn remove_output(&mut self, output: &Output) {
-        let id = OutputId(output.name().into());
-        self.surfaces.remove(&id);
-        self.cleared.remove(&id);
-    }
-
-    fn remove_surface(&mut self, surface: &WlSurface) -> bool {
-        let before = self.surfaces.len();
-        self.surfaces
-            .retain(|_, lock| lock.wl_surface() != surface && lock.alive());
-        before != self.surfaces.len()
+        let size: Size<u32, Logical> = (logical.w as u32, logical.h as u32).into();
+        surface.with_pending_state(|state| state.size = Some(size));
+        surface.send_configure();
     }
 }
 
@@ -85,101 +104,86 @@ impl Nagi {
         self.session_lock.surface_for(output)
     }
 
-    pub(crate) fn session_lock_surfaces_snapshot(&self) -> HashMap<OutputId, LockSurface> {
-        self.session_lock.surfaces.clone()
+    pub(crate) fn lock_input_surface(&self) -> Option<WlSurface> {
+        if !matches!(self.session_lock.phase, Phase::Locked(_)) {
+            return None;
+        }
+        let surface = self.session_lock.surface_for(self.scene.output()?)?;
+        (surface.alive() && surface.with_committed_state(|s| s.is_some()))
+            .then(|| surface.wl_surface().clone())
     }
 
-    pub(crate) fn session_lock_prune_dead(&mut self) {
-        let pending_dead = self
-            .session_lock
-            .pending
-            .as_ref()
-            .is_some_and(|locker| !locker.ext_session_lock().is_alive());
-        let active_dead = self
-            .session_lock
-            .active_lock
-            .as_ref()
-            .is_some_and(|lock| !lock.is_alive());
-        if !pending_dead && !active_dead {
-            return;
-        }
-        self.unlock();
-    }
-
-    pub(crate) fn session_lock_frame_submitted(&mut self, output: &Output, submitted: bool) {
-        if !submitted || self.session_lock.pending.is_none() {
-            return;
-        }
-        self.session_lock
-            .cleared
-            .insert(OutputId(output.name().into()));
-        if self.session_lock.all_outputs_cleared(self) {
-            let locker = self.session_lock.pending.take().unwrap();
-            self.session_lock.active_lock = Some(locker.ext_session_lock().clone());
-            locker.lock();
-            self.session_lock.locked = true;
-            self.focus_session_lock_surface();
-        }
-    }
-
-    pub(crate) fn session_lock_surface_commit(&mut self, surface: &WlSurface) {
-        if self
-            .session_lock
-            .surfaces
-            .values()
-            .any(|lock| lock.wl_surface() == surface)
-        {
-            if self.session_lock.locked {
-                self.focus_session_lock_surface();
+    pub(crate) fn refresh_session_lock(&mut self) {
+        match &self.session_lock.phase {
+            Phase::Unlocked | Phase::Abandoned => return,
+            Phase::Pending(locker) if !locker.ext_session_lock().is_alive() => {
+                self.unlock();
+                return;
             }
+            Phase::Locked(lock) if !lock.is_alive() => {
+                self.session_lock.phase = Phase::Abandoned;
+                self.session_lock.surfaces.clear();
+                self.block_input();
+                self.request_redraw();
+                return;
+            }
+            Phase::Pending(_) if self.session_lock.all_outputs_cleared(self) => {
+                let Phase::Pending(locker) = std::mem::take(&mut self.session_lock.phase) else {
+                    unreachable!()
+                };
+                self.session_lock.phase = Phase::Locked(locker.ext_session_lock().clone());
+                self.session_lock.cleared.clear();
+                locker.lock();
+            }
+            _ => {}
+        }
+        // Smithay clears the configure history on role destruction, even
+        // when the client keeps the underlying wl_surface and buffer alive.
+        let surfaces = &mut self.session_lock.surfaces;
+        let count = surfaces.len();
+        surfaces.retain(|(_, lock)| {
+            lock.alive()
+                && smithay::wayland::compositor::with_states(lock.wl_surface(), |states| {
+                    let role = states
+                        .data_map
+                        .get::<smithay::wayland::session_lock::LockSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap();
+                    role.last_acked.is_some() || !role.pending_configures.is_empty()
+                })
+        });
+        if surfaces.len() != count {
             self.request_redraw();
         }
+        let focus = self.lock_input_surface();
+        let keyboard = self.seat.get_keyboard().expect("keyboard device");
+        if keyboard.current_focus() != focus {
+            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        }
     }
 
-    pub(crate) fn focus_session_lock_surface(&mut self) {
-        let Some(output) = self.scene.output() else {
-            return;
-        };
-        let Some(surface) = self
-            .session_lock
-            .surface_for(output)
-            .filter(|surface| surface.with_cached_state(|state| state.last_acked.is_some()))
-        else {
-            return;
-        };
-        self.seat
-            .get_keyboard()
-            .expect("keyboard device")
-            .set_focus(
-                self,
-                Some(surface.wl_surface().clone()),
-                smithay::utils::SERIAL_COUNTER.next_serial(),
-            );
+    pub(crate) fn configure_lock_output(&self, output: &Output) {
+        if let Some(surface) = self.session_lock.surface_for(output) {
+            SessionLock::configure(output, surface);
+        }
     }
 
     pub(crate) fn session_lock_surface_destroyed(&mut self, surface: &WlSurface) {
-        if self.session_lock.remove_surface(surface) {
+        let surfaces = &mut self.session_lock.surfaces;
+        if let Some(i) = surfaces
+            .iter()
+            .position(|(_, lock)| lock.wl_surface() == surface)
+        {
+            surfaces.swap_remove(i);
             self.request_redraw();
         }
     }
 
     pub(crate) fn session_lock_output_removed(&mut self, output: &Output) {
-        self.session_lock.remove_output(output);
+        self.session_lock.surfaces.retain(|(o, _)| o != output);
+        self.session_lock.cleared.retain(|o| o != output);
     }
-}
-
-fn all_outputs_cleared(
-    cleared: &HashSet<OutputId>,
-    outputs: impl IntoIterator<Item = OutputId>,
-) -> bool {
-    let mut any = false;
-    for output in outputs {
-        any = true;
-        if !cleared.contains(&output) {
-            return false;
-        }
-    }
-    any
 }
 
 impl SessionLockHandler for Nagi {
@@ -188,31 +192,27 @@ impl SessionLockHandler for Nagi {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        // Smithay drops a rejected locker and reports failure to its client.
         if self.session_lock.active() {
             return;
         }
-        self.session_lock.pending = Some(confirmation);
+        self.session_lock.phase = Phase::Pending(confirmation);
         self.dismiss_overview();
-        self.session_lock.cleared.clear();
         self.screencopy.cancel();
         self.block_input();
         self.request_redraw();
     }
 
     fn unlock(&mut self) {
-        self.session_lock.pending = None;
-        self.session_lock.locked = false;
-        self.session_lock.active_lock = None;
-        self.session_lock.surfaces.clear();
-        self.session_lock.cleared.clear();
-        self.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
+        // Release keys held at unlock before restoring any desktop focus.
+        self.block_input();
+        self.session_lock = SessionLock::default();
+        self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.invalidate_pointer();
         self.request_redraw();
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        if !self.session_lock.owns_surface(&surface) {
+        if self.session_lock.owner() != Some(surface.ext_session_lock()) {
             return;
         }
         let Some(output) = Output::from_resource(&output) else {
@@ -221,60 +221,19 @@ impl SessionLockHandler for Nagi {
         if !self.scene.outputs().any(|candidate| candidate == &output) {
             return;
         }
-        if let Some(size) = SessionLock::output_size(&output) {
-            surface.with_pending_state(|state| state.size = Some(size));
-        }
-        surface.send_configure();
-        self.session_lock
-            .surfaces
-            .insert(OutputId(output.name().into()), surface);
+        SessionLock::configure(&output, &surface);
+        let surfaces = &mut self.session_lock.surfaces;
+        surfaces.retain(|(o, _)| o != &output);
+        surfaces.push((output, surface));
         self.request_redraw();
     }
 
-    fn ack_configure(
-        &mut self,
-        surface: WlSurface,
-        _configure: smithay::wayland::session_lock::LockSurfaceConfigure,
-    ) {
-        self.session_lock_surface_commit(&surface);
-    }
-
     fn lock_destroyed(&mut self, lock: &ExtSessionLockV1) {
-        let pending = self
-            .session_lock
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.ext_session_lock() == lock);
-        if pending {
+        if matches!(&self.session_lock.phase, Phase::Pending(p) if p.ext_session_lock() == lock) {
             self.unlock();
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn id(name: &str) -> OutputId {
-        OutputId(name.into())
-    }
-
-    #[test]
-    fn confirmation_waits_for_every_active_output() {
-        let outputs = [id("DP-1"), id("DP-2")];
-        let mut cleared = HashSet::new();
-        assert!(!all_outputs_cleared(&cleared, outputs.iter().cloned()));
-        cleared.insert(id("DP-1"));
-        assert!(!all_outputs_cleared(&cleared, outputs.iter().cloned()));
-        cleared.insert(id("DP-2"));
-        assert!(all_outputs_cleared(&cleared, outputs.iter().cloned()));
-    }
-
-    #[test]
-    fn confirmation_requires_an_active_output() {
-        assert!(!all_outputs_cleared(
-            &HashSet::new(),
-            std::iter::empty::<OutputId>(),
-        ));
-    }
-}
+mod tests;

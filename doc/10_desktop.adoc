@@ -381,10 +381,15 @@ flip or cursor placement. Captures are rejected while an
 Nagi implements `ext-session-lock-v1`. A lock request immediately suppresses
 normal keyboard, pointer and touch delivery, shortcuts, IPC actions and
 screencopy. Normal windows and panels are removed from the scene while the
-lock is pending or active. The lock is confirmed only after a submitted cleared
-frame has been recorded for every active output; lock surfaces are then
-rendered per output and receive keyboard focus after their first acknowledged
-buffer. Unlock restores the previous focus and redraws the desktop.
+lock is pending or active. Confirmation waits for a lock frame on every
+active output: a completed page flip on DRM, or a successful buffer swap in
+a nested session. A nested lock does not protect the host desktop.
+
+After confirmation, input goes only to a lock surface with a committed
+buffer. Unlock restores desktop focus. If the locker disconnects before
+confirmation, the request is cancelled. If it disconnects after confirmation,
+the desktop stays blank and locked. Nagi does not allow another client to
+take over; ending the session is then necessary.
 
 Session lock does not provide an xdg-desktop-portal permission service for
 ordinary screencopy requests. Only trusted clients should be granted access to

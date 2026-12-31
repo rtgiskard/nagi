@@ -116,7 +116,7 @@ fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {
 }
 
 fn finish_dispatch(state: &mut Nagi) {
-    state.session_lock_prune_dead();
+    state.refresh_session_lock();
     // Changing focus may change the cursor even on a commit with no damage.
     // Resolve that before testing scanout readiness: an empty frame has no flip.
     state.sample_direct_animation();

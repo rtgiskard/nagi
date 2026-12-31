@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::{scene::PopupChange, state::Nagi, window::SubsurfaceCount};
 use smithay::{
@@ -202,6 +202,9 @@ impl InputMethodHandler for Nagi {
 
 impl VirtualKeyboardHandler for Nagi {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        if self.session_lock_active() {
+            return;
+        }
         // This endpoint only echoes keys from the seat's keymap. The physical
         // event already advanced XKB and ran the shortcut filter. Doing either
         // again would eat key presses or feed them back to the IME indefinitely.

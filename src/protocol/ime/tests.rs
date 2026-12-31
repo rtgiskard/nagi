@@ -46,10 +46,10 @@ use wayland_protocols_misc::{
 };
 
 #[derive(Default)]
-struct Events {
+pub(crate) struct Events {
     globals: HashMap<String, u32>,
     frames: usize,
-    keys: Vec<u32>,
+    pub(crate) keys: Vec<u32>,
 }
 
 macro_rules! ignore {
@@ -140,15 +140,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
     }
 }
 
-struct Peer {
-    queue: EventQueue<Events>,
-    connection: Connection,
+pub(crate) struct Peer {
+    pub(crate) queue: EventQueue<Events>,
+    pub(crate) connection: Connection,
     registry: wl_registry::WlRegistry,
-    events: Events,
+    pub(crate) events: Events,
 }
 
 impl Peer {
-    fn new(socket: UnixStream, server: &mut Server) -> Self {
+    pub(crate) fn new(socket: UnixStream, server: &mut Server) -> Self {
         let connection = Connection::from_socket(socket).unwrap();
         let queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
@@ -162,7 +162,7 @@ impl Peer {
         peer
     }
 
-    fn sync(&mut self, server: &mut Server) {
+    pub(crate) fn sync(&mut self, server: &mut Server) {
         self.connection.display().sync(&self.queue.handle(), false);
         self.connection.flush().unwrap();
         server.display.dispatch_clients(&mut server.nagi).unwrap();
@@ -171,7 +171,7 @@ impl Peer {
         self.queue.dispatch_pending(&mut self.events).unwrap();
     }
 
-    fn bind<P: Proxy + 'static>(&self) -> P
+    pub(crate) fn bind<P: Proxy + 'static>(&self) -> P
     where
         Events: Dispatch<P, ()>,
     {
@@ -183,7 +183,7 @@ impl Peer {
         )
     }
 
-    fn buffer(&self) -> wl_buffer::WlBuffer {
+    pub(crate) fn buffer(&self) -> wl_buffer::WlBuffer {
         let q = self.queue.handle();
         let file = memfd_create("ime", MemfdFlags::CLOEXEC).unwrap();
         ftruncate(&file, 128 * 64 * 4).unwrap();
@@ -195,7 +195,7 @@ impl Peer {
         buffer
     }
 
-    fn editor(&mut self, server: &mut Server) {
+    pub(crate) fn editor(&mut self, server: &mut Server) -> wl_surface::WlSurface {
         let q = self.queue.handle();
         let root = self
             .bind::<wl_compositor::WlCompositor>()
@@ -207,18 +207,19 @@ impl Peer {
         root.attach(Some(&self.buffer()), 0, 0);
         root.commit();
         self.sync(server);
+        root
     }
 }
 
-struct Server {
-    nagi: Nagi,
-    display: Display<Nagi>,
+pub(crate) struct Server {
+    pub(crate) nagi: Nagi,
+    pub(crate) display: Display<Nagi>,
     events: EventLoop<'static, Nagi>,
-    output: Output,
+    pub(crate) output: Output,
 }
 
 impl Server {
-    fn new() -> (Self, Peer, Peer) {
+    pub(crate) fn new() -> (Self, Peer, Peer) {
         let display = Display::new().unwrap();
         let events = EventLoop::try_new().unwrap();
         let mut config = Config::default();

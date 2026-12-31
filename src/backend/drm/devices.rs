@@ -218,18 +218,42 @@ impl Nagi {
     }
 
     pub(super) fn process_libinput(&mut self, event: InputEvent<Libinput>) {
-        if !matches!(
-            event,
-            InputEvent::DeviceRemoved { .. } | InputEvent::DeviceAdded { .. }
-        ) && self.session_lock_active()
-        {
-            return;
-        }
         match event {
             // Suspend also generates device removals, even after seat deactivation.
             InputEvent::DeviceRemoved { device } => self.remove_device(device),
             _ if !self.direct().accept_input(&event) => (),
             InputEvent::DeviceAdded { device } => self.add_device(device),
+            event if self.session_lock_active() => match event {
+                InputEvent::TouchDown { event } => {
+                    if let Some(position) = self.direct().touch_position(&event) {
+                        self.lock_touch_down(event.seat_slot(), position, event.time());
+                    }
+                }
+                InputEvent::TouchMotion { event } => {
+                    if let Some(position) = self.direct().touch_position(&event) {
+                        self.lock_touch_motion(event.seat_slot(), position, event.time());
+                    }
+                }
+                InputEvent::TouchUp { event } => {
+                    self.lock_touch_up(event.seat_slot(), event.time())
+                }
+                InputEvent::TouchCancel { .. } => {
+                    if let Some(touch) = self.seat.get_touch() {
+                        touch.cancel(self);
+                    }
+                }
+                InputEvent::TouchFrame { .. } => {
+                    if let Some(touch) = self.seat.get_touch() {
+                        touch.frame(self);
+                    }
+                }
+                InputEvent::PointerMotionAbsolute { event } => {
+                    if let Some(location) = self.direct().project(&event, None) {
+                        self.lock_motion(location, event.time());
+                    }
+                }
+                event => self.lock_input(event),
+            },
             InputEvent::GestureSwipeBegin { event } => {
                 if event.fingers() == 4 {
                     self.start_device_swipe(event.device());

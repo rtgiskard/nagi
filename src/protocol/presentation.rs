@@ -21,6 +21,18 @@ use crate::state::Nagi;
 impl Nagi {
     pub(crate) fn send_callbacks(&self, output: &Output) {
         let elapsed = self.start_time.elapsed();
+        if self.session_lock_active() {
+            if let Some(lock) = self.session_lock_surface(output) {
+                send_frames_surface_tree(
+                    lock.wl_surface(),
+                    output,
+                    elapsed,
+                    None,
+                    surface_primary_scanout_output,
+                );
+            }
+            return;
+        }
         for window in self.scene.feedback_windows(output, false) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
@@ -69,6 +81,8 @@ impl Nagi {
             output,
             render_states,
             &CursorImageStatus::Hidden,
+            self.session_lock_active(),
+            self.session_lock_surface(output),
         );
         if let Err(error) = self.finish_tick(
             output,
@@ -98,6 +112,8 @@ pub(crate) fn collect_feedback(
     output: &Output,
     render_states: &RenderElementStates,
     cursor: &CursorImageStatus,
+    locked: bool,
+    lock_surface: Option<&smithay::wayland::session_lock::LockSurface>,
 ) -> (OutputPresentationFeedback, bool) {
     let mut feedback = OutputPresentationFeedback::new(output);
     let pending = std::cell::Cell::new(false);
@@ -134,6 +150,17 @@ pub(crate) fn collect_feedback(
     let flags = |surface: &_, _: &_| {
         surface_presentation_feedback_flags_from_states(surface, None, render_states)
     };
+    if locked {
+        if let Some(surface) = lock_surface {
+            take_presentation_feedback_surface_tree(
+                surface.wl_surface(),
+                &mut feedback,
+                primary,
+                flags,
+            );
+        }
+        return (feedback, pending.get());
+    }
     if scene.is_primary_output(output) {
         if let Some(icon) = scene.drag_icon() {
             take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
