@@ -92,7 +92,6 @@ impl Nagi {
         let Some(id) = self.scene.layout.focused_window() else {
             return false;
         };
-        let floating = self.scene.layout.is_floating(id);
         let changed = {
             let state = self.scene.windows.windows.get_mut(&id).unwrap();
             action.apply(&mut state.tags)
@@ -100,12 +99,8 @@ impl Nagi {
         if !changed {
             return false;
         }
-        let policy_changed = self.scene.windows.refresh_policy(id, floating);
+        self.refresh_window_style(id);
         self.desktop_changed();
-        if policy_changed {
-            self.invalidate_scene();
-            self.request_redraw();
-        }
         true
     }
 }

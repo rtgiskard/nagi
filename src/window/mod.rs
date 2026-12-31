@@ -162,9 +162,8 @@ impl WindowRegistry {
                 urgent_since: None,
                 last_focus: None,
                 tags: Vec::new(),
-                policy: self
-                    .rules
-                    .policy(crate::config::windows::WindowMatch::default()),
+                // Mapping resolves the current role metadata and final layer.
+                policy: Default::default(),
                 modes: Default::default(),
                 fullscreen_output: None,
                 limits: Default::default(),
@@ -242,7 +241,7 @@ impl WindowRegistry {
             tags: &state.tags,
             ..Default::default()
         };
-        let policy = if rules.is_empty() {
+        let policy = if !rules.depends_on_title() && !rules.depends_on_app_id() {
             rules.policy(window)
         } else {
             with_states(state.toplevel().wl_surface(), |states| {
@@ -267,7 +266,7 @@ impl WindowRegistry {
     }
 
     pub(crate) fn opening(&self, id: WindowId) -> crate::config::windows::OpenPolicy {
-        if self.rules.is_empty() {
+        if !self.rules.has_opening_rules() {
             return Default::default();
         }
         let state = &self.windows[&id];
@@ -365,6 +364,20 @@ impl WindowRegistry {
 
     pub fn id_for_surface(&self, surface: &WlSurface) -> Option<WindowId> {
         self.surfaces.get(&surface.id()).copied()
+    }
+}
+
+impl crate::state::Nagi {
+    pub(crate) fn refresh_window_style(&mut self, id: WindowId) {
+        let floating = self.scene.layout.is_floating(id);
+        let changed = self.scene.windows.refresh_policy(id, floating);
+        // Hidden windows still expose their style through inspection. Masks
+        // affect input, but no style rule moves a window.
+        if changed && self.scene.affects_frame(id) {
+            self.scene.invalidate_surface_input();
+            self.invalidate_pointer();
+            self.request_redraw();
+        }
     }
 }
 

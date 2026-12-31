@@ -13,6 +13,9 @@ use crate::window::Tag;
 pub(crate) struct Windows {
     pub prefer_no_csd: bool,
     rules: Vec<Rule>,
+    has_opening: bool,
+    style_by_title: bool,
+    style_by_app_id: bool,
 }
 
 impl Default for Windows {
@@ -20,6 +23,9 @@ impl Default for Windows {
         Self {
             prefer_no_csd: true,
             rules: Vec::new(),
+            has_opening: false,
+            style_by_title: false,
+            style_by_app_id: false,
         }
     }
 }
@@ -162,7 +168,17 @@ impl Windows {
             .reserve(nodes.iter().filter(|n| n.name().value() == "rule").count());
         decoder.visit_repeated(nodes, |decoder, item| {
             match item.name() {
-                "rule" => self.rules.push(Rule::decode(decoder, item)?),
+                "rule" => {
+                    let rule = Rule::decode(decoder, item)?;
+                    self.has_opening |= rule.has_opening;
+                    if rule.has_style {
+                        for selector in rule.matches.iter().chain(&rule.excludes) {
+                            self.style_by_title |= selector.title.is_some();
+                            self.style_by_app_id |= selector.app_id.is_some();
+                        }
+                    }
+                    self.rules.push(rule);
+                }
                 "prefer-no-csd" => {
                     if let Some(first) = prefer_no_csd {
                         return Err(duplicate(
@@ -188,7 +204,7 @@ impl Windows {
             policy.opacity = 0.12;
         }
         for rule in &self.rules {
-            if !rule.applies(&window) {
+            if !rule.has_style || !rule.applies(&window) {
                 continue;
             }
             policy.opacity = rule.opacity.unwrap_or(policy.opacity);
@@ -210,7 +226,7 @@ impl Windows {
     pub(crate) fn opening(&self, window: WindowMatch<'_>) -> OpenPolicy {
         let mut open = OpenPolicy::default();
         for rule in &self.rules {
-            if !rule.applies(&window) {
+            if !rule.has_opening || !rule.applies(&window) {
                 continue;
             }
             let source = &rule.open;
@@ -242,16 +258,16 @@ impl Windows {
         open
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+    pub(crate) fn has_opening_rules(&self) -> bool {
+        self.has_opening
     }
 
     pub(crate) fn depends_on_title(&self) -> bool {
-        self.rules.iter().any(Rule::depends_on_title)
+        self.style_by_title
     }
 
     pub(crate) fn depends_on_app_id(&self) -> bool {
-        self.rules.iter().any(Rule::depends_on_app_id)
+        self.style_by_app_id
     }
 }
 
@@ -321,24 +337,12 @@ struct Rule {
     border: Option<BorderRule>,
     focus_ring: Option<FocusRingRule>,
     shadow: Option<ShadowRule>,
+    has_opening: bool,
+    has_style: bool,
     open: OpenPolicy,
 }
 
 impl Rule {
-    fn depends_on_title(&self) -> bool {
-        self.matches
-            .iter()
-            .chain(&self.excludes)
-            .any(|s| s.title.is_some())
-    }
-
-    fn depends_on_app_id(&self) -> bool {
-        self.matches
-            .iter()
-            .chain(&self.excludes)
-            .any(|s| s.app_id.is_some())
-    }
-
     fn applies(&self, window: &WindowMatch<'_>) -> bool {
         let matches = |selector: &Selector| selector.matches(window);
         (self.matches.is_empty() || self.matches.iter().any(matches))
@@ -347,14 +351,14 @@ impl Rule {
 
     fn decode(decoder: &mut Decoder, setting: Setting<'_>) -> Result<Self> {
         let mut rule = Self::default();
-        let mut has_property = false;
         let nodes = setting.group()?;
         let mut properties = Vec::new();
         decoder.visit_repeated(nodes, |decoder, item| {
             match item.name() {
                 "match" => return add_selector(item, &mut rule.matches),
                 "exclude" => return add_selector(item, &mut rule.excludes),
-                _ => has_property = true,
+                "open" => rule.has_opening = true,
+                _ => rule.has_style = true,
             }
             if let Some((_, first)) = properties.iter().find(|(name, _)| *name == item.name()) {
                 return Err(duplicate(
@@ -374,7 +378,7 @@ impl Rule {
             }
             Ok(())
         });
-        if !has_property {
+        if properties.is_empty() {
             return Err(setting.invalid("`rule` requires a window property"));
         }
         Ok(rule)
@@ -654,10 +658,28 @@ mod tests {
         assert!(!empty.depends_on_title());
         assert!(!empty.depends_on_app_id());
 
+        let opening = Config::for_test(
+            r#"windows {
+            rule { match title=terminal; exclude app-id=launcher; open { width 320; } }
+        }"#,
+        )
+        .windows;
+        assert!(!opening.depends_on_title());
+        assert!(!opening.depends_on_app_id());
+        assert_eq!(
+            opening
+                .opening(WindowMatch {
+                    title: Some("terminal"),
+                    ..Default::default()
+                })
+                .width,
+            Some(320)
+        );
+
         let windows = Config::parse(
             r#"windows {
                 rule { match title=terminal; opacity 0; }
-                rule { exclude app-id=launcher; opacity 0.5; }
+                rule { exclude app-id=launcher; open { height 240; }; opacity 0.5; }
                 rule { match tag=overlay; opacity 0.25; }
             }"#
             .into(),
@@ -1104,6 +1126,68 @@ mod tests {
         );
         assert_eq!(open.workspace.map(|n| n.get()), Some(2));
         assert_eq!(open.output.as_deref(), Some("DP-1"));
+    }
+
+    #[test]
+    fn metadata_rules_update_hidden_windows_without_reapplying_opening_size() {
+        use crate::{
+            layout::{Resize, Transfer, WorkspaceTarget},
+            protocol::ime::tests::Server,
+        };
+        use wayland_client::protocol::wl_compositor::WlCompositor;
+        use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+        let (mut server, mut peer, _) = Server::new();
+        server.nagi.scene.windows.rules = Config::for_test(
+            r#"windows {
+            rule { match title=wide; open { width 350; }; opacity 0.5; }
+            rule { match app-id=editor; exclude title=wide; opacity 0.75; }
+        }"#,
+        )
+        .windows;
+        let q = peer.queue.handle();
+        let root = peer.bind::<WlCompositor>().create_surface(&q, ());
+        let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        top.set_title("wide".into());
+        root.commit();
+        peer.sync(&mut server);
+        root.attach(Some(&peer.buffer()), 0, 0);
+        root.commit();
+        peer.sync(&mut server);
+        let id = server.nagi.focused_window().unwrap();
+        assert_eq!(server.nagi.scene.layout.target_size(id).unwrap().w, 350);
+        assert_eq!(server.nagi.scene.windows.render_window(id).1.opacity, 0.5);
+        assert!(
+            server
+                .nagi
+                .scene
+                .layout
+                .resize_focused(Resize::SetWidth(420))
+        );
+        assert!(
+            server
+                .nagi
+                .scene
+                .layout
+                .switch_workspace(WorkspaceTarget::Down, Transfer::Focus)
+        );
+        top.set_title("normal".into());
+        peer.sync(&mut server);
+        assert_eq!(server.nagi.scene.windows.render_window(id).1.opacity, 1.0);
+        top.set_app_id("editor".into());
+        peer.sync(&mut server);
+        assert_eq!(server.nagi.scene.windows.render_window(id).1.opacity, 0.75);
+        assert!(
+            server
+                .nagi
+                .scene
+                .layout
+                .switch_workspace(WorkspaceTarget::Up, Transfer::Focus)
+        );
+        top.set_title("wide".into());
+        peer.sync(&mut server);
+        assert_eq!(server.nagi.scene.layout.target_size(id).unwrap().w, 420);
+        assert_eq!(server.nagi.scene.windows.render_window(id).1.opacity, 0.5);
     }
 
     #[test]

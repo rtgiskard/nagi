@@ -57,33 +57,11 @@ impl XdgShellHandler for Nagi {
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
-        if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
-            let changed = self.scene.windows.rules.depends_on_title()
-                && self
-                    .scene
-                    .windows
-                    .refresh_policy(id, self.scene.layout.is_floating(id));
-            if changed {
-                self.invalidate_scene();
-                self.request_redraw();
-            }
-            self.nagi_shell.metadata_changed(id);
-        }
+        self.toplevel_metadata_changed(&surface, self.scene.windows.rules.depends_on_title());
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        if let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) {
-            let changed = self.scene.windows.rules.depends_on_app_id()
-                && self
-                    .scene
-                    .windows
-                    .refresh_policy(id, self.scene.layout.is_floating(id));
-            if changed {
-                self.invalidate_scene();
-                self.request_redraw();
-            }
-            self.nagi_shell.metadata_changed(id);
-        }
+        self.toplevel_metadata_changed(&surface, self.scene.windows.rules.depends_on_app_id());
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -216,6 +194,16 @@ impl XdgShellHandler for Nagi {
 }
 
 impl Nagi {
+    fn toplevel_metadata_changed(&mut self, surface: &ToplevelSurface, affects_style: bool) {
+        let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        self.nagi_shell.metadata_changed(id);
+        if affects_style && self.scene.windows.mapped(id) {
+            self.refresh_window_style(id);
+        }
+    }
+
     pub(super) fn attach_layer_popup(&mut self, root: &WlSurface, popup: PopupSurface) {
         remember_root(popup.wl_surface(), root);
         self.inherit_scale(popup.wl_surface(), root);
