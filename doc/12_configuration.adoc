@@ -24,7 +24,9 @@ leaves the active configuration unchanged. Successful reloads update keyboard
 shortcuts and repeat settings, layout and overview styling, cursor appearance,
 environment values used by future shortcut launches, and the reloadable input
 device properties and output rules. Existing windows keep the opening window
-policy they were created with. Session startup is intentionally one-shot:
+policy they were created with. If the compiled keymap is unchanged, reloading
+preserves the active keyboard layout and locked modifiers such as Caps Lock.
+Session startup is intentionally one-shot:
 `startup` programs, the input method, `--command`, Xwayland selection and
 server-side decoration globals are not restarted or replaced by reload.
 
