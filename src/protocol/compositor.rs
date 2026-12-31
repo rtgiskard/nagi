@@ -351,7 +351,10 @@ impl Nagi {
 }
 
 impl BufferHandler for Nagi {
-    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer) {
+        self.capture.buffer_destroyed(buffer);
+        self.screencopy.buffer_destroyed(buffer);
+    }
 }
 
 impl ShmHandler for Nagi {

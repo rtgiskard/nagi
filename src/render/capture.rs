@@ -12,8 +12,20 @@ use smithay::{
         },
     },
     output::Output,
-    utils::{Physical, Rectangle, Transform},
+    utils::{Physical, Rectangle, Size, Transform},
 };
+
+pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
+    matches!(
+        shm::with_buffer_contents(buffer, |_, _, data| {
+            matches!(data.format, Format::Xrgb8888 | Format::Argb8888)
+                && data.width == size.w
+                && data.height == size.h
+                && data.stride / 4 >= size.w
+        }),
+        Ok(true)
+    )
+}
 
 pub(crate) fn render(
     renderer: &mut GlesRenderer,
@@ -95,6 +107,10 @@ pub(crate) fn copy_shm_pixels(
             return Err("SHM buffer too small".into());
         }
         unsafe {
+            if stride == row_len {
+                ptr::copy_nonoverlapping(pixels.as_ptr(), pool.add(offset), row_len * rows);
+                return Ok(());
+            }
             for y in 0..rows {
                 ptr::copy_nonoverlapping(
                     pixels.as_ptr().add(y * row_len),

@@ -206,6 +206,7 @@ pub(super) fn init(
         match event {
             Event::PauseSession => {
                 state.screencopy.cancel();
+                state.capture.cancel();
                 state.cancel_frame_timer();
                 let direct = state.direct();
                 if let Some(active) = direct.active.as_mut() {

@@ -467,9 +467,13 @@ a hardware page flip.
 
 Nagi also advertises `ext-image-capture-source-v1` for outputs and
 `ext-image-copy-capture-v1` for shared-memory streams. The first frame is
-immediate; later requests wait for damage. A nested session cannot include
-the host window system's cursor. Only output sources are available, not
-individual windows.
+immediate; later requests wait for damage. Use the most recently advertised
+buffer size, including after a mode change. Destroying the capture session
+does not cancel a frame already created from it. To discard the frame,
+destroy the frame itself.
+
+A nested session cannot include the host window system's cursor. Only output
+sources are available, not individual windows.
 
 For desktop applications, install `xdg-desktop-portal` and
 `xdg-desktop-portal-wlr`, select the wlr backend in the portal configuration,

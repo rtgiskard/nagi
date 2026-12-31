@@ -18,7 +18,6 @@ use smithay::{
         },
     },
     utils::{Clock, Logical, Monotonic, Physical, Rectangle, Size, Transform},
-    wayland::shm,
 };
 
 use crate::{
@@ -61,10 +60,9 @@ impl Info {
     }
 
     fn current(&self, output: &Output) -> bool {
-        self.output.upgrade().as_ref() == Some(output)
-            && output
-                .current_mode()
-                .is_some_and(|mode| mode.size == self.size)
+        output
+            .current_mode()
+            .is_some_and(|mode| mode.size == self.size)
             && output.current_transform() == self.transform
             && output.current_scale().fractional_scale() == self.scale
     }
@@ -218,13 +216,7 @@ impl Dispatch<Frame, FrameData> for Nagi {
             return;
         }
         let size = info.buffer_rect().size;
-        let valid = shm::with_buffer_contents(&buffer, |_, _, meta| {
-            matches!(meta.format, Format::Xrgb8888 | Format::Argb8888)
-                && meta.width == size.w
-                && meta.height == size.h
-                && meta.stride >= size.w * 4
-        });
-        if !matches!(valid, Ok(true)) {
+        if !capture::valid_shm(&buffer, size) {
             frame.post_error(
                 frame::Error::InvalidBuffer,
                 "expected matching 32-bit SHM buffer",
@@ -263,6 +255,16 @@ impl Screencopy {
         }
     }
 
+    pub(super) fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        self.0.retain(|request| {
+            if &request.buffer == buffer {
+                request.frame.failed();
+                return false;
+            }
+            true
+        });
+    }
+
     pub(crate) fn cancel_output(&mut self, output: &Output) {
         self.0.retain(|request| {
             let data = request.frame.data::<FrameData>().unwrap();
@@ -288,16 +290,11 @@ impl Screencopy {
         background: [f32; 4],
     ) -> usize {
         let mut captures = 0;
-        let mut texture = None;
-        let mut rendered_cursor = None;
+        let mut textures = [None, None];
         self.0.retain(|request| {
             let frame = &request.frame;
             let data = frame.data::<FrameData>().unwrap();
             let info = data.info.as_ref().unwrap();
-            if !request.buffer.is_alive() {
-                frame.failed();
-                return false;
-            }
             if !info.belongs_to(output) {
                 return true;
             }
@@ -305,17 +302,10 @@ impl Screencopy {
                 frame.failed();
                 return false;
             }
-            let draw_elements = if data.overlay_cursor {
-                elements
-            } else {
-                &elements[cursor_count..]
-            };
-            if rendered_cursor != Some(data.overlay_cursor) {
-                texture = None;
-                rendered_cursor = Some(data.overlay_cursor);
-            }
-            let mut history = data.history.0.lock().unwrap();
+            let start = if data.overlay_cursor { 0 } else { cursor_count };
+            let draw_elements = &elements[start..];
             if request.with_damage {
+                let mut history = data.history.0.lock().unwrap();
                 if !history
                     .as_ref()
                     .is_some_and(|last| last.output.upgrade().as_ref() == Some(output))
@@ -347,22 +337,25 @@ impl Screencopy {
                 }
             }
             let rect = info.buffer_rect();
-            captures += 1;
+            let texture = &mut textures[usize::from(start != 0)];
             if let Err(error) = capture::render(
                 renderer,
                 output,
                 draw_elements,
                 background,
-                &mut texture,
+                texture,
                 rect,
                 &request.buffer,
             ) {
-                texture = None;
-                *history = None;
+                *texture = None;
+                if request.with_damage {
+                    *data.history.0.lock().unwrap() = None;
+                }
                 eprintln!("nagi: screencopy failed: {error}");
                 frame.failed();
                 return false;
             }
+            captures += 1;
             frame.flags(frame::Flags::empty());
             if request.with_damage {
                 frame.damage(0, 0, rect.size.w as u32, rect.size.h as u32);
