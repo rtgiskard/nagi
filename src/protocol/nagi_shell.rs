@@ -1065,28 +1065,34 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                     .subscriptions
                     .iter()
                     .any(|sub| sub.workspace_active(id, resource));
-                if !active {
+                if !active || state.control_blocked() {
                     return;
                 }
                 let layout = &state.scene.layout;
-                let mut index = layout.workspaces().find(|w| w.id == *id).map(|w| w.index);
-                if index.is_none() && resource.version() >= 2 && !state.control_blocked() {
-                    let target = state.scene.outputs().find_map(|output| {
-                        let target = state.scene.output_id(output)?;
-                        let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
-                        Some((target.clone(), ws.index))
-                    });
-                    if let Some((target, number)) = target
-                        && state.navigate_output(&target, OutputTransfer::Focus)
-                    {
-                        index = Some(number);
-                    }
-                }
-                if let Some(index) = index {
-                    state.apply_control(Action::Workspace {
+                let local = layout.workspaces().find(|w| w.id == *id).map(|w| w.index);
+                if let Some(index) = local {
+                    state.execute_action(Action::Workspace {
                         target: WorkspaceTarget::Index(index.try_into().unwrap()),
                         transfer: Transfer::Focus,
                     });
+                } else if resource.version() >= 2 {
+                    let target = state.scene.outputs().find_map(|output| {
+                        let target = state.scene.output_id(output)?;
+                        let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
+                        Some((target.clone(), ws.index, ws.active))
+                    });
+                    match target {
+                        Some((output, _, true)) => {
+                            state.navigate_output(&output, OutputTransfer::Focus);
+                        }
+                        Some((output, index, false)) => {
+                            let target = WorkspaceTarget::Index(index.try_into().unwrap());
+                            state.focus_other_output(&output, |layout| {
+                                layout.switch_workspace(target, Transfer::Focus)
+                            });
+                        }
+                        None => {}
+                    }
                 }
             }
             nagi_workspace_v1::Request::Destroy => {

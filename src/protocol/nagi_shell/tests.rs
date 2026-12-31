@@ -249,6 +249,47 @@ fn second_output_can_be_activated_by_workspace_identity() {
 }
 
 #[test]
+fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
+    let (mut nagi, mut session) = setup_version(2);
+    nagi.set_output(&monitor("A"));
+    nagi.attach_secondary_output(&monitor("B"));
+    let events = session.sync(&mut nagi);
+    let workspace = events
+        .iter()
+        .find_map(|event| match event {
+            Event::OnOutput(index, Some(name)) if name == "B" => Some(*index),
+            _ => None,
+        })
+        .unwrap();
+    let control = session
+        .peer
+        .shell
+        .as_ref()
+        .unwrap()
+        .control(&session.queue.handle(), ());
+    control.output(1, "B".into(), control::OutputTransfer::Focus);
+    session.sync(&mut nagi);
+    let map = |nagi: &mut Nagi, session: &mut Session| {
+        let (surface, buffer) = xdg_window(nagi, session);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        session.sync(nagi);
+        nagi.focused_window().unwrap()
+    };
+    let destination = map(&mut nagi, &mut session);
+    control.activate_workspace(2, 2);
+    session.sync(&mut nagi);
+    let old = map(&mut nagi, &mut session);
+    control.output(3, "A".into(), control::OutputTransfer::Focus);
+    session.sync(&mut nagi);
+    assert!(nagi.scene.windows.mark_urgent(old));
+    session.peer.workspaces[workspace].activate();
+    session.sync(&mut nagi);
+    assert_eq!(nagi.focused_window(), Some(destination));
+    assert!(nagi.scene.windows.urgent(old));
+}
+
+#[test]
 fn v2_reports_detached_workspace_output() {
     let (mut nagi, mut session) = setup_version(2);
     let events = session.sync(&mut nagi);

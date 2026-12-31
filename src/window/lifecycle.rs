@@ -490,7 +490,9 @@ impl Nagi {
         if let Some(output) = self.scene.layout.output_for_window(id)
             && self.scene.layout.active_output() != Some(output)
         {
-            return self.focus_other_output(&output.clone(), id);
+            return self.focus_other_output(&output.clone(), |layout| {
+                layout.focus_window(id) || layout.focus_hidden_window(id)
+            });
         }
         let serial = SERIAL_COUNTER.next_serial();
         if self.scene.layout.focused_window() == Some(id) {

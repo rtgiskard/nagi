@@ -1,4 +1,4 @@
-use super::{WindowId, WindowRegistry};
+use super::WindowRegistry;
 use crate::{action::OutputTransfer, layout::LayoutState, output::OutputId, state::Nagi};
 use smithay::{backend::input::InputTime, output::Output, utils::SERIAL_COUNTER};
 
@@ -122,12 +122,12 @@ impl Nagi {
         true
     }
 
-    pub(super) fn focus_other_output(&mut self, output: &OutputId, id: WindowId) -> bool {
-        if !self.can_switch_output()
-            || !self.scene.layout.with_output(output, |layout| {
-                layout.focus_window(id) || layout.focus_hidden_window(id)
-            })
-        {
+    pub(crate) fn focus_other_output(
+        &mut self,
+        output: &OutputId,
+        select: impl FnOnce(&mut LayoutState) -> bool,
+    ) -> bool {
+        if !self.can_switch_output() || !self.scene.layout.with_output(output, select) {
             return false;
         }
         self.resize_output(output);
