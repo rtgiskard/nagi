@@ -2,8 +2,8 @@ use std::{cell::OnceCell, ptr};
 
 use super::{FrameElement, PrivateElement};
 use smithay::backend::renderer::{
-    element::{Element, Kind, render_elements, solid::SolidColorRenderElement},
-    utils::CommitCounter,
+    element::{Element, Id, Kind, RenderElement, render_elements, solid::SolidColorRenderElement},
+    utils::{CommitCounter, OpaqueRegions},
 };
 use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
 use smithay::utils::Scale;
@@ -14,18 +14,82 @@ use smithay::{
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
-            gles::{GlesMapping, GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesFrame, GlesMapping, GlesRenderer, GlesTexture},
         },
     },
     output::{Output, WeakOutput},
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Rectangle, Size, Transform, user_data::UserDataMap},
 };
 
 render_elements! {
     CaptureElement<='a, GlesRenderer>;
     Visible = &'a FrameElement,
+    Replacement = Box<Replacement>,
+}
+
+// Only changed elements need storage. Smithay forwards render traits through
+// references but not Box. Both replacements use normal transform, full damage
+// on commit and unit alpha; masks also supply occlusion, blurs need the cache.
+render_elements! {
+    Replacement<=GlesRenderer>;
     Mask = SolidColorRenderElement,
     Blur = super::blur::Blur,
+}
+
+impl CaptureElement<'_> {
+    fn replacement(element: impl Into<Replacement>) -> Self {
+        Self::Replacement(Box::new(element.into()))
+    }
+}
+
+impl Element for Box<Replacement> {
+    fn id(&self) -> &Id {
+        (**self).id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        (**self).current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        (**self).src()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        (**self).geometry(scale)
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        (**self).opaque_regions(scale)
+    }
+
+    fn is_framebuffer_effect(&self) -> bool {
+        (**self).is_framebuffer_effect()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Box<Replacement> {
+    fn capture_framebuffer(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), GlesError> {
+        (**self).capture_framebuffer(frame, src, dst, cache)
+    }
+
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        (**self).draw(frame, src, dst, damage, opaque_regions, cache)
+    }
 }
 
 // Only geometry changes affect the black replacement. Content commits stay
@@ -61,11 +125,11 @@ impl<'a> CaptureScene<'a> {
                 for element in self.display {
                     elements.push(match element {
                         FrameElement::Private(PrivateElement::Surface(surface)) => {
-                            CaptureElement::Mask(mask(surface, scale))
+                            CaptureElement::replacement(mask(surface, scale))
                         }
                         FrameElement::Private(_) => continue,
                         FrameElement::Blur(blur) => match blur.for_capture() {
-                            Some(filtered) => CaptureElement::Blur(filtered),
+                            Some(filtered) => CaptureElement::replacement(filtered),
                             None => CaptureElement::Visible(element),
                         },
                         _ => CaptureElement::Visible(element),
@@ -351,7 +415,11 @@ mod tests {
         let buffer = SolidColorBuffer::new((16, 8), [1., 0., 0., 1.]);
         let surface =
             SolidColorRenderElement::from_buffer(&buffer, (10, 95), scale, 1., Kind::Unspecified);
-        let private = mask(&surface, scale);
+        let private = CaptureElement::replacement(mask(&surface, scale));
+        assert_eq!(
+            private.opaque_regions(scale).as_ref(),
+            &[Rectangle::from_size(surface.geometry(scale).size)]
+        );
         tracker.damage_output(0, &[surface]).unwrap();
         let damage = tracker.damage_output(1, &[private]).unwrap().0.unwrap();
         assert!(damage.iter().any(|r| r.contains((29, 104))));
