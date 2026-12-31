@@ -26,7 +26,8 @@ use smithay::{
     input::pointer::CursorImageStatus,
     output::{Mode, Output},
     reexports::{
-        drm::control::crtc, rustix::io::Errno,
+        drm::control::{Device, crtc},
+        rustix::io::Errno,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
     utils::{Clock, Monotonic},
@@ -353,8 +354,19 @@ impl Scanout {
         })
     }
 
-    pub fn ready(&self) -> bool {
-        self.dirty && self.pending.is_none()
+    pub(super) fn power_off(&mut self, device: &DrmDevice) -> Result<()> {
+        if device.is_atomic() {
+            self.compositor.clear()?;
+        } else {
+            // Legacy clear only toggles the connector. A page flip would turn
+            // it back on *before* replacing the old (possibly unlocked) image.
+            device.set_crtc(self.compositor.crtc(), None, (0, 0), &[], None)?;
+        }
+        self.compositor.reset_buffer_ages();
+        self.defer_cursor = self.cursor_mode != CursorMode::Software;
+        self.last = None;
+        self.dirty = false;
+        Ok(())
     }
 
     pub(super) fn publish_info(&self, resource: &NagiDiagnosticsV1) {
@@ -570,6 +582,29 @@ impl Scanout {
 }
 
 impl OutputSlot {
+    pub(super) fn ready(&self) -> bool {
+        self.scanout.as_ref().is_some_and(|scanout| {
+            scanout.pending.is_none() && self.power.needs_frame(scanout.dirty)
+        })
+    }
+
+    pub(super) fn try_power_off(&mut self, device: &DrmDevice) -> Result<bool> {
+        let Some(scanout) = &mut self.scanout else {
+            return Ok(false);
+        };
+        // Retire the old flip first. A delayed vblank carries only the CRTC
+        // id and must not be mistaken for the first frame after wake.
+        if scanout.pending.is_some() {
+            return Ok(false);
+        }
+        scanout.power_off(device)?;
+        if let Some(stats) = self.stats.as_deref_mut() {
+            stats.reset_scanout();
+        }
+        self.power.applied();
+        Ok(true)
+    }
+
     pub(super) fn vblank(
         &mut self,
         crtc: crtc::Handle,
@@ -605,6 +640,10 @@ impl OutputSlot {
             s.begin_draw();
         }
         let scanout = self.scanout.as_mut().expect("active scanout");
+        if self.power.off() && scanout.compositor.surface().is_legacy() {
+            // Re-read the disabled CRTC so wake commits a fresh modeset.
+            scanout.compositor.reset_state()?;
+        }
         if lock_request.is_some() {
             // Even an already blank output needs a new, observable lock flip.
             scanout.compositor.reset_buffer_ages();
@@ -649,6 +688,7 @@ impl OutputSlot {
         let submitted = planes.is_some();
         if submitted {
             self.recovery = super::Recovery::default();
+            self.power.applied();
         } else if let Some(s) = stats {
             s.no_damage += 1;
         }

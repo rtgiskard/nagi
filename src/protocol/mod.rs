@@ -7,6 +7,7 @@ pub(crate) mod ime;
 mod layer;
 pub(crate) mod nagi_shell;
 mod offer;
+pub(crate) mod output_power;
 pub(crate) mod presentation;
 mod primary;
 pub(crate) mod screencopy;

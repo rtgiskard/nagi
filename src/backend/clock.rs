@@ -103,6 +103,9 @@ impl Nagi {
     }
 
     pub(crate) fn schedule_callbacks(&mut self, output: &Output) -> crate::Result<()> {
+        if self.output_dark(output) {
+            return Ok(());
+        }
         let period = self.scene.period_for(output);
         let clock = self.output_clock_mut(output);
         if clock.callback_due.is_some() {

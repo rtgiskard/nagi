@@ -38,6 +38,7 @@ use smithay::{
 };
 
 use super::Backend;
+use crate::protocol::output_power::OutputPower;
 use crate::{Result, config::BackendConfig, output::OutputId, state::Nagi};
 use cursor::Cursor;
 use monitor::Monitor;
@@ -132,6 +133,7 @@ fn route_error(error: &(dyn std::error::Error + 'static)) -> bool {
 #[derive(Default)]
 struct OutputSlot<M = Monitor> {
     monitor: M,
+    power: OutputPower,
     priority: usize,
     scanout: Option<Scanout>,
     recovery: Recovery,
@@ -224,6 +226,7 @@ pub(super) fn init(
         }
     })?;
     tablet::register(&state.display_handle);
+    crate::protocol::output_power::register(&state.display_handle);
     let card = Card {
         session,
         fd: None,
@@ -371,6 +374,24 @@ impl Active {
 }
 
 impl Direct {
+    pub(crate) fn output_powered_off(&self, output: &Output) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active
+                .slots
+                .values()
+                .any(|slot| slot.monitor.output == *output && slot.power.off())
+        })
+    }
+
+    pub(crate) fn output_power_mut(&mut self, output: &Output) -> Option<&mut OutputPower> {
+        self.active
+            .as_mut()?
+            .slots
+            .values_mut()
+            .find(|slot| slot.monitor.output == *output)
+            .map(|slot| &mut slot.power)
+    }
+
     pub(crate) fn has_scanout(&self) -> bool {
         self.active
             .as_ref()
@@ -588,7 +609,18 @@ impl Nagi {
                         )
                     });
                 match setup {
-                    Ok(scanout) => Ok(Some((id, output, scanout))),
+                    Ok(mut scanout) => {
+                        // Smithay tests legacy buffers with a real modeset, even on
+                        // resume or when rebuilding an unrelated output's route.
+                        if !active.device.is_atomic()
+                            && active.slots.get(&id).is_some_and(|slot| {
+                                slot.monitor.output == output && slot.power.off()
+                            })
+                        {
+                            scanout.power_off(&active.device)?;
+                        }
+                        Ok(Some((id, output, scanout)))
+                    }
                     Err(error) if route_error(error.as_ref()) => {
                         eprintln!("nagi: skipping {} on {crtc:?}: {error}", target.name);
                         last_rejection = Some(error);
@@ -694,6 +726,7 @@ impl Nagi {
                     }
                     OutputSlot {
                         monitor: Monitor::publish(candidate, output, self),
+                        power: OutputPower::default(),
                         priority,
                         scanout: Some(scanout),
                         recovery: Recovery::default(),
@@ -766,12 +799,10 @@ impl Nagi {
     pub(crate) fn sample_direct_animation(&mut self) {
         if self.scene.scrolling()
             && let Some(Backend::Drm(direct)) = &self.backend
-            && direct.active.as_ref().is_some_and(|active| {
-                active
-                    .slots
-                    .values()
-                    .any(|slot| slot.scanout.as_ref().is_some_and(Scanout::ready))
-            })
+            && direct
+                .active
+                .as_ref()
+                .is_some_and(|active| active.slots.values().any(OutputSlot::ready))
             && self.scene.advance()
         {
             self.invalidate_pointer();
@@ -822,12 +853,23 @@ impl Nagi {
             ),
         };
         let mut drawn = Vec::new();
+        let mut powered_down = Vec::new();
         let mut failed_slot = None;
         for (id, slot) in &mut active.slots {
-            if failed
-                || (slot.recovery.recovering && active.retry.is_some())
-                || !slot.scanout.as_ref().is_some_and(Scanout::ready)
-            {
+            if failed || (slot.recovery.recovering && active.retry.is_some()) {
+                continue;
+            }
+            if slot.power.wants_off() && !slot.power.off() {
+                match slot.try_power_off(&active.device) {
+                    Ok(true) => powered_down.push(slot.monitor.output.clone()),
+                    Ok(false) => continue,
+                    Err(error) => {
+                        eprintln!("nagi: cannot power off {id:?}: {error}");
+                        slot.power.rejected();
+                    }
+                }
+            }
+            if !slot.ready() {
                 continue;
             }
             let started = std::time::Instant::now();
@@ -843,11 +885,36 @@ impl Nagi {
                 self.session_lock.frame_request(&slot.monitor.output),
             ) {
                 Ok((output, frame)) => drawn.push((id.clone(), output, started, frame)),
+                Err(error) if slot.power.off() && route_error(error.as_ref()) => {
+                    // Reject an unsupported wake, not the monitor. A legacy
+                    // modeset may have succeeded before the page flip failed.
+                    slot.elements.clear();
+                    if !active.device.is_atomic()
+                        && let Err(error) = slot
+                            .scanout
+                            .as_mut()
+                            .expect("waking scanout")
+                            .power_off(&active.device)
+                    {
+                        failed_slot = Some((id.clone(), error));
+                        break;
+                    }
+                    eprintln!("nagi: cannot power on {id:?}: {error}");
+                    slot.power.rejected();
+                }
                 Err(error) => {
                     failed_slot = Some((id.clone(), error));
                     break;
                 }
             }
+        }
+        // A synchronous KMS clear produces no further vblank to wake dispatch.
+        if lock_active && !powered_down.is_empty() {
+            self.refresh_session_lock();
+        }
+        for output in powered_down {
+            self.cancel_output_frame_timer(&output);
+            self.screencopy.cancel_output(&output);
         }
         for (id, output, started, frame) in drawn {
             self.finish_tick(&output, started, frame)

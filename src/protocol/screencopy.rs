@@ -90,7 +90,9 @@ impl Nagi {
         {
             return None;
         }
-        self.scene.output()
+        self.scene
+            .output()
+            .filter(|output| !self.output_dark(output))
     }
 }
 

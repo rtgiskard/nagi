@@ -395,6 +395,25 @@ Session lock does not provide an xdg-desktop-portal permission service for
 ordinary screencopy requests. Only trusted clients should be granted access to
 the Wayland display.
 
+== Display power
+
+In a <<direct-session,direct DRM session>>, use a Wayland output power client
+such as `wlopm` to put a monitor to sleep without removing it from the desktop.
+Run `wlopm` to list outputs. For example, to turn off `DP-1` for five seconds:
+
+[source,sh]
+----
+wlopm --off DP-1; sleep 5; wlopm --on DP-1
+----
+
+The output keeps its workspace stack and position. Closing the client does not
+turn it back on. Arrange for a matching `--on` request, for example from an
+idle client's resume action. Nagi sets no idle timeout and does not wake a
+monitor on input. Turning off a monitor does not lock the session.
+
+Nagi exposes `wlr-output-power-management-v1` only on DRM. Any client on that
+Wayland display can change the power mode of an enabled output.
+
 == Release archives
 
 On https://github.com/rtgiskard/nagi/releases[GitHub Releases], choose

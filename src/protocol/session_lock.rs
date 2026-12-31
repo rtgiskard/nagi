@@ -77,7 +77,8 @@ impl SessionLock {
 
     fn all_outputs_cleared(&self, state: &Nagi) -> bool {
         let mut outputs = state.scene.outputs().peekable();
-        outputs.peek().is_some() && outputs.all(|output| self.cleared.contains(output))
+        outputs.peek().is_some()
+            && outputs.all(|output| state.output_dark(output) || self.cleared.contains(output))
     }
 
     fn configure(output: &Output, surface: &LockSurface) {
