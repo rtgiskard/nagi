@@ -70,8 +70,8 @@ Run `nagi msg action NAME [ARGUMENTS...] [--json]` in the
 <<_inspecting_the_desktop,target session>>. A successful request can report
 `applied: false`, for example when there is no adjacent column. Scripts should
 check `applied`, not just the exit status. A true result does not wait for a
-client to resize or close. A popup holding a keyboard grab blocks IPC actions
-with an error until dismissed.
+client to resize or close. While a popup holds a keyboard grab, IPC actions
+report `applied: false`.
 
 === Default shortcuts
 
@@ -82,12 +82,12 @@ with an error until dismissed.
 |Super+Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
 |Super+wheel up / down |`focus-column left`, `focus-column right` |Select the adjacent column.
 |Super+Ctrl+wheel up / down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
-|Alt+Tab |`focus-window down` with wrap |Select the next row, wrapping to the top.
+|Alt+Tab |`focus-window down --wrap` |Select the next row, wrapping to the top.
 |Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
 |Super+Q |`close-window` |Request close.
 |Super+Shift+Left / Right |`move-column left`, `move-column right` |Move the entire column.
 |Super+Shift+Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the window and follow it.
-|Super+Ctrl+Up / Down |`move-workspace up`, `move-workspace down` |Reorder the active workspace.
+|Super+Ctrl+Up / Down |`move-workspace up`, `move-workspace down` |Swap the active workspace with an occupied neighbor. Empty workspaces cannot be reordered.
 |Super+Ctrl+Left / Right |`consume-or-expel left`, `consume-or-expel right` |Join or split a column.
 |Super+S / Super+Shift+S |`set-column-width next`, `set-window-height next` |Cycle width or height presets.
 |Super+G |`set-column-display toggle` |Switch between stacked and tabbed rows.
@@ -128,9 +128,10 @@ On a touchpad, swipe up with four fingers to open and down to close. Use two
 fingers to navigate while zoomed out.
 
 Click a window to enter it, or click the workspace background to restore its
-selection. Drag a window with the left button. The insertion marker shows
-where it will land: between columns, in a column or on another workspace.
-Drop between workspaces to create one there. Placement changes on release.
+selection. Drag a window with the left button and release to place it on the
+same or another workspace. For a tiled window, a marker shows where it will
+join a column or start a new one. Floating windows stay floating and show no
+row or column marker. Drop between workspaces to create one there.
 
 While browsing, the overview takes keyboard focus, not the selected application.
 Layout shortcuts still act on the selection. Enter, Escape and Super+V return
@@ -171,15 +172,17 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 [cols="2,3",options="header"]
 |===
 |Action |Effect
-|`focus-window down --wrap`, `focus-window up --wrap` |Cycle through rows of the current column. In KDL use `wrap=#true` instead of `--wrap`.
-|`set-column-display normal`, `set-column-display tabbed`, `set-column-display toggle` |Show rows together or give the selected row the column's full height.
-|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
+|`focus-window up`, `focus-window down` |Select the adjacent row without wrapping.
+|`focus-window up --wrap` |Select the previous row, wrapping to the bottom. In KDL use `wrap=#true` instead of `--wrap`.
+|`focus-floating next` |Focus the floating layer or cycle through its windows.
+|`move-window up`, `move-window down` |Swap the selected row with its neighbor, or move a floating window vertically by up to 48 logical pixels.
+|`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
+|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window. Only `tag toggle transparent` has a default shortcut.
 |`tag clear` |Remove all its labels.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
 |`move-column-to-workspace INDEX` |Move the entire column and follow it.
-|`move-workspace up`, `move-workspace down` |Swap the current workspace with an occupied neighbor without leaving it. Empty workspaces cannot be reordered.
 |===
 
 === Tabs and focus history
@@ -250,11 +253,10 @@ Client size limits can override the requested dimensions.
 
 == Inspecting the desktop
 
-Run `nagi msg` commands as the session user. `WAYLAND_DISPLAY` selects the Nagi
-Wayland display socket. The unified protocol
-and current implementation scope are documented in
-link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]. `nagi msg`
-uses this same socket for state, actions, event streams, and diagnostics.
+Run `nagi msg` as the session user, normally from a terminal inside Nagi.
+`WAYLAND_DISPLAY` selects the display by absolute path or by name relative to
+`XDG_RUNTIME_DIR`. If `WAYLAND_SOCKET` is set, its inherited file descriptor
+takes precedence and `WAYLAND_DISPLAY` is not required.
 
 [source,sh]
 ----
@@ -263,12 +265,11 @@ nagi msg query windows --json
 nagi msg query focused-window --json
 ----
 
-Desktop queries and event streams use the typed `nagi_inspect_v1` snapshot.
-The stable action subset uses `nagi_control_v1`, and direct-session DRM/output
-queries and statistics use `nagi_diagnostics_v1`. Only direct sessions expose
+Desktop queries, event streams and actions cover the primary output's
+workspace stack. Only direct sessions expose
 link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
-Use `nagi msg --help`
-for syntax and add `--json` to requests for machine-readable output.
+All commands use the same link:92_nagi_wayland_protocol.adoc[Wayland protocol].
+Use `nagi msg --help` for syntax and add `--json` for machine-readable output.
 
 === Focus and selection
 
@@ -292,6 +293,11 @@ the end of scrolling, or `null` on inactive workspaces and unselected tabs.
 link:12_configuration.adoc#_window_rules[window rules], not values that consumers should
 reconstruct from tags or configuration. Colors are `[r, g, b, a]` arrays
 with each channel in the range 0–1 and RGB independent of alpha.
+
+Geometry and appearance values sent as Wayland `fixed` have a resolution of
+1/256, including in `--json` output. Allow for this precision when comparing
+values: for example, `opacity` cannot represent `0.12` exactly. For gradients,
+queries report the `from` color; `border_color` describes the inactive border.
 
 === Attention and activation
 
@@ -321,13 +327,17 @@ the current session, not workspace positions or application names.
 
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
 an initial snapshot. Each subsequent line replaces it with the current
-`windows` and `workspaces` together. During an interactive move or resize,
+`windows` and `workspaces` together. The CLI skips snapshots identical to the
+previous one. During an interactive move or resize,
 intermediate positions and sizes are sampled on redraw. Ending the drag
 publishes any remaining change without waiting for another frame. Changes
 can be combined; do not count lines to infer individual actions. Omit
 `--json` for human-readable output.
 
 Each inspection is bounded to at most 4096 workspace and toplevel rows.
+The stream requires a full desktop subscription. When all 16 are in use,
+one-shot queries and actions can still use
+link:92_nagi_wayland_protocol.adoc#_security_and_resource_limits[additional connections].
 Reconnect to get the current state; there is no event history to replay.
 
 == Primary selection

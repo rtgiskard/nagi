@@ -29,9 +29,8 @@ compositor and its IPC client, run `export PATH="$PWD/.cache/target/debug:$PATH"
 in the shell you start Nagi from.
 
 See link:10_desktop.adoc[Using Nagi] for nested and direct sessions,
-window actions and IPC. The unified binary Wayland protocol and its current
-implementation scope are documented in
-link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]. To try a
+window actions and IPC. For shell clients, see the
+link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol]. To try a
 configuration without starting a session,
 run `nagi validate PATH` as described in the
 link:12_configuration.adoc#_configuration_file[configuration reference].
@@ -113,7 +112,7 @@ image in a standalone buffer to verify that interior interpolation matches.
 [[drm-diagnostics]]
 == Inspecting a running DRM session
 
-Run these commands with `WAYLAND_DISPLAY` set to the direct session's display.
+Run these commands on the link:10_desktop.adoc#_inspecting_the_desktop[direct session's Wayland display].
 They use the typed `nagi_diagnostics_v1` interface and neither start a session
 nor take control of a seat.
 
@@ -124,8 +123,10 @@ nagi msg query drm --json
 nagi msg stats --warmup 1s --duration 5s
 ----
 
-Use `--json` with any request. `outputs` describes the selected monitor, not
-all available connectors. `drm` distinguishes the requested cursor and VRR
+Use `--json` with any request. `outputs` lists all outputs currently published
+on the DRM card, including secondary displays. It can be empty and does not
+list unused connectors. `drm` reports the GPU and, when available, the primary
+output and its scanout state. It distinguishes the requested cursor and VRR
 settings, the queued planes and the last completed flip. A null value means
 unavailable. The swapchain format describes composition, not a client's direct
 scanout buffer. An `implicit` modifier means the allocation has no explicit
@@ -135,12 +136,14 @@ pixel placement.
 
 One client at a time can sample. Times are integers in `ms` or `s`, up to 60s
 each (defaults: no warmup, 5s measurement). The measurement duration must be
-positive. Disconnecting cancels sampling.
+positive. Sampling follows the output that was primary at the end of warmup,
+even if another output becomes primary. Removing the measured output fails
+the request; disconnecting the client cancels sampling.
 Idle sessions can report zero draws. Retries count as additional render attempts;
 empty frames do not queue. Only submissions made during measurement contribute
 to `presented`, `abandoned` or `in_flight`. Plane counts describe completed
-frames. A scanout reset breaks timing and sequence continuity; `output_at_end`
-identifies only the final monitor.
+frames. A scanout reset breaks timing and sequence continuity. `output_at_end`
+describes the measured output at completion.
 
 Timings are microseconds, with nearest-rank percentiles over the first 16,384
 samples per series; `dropped` counts omissions. Preparation, capture, render,

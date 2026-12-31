@@ -111,8 +111,8 @@ and failure paths.
 
 Status: retained. Rendering and input share placement and stacking. The scene
 can change between draws; only a render result establishes which surfaces
-are eligible for frame callbacks. Independent workspace views and animations
-on simultaneous outputs remain a design target.
+are eligible for frame callbacks. See <<DEC-016>> for the scope of independent
+output views.
 
 Changing the focused column illustrates the split. Layout selects the new
 window and the target view. Keyboard focus can change immediately, while the
@@ -257,8 +257,8 @@ Status: retained.
 
 Each workspace has a horizontal scrolling strip of columns and a floating
 layer. Layout uses logical coordinates. Focus movement, column movement,
-workspace switching and fullscreen are part of this core path. The current
-session has one workspace stack; <<DEC-016>> describes the multi-output goal.
+workspace switching and fullscreen are part of this core path. Each output
+has its own workspace stack; see <<DEC-016>> for input and IPC routing.
 
 Columns can show all rows or just the selected tab. Both presentations use
 the same row order, selection and saved sizes; switching does not move windows
@@ -394,8 +394,9 @@ fields and semantic duplicates.
 The compiled shortcut table belongs to the input domain because it owns
 lookup, cooldown admission, repeat scheduling and configured program
 commands. The configuration module only parses KDL into that table. Window
-rule switches use explicit booleans, so a later `clip-to-geometry #false` can
-undo an earlier matching rule.
+rule switches use explicit booleans so a later rule can override an earlier
+setting without replacing unrelated properties. See the
+link:12_configuration.adoc#_appearance[clipping and appearance settings].
 
 [[DEC-010]]
 === DEC-010: Keep animation configuration expressive but shallow
@@ -453,18 +454,19 @@ opt-in so the ordinary compositor has no benchmark state or sampling branches.
 [[DEC-018]]
 === DEC-018: Use one Wayland protocol for desktop IPC
 
-Status: proposed.
+Status: retained and implemented.
 
-The proposed desktop integration protocol is
-link:92_nagi_wayland_protocol.adoc[Nagi's Wayland protocol design]. It uses one
-`nagi_shell_v1` root global over the normal Wayland display socket. It does not
-add a second Nagi Unix socket, a text request format, or a serialization runtime.
+Shell clients and `nagi msg` use the same
+link:92_nagi_wayland_protocol.adoc[Wayland protocol] in nested and direct
+sessions. Binding `nagi_shell_v1` on the display connection reuses Wayland's
+object lifetimes and event ordering without a second socket or request parser.
+Text and JSON are CLI output formats, not wire formats.
 
-The core protocol carries workspace, toplevel, membership, focus, capabilities,
-and coherent incremental state. `nagi msg` may keep its text and `--json`
-terminal output, but that output is not the wire format. Queries, event streams,
-and actions all belong to this unified Wayland protocol; later action families
-may be added through typed versioned interfaces.
+The core stream publishes incremental workspace, toplevel, membership,
+selection and focus changes in coherent batches. Clients request detailed
+snapshots, control results, overview state and direct-session diagnostics
+through typed child objects. A panel can track the active window without
+receiving a full layout and appearance snapshot on every change.
 
 == Scope and reconsideration
 
@@ -483,15 +485,11 @@ be found off screen or moved directly to a visible insertion point. Selection
 remains in the layout while the compositor owns keyboard focus. Browsing must
 not activate intermediate applications or clear their attention requests.
 
-Nagi exposes compositor integration points for desktop shell clients. Layer
-Shell, session startup, session lock and desktop IPC provide those integration
-points, not a guarantee of compatibility with any particular shell. The
-proposed binary Wayland IPC is described in
-link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol design]; it is not
-implemented yet. Likewise, link:10_desktop.adoc#screencopy[screen capture]
-lets a Wayland client copy the
-output; it does not provide a permission portal or a complete screen-sharing
-service.
+Layer Shell, session startup, session lock and <<DEC-018,desktop IPC>> let
+clients integrate with Nagi without guaranteeing compatibility with any
+particular shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
+lets a Wayland client copy the output; it does not provide a permission
+portal or a complete screen-sharing service.
 
 For link:10_desktop.adoc#xwayland[X11 compatibility], Nagi owns the display
 and listening sockets for the session, so a new connection can restart the

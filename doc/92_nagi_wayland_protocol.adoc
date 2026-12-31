@@ -1,805 +1,202 @@
 = Nagi shell integration protocol
 :toc:
-:toclevels: 3
+:toclevels: 2
 
-This document defines the Wayland protocol used by Nagi's desktop clients and
-the `nagi msg` client. It is a design contract for the unified Wayland IPC.
+Nagi implements `nagi-shell-v1` for desktop shell clients and `nagi msg` in
+both nested and direct sessions. Use the
+link:../protocol/nagi-shell-v1.xml[protocol XML] as the wire reference for
+requests, events, argument types and flags. Nagi generates its client and
+server bindings from this file at build time. External clients should generate
+bindings from the same XML revision with `wayland-scanner`.
 
-== Design status and decision
+== Connecting and choosing an interface
 
-Status: implemented for the shell, control, inspection, diagnostics, overview
-and CLI paths.
+Bind `nagi_shell_v1` on the normal Wayland display connection. The root sends
+`capabilities` once and ends its initial batch with `done`. A full desktop
+subscription provides initial state and incremental changes, enough for a
+panel that shows workspaces and the focused window. An
+<<_security_and_resource_limits,extension-only binding>> has no desktop
+stream. Both kinds of root accept requests for advertised extensions.
 
-Nagi exposes one compositor-specific desktop-integration protocol:
-
-[source,text]
-----
-protocol/nagi-shell-v1.xml
-----
-
-The wire format is Wayland's generated binary protocol. XML is only the build-
-time interface description; it is never read at runtime. No protobuf,
-MessagePack, CBOR, JSON framing, or second Nagi-specific Unix socket is needed.
-
-Desktop shell clients and `nagi msg` are ordinary Wayland clients. They connect
-through the normal `WAYLAND_DISPLAY` socket, bind `nagi_shell_v1`, and use the
-same generated protocol bindings.
-
-This protocol is intentionally a compositor integration protocol, not a second
-copy of every Wayland protocol. Existing protocols remain authoritative for
-surface roles and system services.
-
-== Goals
-
-The protocol must:
-
-* provide the facts a desktop shell needs for workspaces, windows, outputs, and
-  focus;
-* provide the small set of compositor actions used by the desktop shell;
-* expose workspace-to-window membership directly instead of making clients
-  infer it from IDs, geometry, or layout details;
-* send an initial state followed by incremental updates;
-* make a coherent update visible through one `done` barrier;
-* keep object identity and lifetime explicit through Wayland resources;
-* let `nagi msg` query and control the same state without a compatibility parser;
-* remain small enough to implement directly with Smithay and
-  `wayland-scanner`;
-* avoid exposing Nagi's internal layout and rendering representation.
-
-The protocol has two deliberately separate information tiers within the same
-XML and Wayland connection:
-
-* the `nagi_shell_v1` core tier contains stable, low-frequency desktop facts
-  needed by shell clients;
-* typed inspection and control extensions expose Nagi-specific CLI details
-  without adding those fields to the resident shell stream.
-
-The second tier must remain typed and bounded. It must not become a generic JSON
-snapshot or a stringly-typed action registry.
-
-Performance is primarily achieved by avoiding repeated serialization and
-snapshot construction, not by introducing a custom compression or serialization
-layer.
-
-== Non-goals and protocol boundaries
-
-The following protocols remain separate and authoritative:
-
-[cols="2,3",options="header"]
+[cols="2,2,4",options="header"]
 |===
-|Capability |Protocol
-
-|bar, dock, panel, launcher surfaces
-|`zwlr-layer-shell-v1`
-
-|lock screen surfaces
-|`ext-session-lock-v1`
-
-|idle notifications
-|`ext-idle-notify-v1`
-
-|background blur
-|`ext-background-effect-v1`
-
-|screen capture
-|`wlr-screencopy`
-
-|output power
-|`zwlr-output-power-management-v1`
-
-|text input, input method, virtual keyboard
-|the corresponding Wayland protocols
+|Interface |Capability |Use
+|`nagi_shell_v1` |`workspaces`, `toplevels`, `focus` |Discover live objects and track keyboard focus. Publish changes at the root's `done` event.
+|`nagi_workspace_v1` |`workspace_activate` |Track workspace order, state and selection. Request activation on the workspace itself.
+|`nagi_toplevel_v1` |`workspace_toplevel_link`, `toplevel_activate`, `toplevel_close` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
+|`nagi_overview_v1` |`overview` |Observe and control overview mode.
+|`nagi_control_v1` |`control` |Send typed actions and receive a result for each request. Setting overview mode also requires `overview`.
+|`nagi_inspect_v1` |`inspection` |Request one detailed workspace and window snapshot with `inspect`.
+|`nagi_diagnostics_v1` |`diagnostics` |Query DRM outputs and presentation state or sample frame statistics. Direct sessions only.
 |===
 
-`nagi-shell-v1` may advertise whether these capabilities are available, but it
-does not duplicate their requests or events.
+Check the corresponding capability before offering an action or requesting an
+extension. For example, `workspaces` allows a client to display workspaces;
+`workspace_activate` allows it to ask for a switch. Do not probe for support
+by sending unsupported requests. Each root can have one live object of each
+extension type. Destroy it before requesting a replacement.
 
-=== Related Wayland protocol inventory
+=== Output scope and standard protocols
 
-The integration uses the following existing Wayland protocol families. The
-list distinguishes protocols that Nagi already implements from protocols that
-the shell integration will need when the corresponding feature is enabled.
-`existing` means the current Nagi source registers and handles the protocol;
-`planned integration` means it is a candidate for future shell integration and
-is not currently exposed by Nagi; `proposed` is defined by this document.
+Desktop state and actions cover the primary output's workspace stack. Version 1
+does not associate a workspace or toplevel with a `wl_output`. Use `wl_output`
+and XDG Output for display information. A DRM output record is diagnostic
+data, not a membership event.
 
-[cols="2,2,3",options="header"]
-|===
-|Protocol |Nagi status |Purpose in the desktop integration
-
-|`wl_compositor`, `wl_shm`, `wl_surface`
-|existing
-|Base surface creation and buffer commits. Desktop clients use these through
-Wayland; `nagi-shell-v1` does not replace them.
-
-|`xdg_wm_base`, `xdg_surface`, `xdg_toplevel`, `xdg_popup`
-|existing
-|Application surfaces and popup roles. Window mapping and client geometry stay
-owned by the existing shell protocols and Nagi window state.
-
-|`xdg_activation_v1`
-|existing
-|Activation tokens for compositor-owned focus actions.
-
-|`zxdg_output_manager_v1`
-|existing
-|Logical output metadata used alongside `wl_output`.
-
-|`wp_fractional_scale_v1`, `wp_viewporter`
-|existing
-|Fractional surface scale and logical destination sizing.
-
-|`wp_presentation_time`
-|existing
-|Presentation feedback for frame scheduling and client feedback.
-
-|`wl_output`
-|existing
-|Standard Wayland output identity and state.
-
-|`wl_seat`, `wl_keyboard`, `wl_pointer`, `wl_touch`
-|existing
-|Input devices and focus delivery. The custom protocol reports the focused
-`toplevel`; it does not create another seat or keyboard focus model.
-
-|`wl_data_device`, primary selection
-|existing
-|Clipboard, primary selection, and drag-and-drop transfer negotiation.
-
-|`zwp_pointer_constraints_v1`
-|existing
-|Pointer constraints and locked/confined pointer behavior.
-
-|`wp_cursor_shape_v1`
-|existing
-|Client-requested cursor shape selection.
-
-|`zxdg_toplevel_decoration_v1`
-|existing
-|Client/server decoration mode negotiation.
-
-|`zwlr_layer_shell_v1`
-|existing
-|Bars, docks, panels, and launcher surfaces.
-
-|`ext_session_lock_v1`
-|existing
-|Lock screen surfaces and lock lifecycle.
-
-|`ext_idle_notify_v1`
-|planned integration
-|Idle state used by the shell's lock and display-power policy.
-
-|`zwp_text_input_v3`, `zwp_input_method_v2`, `zwp_virtual_keyboard_v1`
-|existing
-|Text composition, input-method popups, and virtual keyboard input.
-
-|`ext_background_effect_v1`
-|planned integration
-|Blur/background effect regions for shell surfaces.
-
-|`zwlr_output_power_management_v1`
-|planned integration
-|Display power changes requested by idle policy.
-
-|`zwlr_screencopy_v1` / image-capture protocols
-|existing / planned client use
-|Screen capture. Capture remains a separate protocol and is not folded into
-`nagi-shell-v1`.
-
-|`nagi-shell-v1`
-|proposed
-|Nagi-specific workspace, toplevel, membership, focus, capabilities, actions,
-and overview integration.
-|===
-
-The standard protocols are not a collection of competing desktop APIs. Each
-owns a different resource or lifecycle. `nagi-shell-v1` fills the compositor
-state gap that a shell needs, especially the direct workspace-to-toplevel
-association and Nagi-specific actions.
-
-==== Protocol interaction
-
-A normal desktop shell client startup follows this order:
-
-. Connect to the normal Wayland display socket.
-. Bind base globals needed by its surfaces, outputs, seat, and standard shell
-  extensions.
-. Bind `nagi_shell_v1` if it is advertised.
-. Keep one `nagi_shell_v1` root object for workspace and toplevel state.
-. Create layer-shell or session-lock surfaces through their standard protocols.
-. Use `nagi-shell-v1` only for compositor state and compositor-owned actions.
-
-This keeps surface protocol traffic and desktop-state traffic on one Wayland
-connection without mixing their object ownership.
+Create panels and launchers with link:10_desktop.adoc#desktop-layers[Layer Shell],
+lock surfaces with `ext-session-lock-v1` and captures with
+link:10_desktop.adoc#screencopy[wlr-screencopy]. Application roles and activation
+tokens remain with XDG Shell and XDG Activation. Discover these protocols
+through the Wayland registry, not the Nagi capability flags. Idle notification,
+background blur and output power management are not provided by this interface.
 
 [[input-method-boundary]]
-== Input method boundary
-
-Input method support is deliberately **not** part of `nagi-shell-v1`.
-
-Nagi already owns the compositor-side input-method path. It registers the
-standard text-input, input-method, virtual-keyboard, and input-method-popup
-behavior in `src/protocol/ime.rs`. That path connects a text-input client,
-an input-method client, keyboard focus, and the input-method popup surface.
-
-A desktop shell client is not the owner of text composition and does not need
-input-method state to render workspace, dock, or bar surfaces. Adding
-composition text,
-preedit, surrounding text, key grabs, or virtual-keyboard requests to the shell
-integration protocol would mix two unrelated lifetimes and create a second
-input method API.
-
-The boundary is therefore:
-
-[source,text]
-----
-Nagi input method implementation
-    └── standard Wayland input-method/text-input protocols
-
-Nagi shell integration
-    └── nagi-shell-v1
-        ├── workspace state
-        ├── toplevel state
-        ├── focus projection
-        └── shell actions
-----
-
-If a future shell component needs to create a text-input client, it should use
-the standard text-input protocol directly. It must not add input-method data to
-`nagi-shell-v1`.
-
-== Transport and connection model
-
-Each client opens its own normal Wayland display connection. Nagi-specific
-requests use that same connection; no additional transport is involved.
-
-[source,text]
-----
-Shell client ─┐
-              ├── $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ── Nagi
-nagi msg    ──┘
-----
-
-The Wayland display socket already supplies binary framing, object IDs, request
-opcodes, event dispatch, flush, disconnect handling, and client identity. A
-second stream protocol would duplicate all of these mechanisms.
-
-The compositor must continue to serve the protocol on every Nagi Wayland
-display, including nested sessions. The old direct-session-only distinction
-must not be reintroduced for this protocol.
-
-== Protocol object model
-
-The protocol uses one compositor-owned root and typed child interfaces. Existing
-Wayland output objects are reused instead of being wrapped in a Nagi output
-object.
-
-[cols="2,3",options="header"]
-|===
-|Interface |Responsibility
-
-|`nagi_shell_v1`
-|Global root object, capabilities, state events, and protocol version
-
-|`nagi_workspace_v1`
-|Workspace identity, display state, output membership, and activation
-
-|`nagi_toplevel_v1`
-|Window identity, display state, workspace/output membership, activation, and close
-
-|`nagi_overview_v1`
-|Optional overview state and actions, gated by `CAP_OVERVIEW`
-
-|`nagi_control_v1`
-|Optional typed control extension created from the root when advertised
-
-|`nagi_inspect_v1`
-|One-shot typed full catalog snapshot created from the root when advertised
-
-|`nagi_diagnostics_v1`
-|Direct-session typed output and presentation diagnostics created from the root
-  when advertised
-|===
-
-Wayland resource identity is the runtime identity. An object is not recreated
-when its index, name, workspace, or output changes.
-
-An immutable external identifier is sent once during initial object state. It
-exists for `nagi msg` lookup and user-facing diagnostics; normal clients use
-the Wayland object rather than repeating the identifier in every request.
-
-== Nagi shell root
-
-The registry exposes one Nagi-specific global:
-
-[source,text]
-----
-nagi_shell_v1
-----
-
-The bound global is the root session object. It directly sends workspace and
-toplevel objects, capabilities, focus, and `done` events. There is no separate
-manager-to-desktop request or extra desktop session object. Optional control,
-inspection, and overview objects are created from this root only when their
-capabilities are advertised. Inspection is a bounded one-shot snapshot: the
-client destroys it after `done` or `failed` and creates a new object for a
-fresh view.
-
-`nagi_shell_v1` has the following root contract:
-
-[source,text]
-----
-event capabilities(uint flags)
-event workspace(new_id nagi_workspace_v1)
-event toplevel(new_id nagi_toplevel_v1)
-event focus(object nagi_toplevel_v1, allow-null)
-event done(uint serial)
-event finished()                  // destructor event
-
-request overview(new_id nagi_overview_v1)  // only with CAP_OVERVIEW
-request stop()
-request destroy()                          // destructor request
-----
-
-The compositor sends `capabilities` once after bind, then sends workspace and
-toplevel objects with their initial properties. It sends the currently focused
-toplevel, or null, and closes the initial batch with `done(serial)`. The same
-sequence is used for later incremental batches, except that only changed
-objects are included.
-
-`finished` is a destructor event. It is sent only after all child objects have
-sent `removed` and a final `done`; the root resource is then inert. Child
-`removed` events are not destructors: the client destroys each retired child
-after receiving the event. A client that wants to cancel a subscription early
-sends `destroy`, in which case Nagi may discard the root and child resources
-without sending `finished`.
-
-The client may send `stop` when it no longer needs new objects. Nagi stops
-publishing new state and eventually sends child `removed` events, a final
-`done`, and `finished`. `stop` is useful for one-shot `nagi msg query` calls; it
-is not needed by a long-lived shell subscription.
-
-=== Root event ordering
-
-The root sends an object before any later event in the same connection
-references it. For example, a newly created window is sent as a `toplevel`
-event, followed by its initial properties, before `focus` or membership events
-can refer to that window. `done` is the only point at which the client commits
-the batch.
-
-`overview(new_id)` is a client request, not an unsolicited event. The client
-sends it only when `CAP_OVERVIEW` is present. If the capability is absent, the
-client must not send the request.
-
-== Capabilities
-
-Capabilities are a fixed bitfield, not a list of strings and not a dynamic
-method registry. Version 1 reserves the following meanings:
-
-[source,text]
-----
-CAP_WORKSPACES              = 1 << 0
-CAP_TOPLEVELS               = 1 << 1
-CAP_WORKSPACE_TOPLEVEL_LINK = 1 << 2
-CAP_FOCUS                   = 1 << 3
-CAP_WORKSPACE_ACTIVATE      = 1 << 4
-CAP_TOPLEVEL_ACTIVATE       = 1 << 5
-CAP_TOPLEVEL_CLOSE          = 1 << 6
-CAP_OVERVIEW                = 1 << 7
-----
-
-A bit is set only when the corresponding behavior is implemented. Clients
-should hide or disable controls for absent capabilities. They should not probe
-support by issuing arbitrary requests.
-
-== Workspace interface
-
-`nagi_workspace_v1` provides:
-
-[source,text]
-----
-id(string)                       immutable machine identifier
-name(string)                     human-readable name
-index(int)                       current display order
-state(uint)                      active / urgent / hidden flags
-removed()
-activate()
-destroy()
-----
-
-The identifier and name have different contracts. The identifier is for
-machine lookup and remains unchanged for the object's lifetime. The name is for
-display and may change. The index is current ordering and may change at any
-time; it is never an object identity.
-
-Workspace identifiers are scoped to the compositor session. Reordering a
-workspace changes its one-based index and numeric display name, not its
-identifier or Wayland object. Activating the optional leading empty workspace
-also keeps its object. If a window opens there, the workspace moves to index
-2 and a new empty workspace takes index 1.
-
-The workspace state flags are:
-
-[source,text]
-----
-WORKSPACE_ACTIVE = 1 << 0
-WORKSPACE_URGENT = 1 << 1
-WORKSPACE_HIDDEN = 1 << 2
-----
-
-== Toplevel interface
-
-`nagi_toplevel_v1` provides:
-
-[source,text]
-----
-id(string)                       immutable machine identifier
-app_id(string)
-title(string)
-state(uint)                      focused / urgent / fullscreen / ... flags
-workspace_enter(nagi_workspace_v1)
-workspace_leave(nagi_workspace_v1)
-removed()
-activate()
-close()
-destroy()
-----
-
-Version 1 state flags are:
-
-[source,text]
-----
-TOPLEVEL_FOCUSED    = 1 << 0
-TOPLEVEL_URGENT     = 1 << 1
-TOPLEVEL_MAXIMIZED  = 1 << 2
-TOPLEVEL_FULLSCREEN = 1 << 3
-TOPLEVEL_MINIMIZED  = 1 << 4
-TOPLEVEL_FLOATING   = 1 << 5
-----
-
-A toplevel can enter or leave workspaces during its lifetime. The association
-is explicit; clients must not infer it from window geometry, workspace index,
-internal tags, or the current layout.
-
-Version 1 intentionally does not expose columns, rows, target positions,
-scroll offsets, scene nodes, render textures, or other Nagi implementation
-state. Those fields would couple desktop clients to the layout implementation and
-would make every layout refactor a protocol change.
-
-The following information is intentionally outside the core shell stream and
-belongs to a future opt-in inspection interface:
-
-* column and row position, column display mode, and floating stacking order;
-* committed size and target geometry;
-* presentation policy such as opacity, borders, focus rings, shadows, and
-  corner radius;
-* ordered tags and other Nagi-specific user metadata.
-
-An inspection interface must define these as typed fields with explicit
-nullability and bounded values. It must not publish placeholders for unavailable
-values. `title` and `app_id` remain nullable in the core model when the client
-has not supplied them. A workspace's selected toplevel is separate from
-keyboard focus and must be published explicitly if clients need it; it cannot be
-inferred while a layer owns focus or another workspace is inactive.
-
-The object is created once per client. A window that changes title, state,
-workspace, or output keeps the same `nagi_toplevel_v1` resource.
-
-== Focus
-
-`nagi_shell_v1` publishes one authoritative focus event:
-
-[source,text]
-----
-focus(nagi_toplevel_v1 | null)
-----
-
-The `TOPLEVEL_FOCUSED` flag mirrors this event. Both changes are in the same
-`done` batch. A client should use the desktop focus event as the current-window
-source and the per-toplevel flag as the object's state mirror; it should not
-search all toplevels for a winner.
-
-A layer surface, input-method popup, or session-lock surface is not a
-`toplevel` focus target. Their focus remains governed by their standard
-Wayland protocol and seat behavior.
-
-== Batch and ordering rules
-
-The initial synchronization is:
-
-[source,text]
-----
-capabilities
-workspace / toplevel creation
-initial object properties
-workspace/output associations
-toplevel/workspace associations
-focus
-done(serial = 1)
-----
-
-Subsequent changes are:
-
-[source,text]
-----
-changed events...
-done(serial = N)
-----
-
-The following invariants apply:
-
-* `serial` is monotonically increasing for one desktop object;
-* the initial state ends with exactly one `done`;
-* a visible state change is not published without a later `done`;
-* an object is created before any event references it;
-* a `workspace_leave` precedes the corresponding `workspace_enter` when a
-  toplevel moves;
-* `removed` is the final event for that object;
-* no event after `removed` references the object;
-* `done` is a commit barrier, not a request acknowledgement.
-
-The client may update a private model while receiving events, but it publishes
-UI state only after `done`. This avoids exposing a window in an old workspace
-with a new focus state or a partially updated desktop model.
-
-=== `done` versus `finished`
-
-`done` is a repeated **state barrier**. It closes one initial or incremental
-batch, after which the client may publish the accumulated state. The root
-`nagi_shell_v1` object and all live child objects remain usable after `done`.
-
-`finished` is a terminal **lifecycle event**. It is sent at most once when Nagi
-will send no more events for the root object. The root becomes inert and the
-client must not issue further requests through it. Before `finished`, Nagi
-removes live workspace and toplevel objects, sends their final `removed` events,
-and sends a final `done` so the client can retire its model coherently. No
-protocol event references the root or its children after `finished`.
-
-For an individual workspace or toplevel, `removed` has the same terminal role
-as `finished` has for the root: that object is gone, while the root and other
-objects may continue normally.
-
-== Actions and result semantics
-
-Actions are typed Wayland requests on the object that owns the operation:
-
-[source,text]
-----
-nagi_workspace.activate()
-nagi_toplevel.activate()
-nagi_toplevel.close()
-----
-
-They are asynchronous and best effort. A request can become irrelevant before
-Nagi applies it, for example when a window unmaps or a focus policy changes.
-The resulting state is authoritative and arrives through the normal event
-stream.
-
-`wl_display.sync` can be used by a short-lived client to ensure that the
-compositor has processed requests already sent on that connection. It does not
-claim that a focus or close request succeeded. `nagi msg` may wait for the
-observable state transition when a command needs confirmation:
-
-[cols="2,3",options="header"]
-|===
-|Command kind |Confirmation event
-
-|activate window
-|the target becomes desktop focus
-
-|close window
-|the target emits `removed`
-
-|activate workspace
-|the workspace state becomes active
-|===
-
-A bounded wait is preferable to adding a generic RPC result envelope. A timeout
-means that the requested state was not observed; the client must not silently
-replay the action.
-
-=== Full `nagi msg` action coverage
-
-The root protocol intentionally contains only actions with stable compositor
-semantics that a desktop shell may need directly. The existing `nagi msg action`
-set is broader: it also exposes Nagi layout policy, focus navigation, tags,
-resizing, and other compositor-specific operations.
-
-Those commands must not be encoded as a generic string method plus JSON or an
-untyped byte array. The implemented `nagi_control_v1` extension uses explicit
-requests and correlated typed status results on the same Wayland connection;
-it is not a second transport. It currently covers only the stable action subset
-listed by its XML requests. Other commands remain outside the protocol until
-they have an explicit typed contract.
-
-The control interface should follow these rules:
-
-* target windows and workspaces with Wayland object references where the
-  command operates on a live object;
-* use enums and scalar arguments for directions, modes, sizes, and booleans;
-* use strings only for user data such as tag names;
-* never expose arbitrary process execution through the compositor protocol;
-* keep query and event-stream state on `nagi_shell_v1`, not on the control
-  object;
-* add a typed request only when the action has a stable compositor-owned
-  meaning and an observable state result.
-
-Actions without a typed request are outside the version 1 contract. They must
-not be silently mapped to a no-op or removed from the documented CLI. Additional typed requests may be added in a later interface revision only when
-their action and result semantics are stable.
-
-=== Typed inspection snapshots
-
-`nagi_inspect_v1` carries the complete Nagi catalog needed by query and
-event-stream presentation, but remains separate from the resident
-shell stream. It sends workspace groups in layout order; each group contains
-its toplevel rows, ordered tags, explicit nullable tile and target fields,
-selection, and window count. Appearance values, colors, sizes, and geometry use
-Wayland fixed-point values and clients convert them to their terminal format.
-Each v1 color role carries one RGBA value: a solid color or the `from`
-endpoint of a gradient. The single border color describes the inactive border.
-The compositor bounds a snapshot at 4096 combined workspace/toplevel rows and
-sends `failed` instead of a partial result when that bound is exceeded. The
-interface has no JSON or stringly-typed property bag.
-
-=== Error boundary
-
-The protocol has no generic error-event envelope. Wayland protocol errors are
-reserved for client misuse, such as using a destroyed object, requesting an
-unsupported interface version, or requesting `overview` without
-`CAP_OVERVIEW`. A request on a retired workspace or toplevel is ignored until
-the client destroys that object. The implemented control object requires its
-advertised capability. A valid action that the compositor cannot apply is not a
-connection error; the client observes the resulting state or a bounded timeout.
-
-This keeps transport failures distinct from policy outcomes and prevents one
-bad CLI request from disconnecting another client.
-
-== Overview
-
-When `CAP_OVERVIEW` is advertised, request a `nagi_overview_v1` object to
-observe or control the link:10_desktop.adoc#overview[overview]. The state
-tracks input mode, not animation completion. Each shell subscription can have
-one live overview object. The initial state and subsequent changes are committed
-by the shell's `done` event. Destroying the object stops observation without
-closing the overview. Stopping the subscription retires it with `removed`.
-
-[source,text]
-----
-state(CLOSED | OPEN)
-open()
-close()
-toggle()
-destroy()
-removed()
-----
-
-`nagi msg action set-overview` uses the correlated control result for `applied`.
-The overview state event is not a request acknowledgement. Thumbnail coordinates,
-animation progress and render textures remain private to the compositor.
-
-== `nagi msg` over Wayland
-
-`nagi msg` keeps its user-facing command vocabulary and text/`--json` output,
-but its transport becomes a normal Wayland client.
-
-For a query:
-
-[source,text]
-----
-connect WAYLAND_DISPLAY
-bind nagi_shell_v1
-receive initial objects and properties
-wait for done
-format output
-stop and disconnect
-----
-
-For an action targeting an ID, the client receives the initial object list,
-finds the immutable identifier, sends the typed object request, flushes, and
-optionally waits for the observable state transition. The wire protocol remains
-binary even when the terminal output is JSON.
-
-For `event-stream`, the client keeps the desktop object and dispatches Wayland
-events until interrupted. It can emit one user-facing record per `done` batch
-without requiring the compositor to serialize a full snapshot on every update.
-
-The executable is `nagi msg`. It uses the same `nagi_shell_v1` protocol as other
-desktop clients; there is no separate CLI transport or command parser on the
-compositor side.
+=== Input method boundary
+
+Text input, composition, keyboard grabs and input-method popups stay on the
+standard Wayland protocols. A shell component that edits text uses text-input-v3;
+only the link:12_configuration.adoc#_input_method[configured input method] can
+bind the input-method and virtual-keyboard interfaces. The desktop stream does
+not expose preedit or surrounding text.
+
+== Maintaining the desktop model
+
+=== Batches and object identity
+
+On a full subscription, build a private model while dispatching events.
+Nagi creates objects before
+referencing them and sends initial properties, membership, selection and focus
+before the first `done(serial)`. Publish the model only at `done`. Later batches
+carry changes, not a fresh object list. A batch can have no core property
+changes, for example when only inspection data changed. The serial counts
+batches on this root starting at one; it is not a request acknowledgement.
+
+Use live Wayland objects for links within a subscription. A workspace or
+toplevel also has an immutable decimal identifier scoped to the session. These
+identifiers link shell objects to inspection records; they are not Wayland
+object IDs. A workspace's one-based index and numeric display name can change
+without changing its identity. For example, opening a window on the leading
+empty workspace moves that workspace to index 2 and creates a new index 1.
+
+A toplevel keeps its object when it moves between workspaces. Apply
+`workspace_leave` before `workspace_enter` and keep the source workspace
+available through the leave, even if it disappears in the same batch. Do not
+infer membership from geometry, tags or the active workspace. `app_id` and
+`title` can each be null.
+
+=== Selection, focus and overview
+
+Each workspace's `selected` event names its selected toplevel or null. Start
+with no selection. An inactive workspace can retain a selection, and the
+active workspace can retain one while a layer or the overview owns keyboard
+focus. Use the root's `focus` event for the focused toplevel, or null if there
+is none. The per-toplevel `focused` flag mirrors it in the same batch.
+
+Request `overview` to observe the link:10_desktop.adoc#overview[overview].
+Its initial state and changes take effect at the root's `done`. Open and
+closed describe input mode, not animation completion. Destroying this object
+stops observation without closing the overview. Preview positions, animation
+progress and render textures stay private to Nagi.
+
+=== Removal and shutdown
+
+`removed` retires a workspace or toplevel. Drop its links and destroy that
+proxy; the event is not itself a destructor. If the same identifier reappears,
+Nagi creates a new object even if the old proxy is still awaiting destruction.
+Use the new object for all links and requests. A request racing with removal
+cannot act on a replacement object.
+
+Send `stop` for an orderly end. Nagi retires live children, sends a final
+`done`, then ends the root with `finished`. Unlike workspace and toplevel
+removals, the extensions' `removed` events and the root's `finished` event
+are destructors. To cancel without waiting for this sequence, destroy the
+root instead. Neither path closes application windows.
+
+== Actions and results
+
+Workspace activation, toplevel activation and close, and overview controls on
+their respective objects are best effort. Observe the resulting state in the
+root stream. A `wl_display.sync` round trip confirms request processing, not
+that an application closed or a focus change took effect.
+
+Use `nagi_control_v1` for a correlated result. Supply a serial for the action
+and match it to `result(serial, status)`, independently of root batch numbers.
+`applied` reports compositor dispatch, not a subsequent client response. For
+example, a successful close sends a request to the application; only removal
+confirms the window is gone. `not_applied` covers a no-op or a policy block,
+`not_found` a missing target and `rejected` invalid arguments. These outcomes
+are distinct from a Wayland protocol error or a lost connection. Do not replay
+an action on timeout: it may already have taken effect.
+
+== Detailed snapshots
+
+An `inspect` request creates a one-shot `nagi_inspect_v1` object. Each workspace
+starts a group of windows in layout order and ends with `selection`, including
+the window count and the selected window ID or null. No live proxy is needed
+to interpret a row. The snapshot adds tile and target geometry, column display
+mode, ordered tags and effective appearance to the core desktop facts.
+`no_tile` and `no_target` indicate absent values, not zero coordinates.
+
+Sizes and offsets use logical pixels. Wayland `fixed` fields have 24.8
+precision, including opacity and straight-alpha RGBA components. Each color
+role reports a single color: the solid color or the `from` endpoint of a
+gradient. The border color is the inactive border's. See
+link:10_desktop.adoc#_focus_and_selection[the query fields] for how the CLI
+represents these values.
+
+Publish only on the inspection's own `done`. Its serial counts inspections on
+this root, not shell batches. If the snapshot exceeds 4096 workspace and
+toplevel rows combined, `failed` invalidates all rows received so far. Destroy
+the inspection after either outcome; request another for a fresh view.
+
+== How `nagi msg` uses the protocol
+
+The CLI connects to the link:10_desktop.adoc#_inspecting_the_desktop[target display],
+binds the root and waits for the initial `done` before using the advertised
+extensions. Text and `--json` are local output formats. No second socket or
+server-side CLI parser is involved.
+
+* `query windows`, `query workspaces` and `query focused-window` request an
+  inspection and print the requested part of the completed snapshot.
+* `event-stream` requires both `inspection` and `workspaces`. It starts with
+  the same inspection, then requests fresh snapshots on shell batches. Batches
+  arriving during a request can coalesce into one refresh. The CLI skips
+  consecutive identical snapshots. Each link:10_desktop.adoc#event-stream[output record]
+  replaces the previous snapshot; it is not a delta or a replay of actions.
+* Every `action` sends one typed control request and waits for its matching
+  result. For example, `focus-window ID` sends the decimal ID directly in
+  `activate_toplevel`; the CLI does not look up a proxy or wait for a focus
+  event. Only the `applied` status produces `applied: true`. `spawn` and
+  `unbind` are local binding operations, not IPC actions.
+* `query outputs`, `query drm` and `stats` use
+  link:28_development.adoc#drm-diagnostics[direct-session diagnostics]. Match
+  each reply by its request cookie, not the shell serial. A query may complete
+  while a measurement is in progress. `done(cookie)` completes a reply;
+  `failed(cookie, reason)` reports failure.
 
 == Security and resource limits
 
-The protocol uses the normal permissions and client identity of the Wayland
-display socket. Nagi must still apply compositor policy to actions; a client
-being connected does not grant it unrestricted internal operations.
+Access follows the Wayland display connection. Grant it only to trusted clients.
+Nagi still applies desktop policy to requests: for example, session lock blocks
+control actions. Disconnecting releases the client's protocol resources and
+cancels its outstanding measurement.
 
-The implementation should bound resources using the same principles as the
-current IPC implementation:
+Each Wayland connection can bind one live root. Nagi allows 16 full desktop
+subscriptions. When those slots are occupied, up to eight additional roots
+can still use `control`, `inspection`, `overview` and, in direct sessions,
+`diagnostics`. These roots advertise no core desktop capabilities. They send
+no workspace, toplevel or focus events. After the initial `done`, clients
+receive only the requested extension traffic and its barriers, such as
+`done` for an overview state change. A one-shot query can therefore succeed
+when a new `event-stream` cannot start.
 
-* one desktop subscription per client unless a second one is explicitly
-  needed;
-* bounded client count and object bookkeeping;
-* no unbounded event queue for a slow client;
-* coalesce state changes into the next `done` batch;
-* disconnect a client that cannot consume events without blocking the compositor;
-* never hold the compositor's main state lock or event loop on client I/O.
-
-The compositor owns all protocol objects. Disconnecting a desktop client or
-`nagi msg`
-releases that client's resources and cannot change desktop state by itself.
+Destroy workspace and toplevel proxies promptly after `removed`. Nagi
+disconnects a client that accumulates more than 4096 such retired objects
+across both types. This limit is independent of the inspection row limit.
 
 == Versioning and compatibility
 
-The protocol source is the XML file, not generated Rust or C/C++ output.
-Generated bindings are build artifacts.
-
-Version 1 follows additive Wayland rules:
-
-* do not change the meaning of an existing request, event, enum, or flag;
-* add compatible requests/events only at a higher interface version;
-* advertise a capability only after its behavior is implemented;
-* use a new interface name for a breaking object-model change;
-* keep protocol package versioning separate from wire interface versioning.
-
-A future `nagi-shell-v2` is preferable to silently changing the meaning of
-`nagi-shell-v1`.
-
-== Build integration
-
-For the initial implementation, keep the XML in the Nagi repository:
-
-[source,text]
-----
-nagi/
-└── protocol/
-    └── nagi-shell-v1.xml
-----
-
-Nagi generates server-side Rust bindings during its build. A client consumes
-the same pinned XML revision and uses `wayland-scanner` to generate its client
-bindings. Do not create an independent protocol crate
-or duplicate the XML before the interface stabilizes.
-
-The first implementation should add the protocol only after the XML contract,
-object ownership, and batch rules are stable. Generated bindings alone do not
-implement the protocol: Nagi still needs `GlobalDispatch`/`Dispatch` handlers,
-state projection, action routing, and disconnect cleanup.
-
-== Implementation sequence
-
-The implementation sequence is:
-
-. Add the XML and generated bindings.
-. Implement the `nagi_shell_v1` root, workspace and toplevel objects, lifecycle,
-  and `done` semantics in Nagi.
-. Add the Wayland client path to `nagi msg` and cover query, event-stream, and
-  action confirmation. This path is implemented for typed inspection, control, and direct-session
-  diagnostics. The legacy Unix transport is no longer part of the interface.
-. Add native desktop-shell clients using the same protocol.
-. Add later typed control requests only after their action and result semantics
-  are stable.
-
-All migrated clients and CLI commands use this single Wayland protocol. The CLI
-may keep human-readable and `--json` presentation formats, but those formats
-are not wire formats.
-
-== Verification requirements
-
-Before marking this design implemented, verify at least:
-
-* initial object ordering and one `done` barrier;
-* workspace creation, removal, reorder, and activation;
-* toplevel creation, title/app-id changes, focus, close, and removal;
-* toplevel movement between workspaces and outputs;
-* disconnect during initial sync and during a queued event batch;
-* slow-client backpressure and bounded coalescing;
-* `nagi msg` query, event-stream, and action paths;
-* desktop-shell workspace, dock, active-window, lockscreen, idle, and blur paths;
-* standard text-input and input-method behavior remains unchanged;
-* nested and direct sessions expose the same shell protocol contract.
-
-Pure protocol model tests should not require a GPU, physical output, or personal
-configuration. Nested-session checks are required for actual Wayland event and
-surface behavior; direct-session hardware validation remains separate.
+Preserve the meaning of existing requests, events, enums and flags. Add
+compatible requests and events at a higher interface version and advertise
+capabilities only when implemented. Use a new interface name for a breaking
+object-model change. The package version is independent of wire versions.
