@@ -58,7 +58,7 @@ impl Mask {
         (!parts.is_empty()).then_some(Self::Parts(parts))
     }
 
-    fn rects(&self) -> &[Area] {
+    pub(super) fn rects(&self) -> &[Area] {
         match self {
             Self::Rect(rect) => std::slice::from_ref(rect),
             Self::Parts(parts) => parts,

@@ -96,6 +96,7 @@ render_elements! {
 // Feedback and frame callbacks look up wl_surface IDs, not the mask-specific
 // IDs used during composition. Reuse the renderer's final state map.
 pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut RenderElementStates) {
+    blur::mark_sampled(elements, states);
     for element in elements.iter() {
         if let FrameElement::Rounded(masked) = element
             && let Some(state) = states.states.remove(masked.id())

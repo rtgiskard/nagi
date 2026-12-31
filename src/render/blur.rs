@@ -3,12 +3,15 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             Bind, BlitFrame, Frame, FrameContext, Offscreen, Renderer, Texture, TextureFilter,
-            element::{Element, Id, RenderElement, surface::WaylandSurfaceRenderElement},
+            element::{
+                Element, Id, RenderElement, RenderElementStates,
+                surface::WaylandSurfaceRenderElement,
+            },
             gles::{
                 GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
                 UniformName, UniformType,
             },
-            utils::{CommitCounter, DamageSet},
+            utils::{CommitCounter, DamageSet, OpaqueRegions},
         },
     },
     output::Output,
@@ -31,7 +34,7 @@ mod tests;
 type Area = Rectangle<i32, Physical>;
 type Source = Rectangle<f64, Buffer>;
 
-struct Shader(GlesTexProgram);
+struct Shader(GlesTexProgram, Id);
 
 pub(crate) fn init_blur_shader(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
     let shader = renderer.compile_custom_texture_shader(
@@ -44,7 +47,7 @@ pub(crate) fn init_blur_shader(renderer: &mut GlesRenderer) -> Result<(), GlesEr
     renderer
         .egl_context()
         .user_data()
-        .insert_if_missing(|| Shader(shader));
+        .insert_if_missing(|| Shader(shader, Id::new()));
     Ok(())
 }
 
@@ -182,12 +185,40 @@ impl<'a> Layers<'a> {
     }
 }
 
+// The tracker sees the padded capture rectangle, not the visible pixels of
+// the filter. Only the latter can make a hidden wallpaper a frame consumer.
+pub(super) fn mark_sampled(elements: &[FrameElement], states: &mut RenderElementStates) {
+    let mut visible = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        let (FrameElement::Blur(blur) | FrameElement::Private(PrivateElement::Blur(blur))) =
+            element
+        else {
+            continue;
+        };
+        if let Some(background) = &blur.background
+            && states
+                .states
+                .get(&blur.id)
+                .is_some_and(|s| s.visible_area > 0)
+        {
+            visible = background.mark_sampled(blur, elements, index, states, visible);
+        }
+    }
+}
+
+fn footprint(mut bounds: Area, scale: f64) -> Area {
+    let pad = (8. * scale).ceil() as i32 + 2;
+    bounds.loc -= Point::from((pad, pad));
+    bounds.size += Size::from((2 * pad, 2 * pad));
+    bounds
+}
+
 pub(crate) struct Blur {
     id: Id,
     commit: CommitCounter,
     bounds: Area,
     mask: Mask,
-    scale: f32,
+    scale: f64,
     policy: BackgroundEffect,
     background: Option<Backdrop>,
 }
@@ -195,7 +226,7 @@ pub(crate) struct Blur {
 impl Blur {
     pub(crate) fn for_capture(&self) -> Option<Self> {
         let background = self.background.as_ref()?.for_capture(self.bounds)?;
-        let mask = self.mask.commit(self.scale.into(), self.policy);
+        let mask = self.mask.commit(self.scale, self.policy);
         Some(Self {
             id: self.id.clone(),
             commit: background.commit(mask, self.bounds),
@@ -210,7 +241,7 @@ impl Blur {
     fn new(
         id: &Id,
         mask: Mask,
-        mut bounds: Area,
+        bounds: Area,
         output: Area,
         scale: f64,
         policy: BackgroundEffect,
@@ -218,10 +249,7 @@ impl Blur {
         // Damage immediately outside the mask also changes filtered pixels.
         // Include the filter footprint (four half-resolution texels plus
         // interpolation) in the capture, but never in the visible mask.
-        let pad = (8. * scale).ceil() as i32 + 2;
-        bounds.loc -= Point::from((pad, pad));
-        bounds.size += Size::from((2 * pad, 2 * pad));
-        let bounds = bounds.intersection(output).unwrap();
+        let bounds = footprint(bounds, scale).intersection(output).unwrap();
         Self {
             id: id.namespaced(1),
             commit: mask.commit(scale, policy),
@@ -229,7 +257,7 @@ impl Blur {
             background: None,
             bounds,
             mask,
-            scale: scale as f32,
+            scale,
         }
     }
 }
@@ -251,6 +279,18 @@ impl Element for Blur {
         self.bounds
     }
 
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // Only Xray can cover windows without needing their pixels first.
+        if self.background.is_none() {
+            return OpaqueRegions::default();
+        }
+        self.mask
+            .rects()
+            .iter()
+            .map(|rect| Area::new(rect.loc - self.bounds.loc, rect.size))
+            .collect()
+    }
+
     fn is_framebuffer_effect(&self) -> bool {
         true
     }
@@ -260,11 +300,46 @@ impl Element for Blur {
 // Removing the element (including on lock) retires both textures. Screencopy
 // renders with its own tracker and can never seed the display's cache.
 struct Textures {
+    context: Id,
+    xray: Option<XrayKey>,
     backdrop: GlesTexture,
     horizontal: GlesTexture,
 }
 
 type Cache = RefCell<Option<Textures>>;
+
+#[derive(Clone, Copy, PartialEq)]
+struct XrayKey {
+    commit: CommitCounter,
+    dst: Area,
+    transform: Transform,
+}
+
+impl Blur {
+    fn xray_key(&self, dst: Area, transform: Transform) -> Option<XrayKey> {
+        self.background.as_ref().map(|_| XrayKey {
+            commit: self.commit,
+            dst,
+            transform,
+        })
+    }
+}
+
+// Smithay also requests capture for unrelated damage behind the effect.
+// Never reuse framebuffer samples, or publish a partially overwritten pass.
+fn refresh<E>(
+    stored: &mut Option<XrayKey>,
+    next: Option<XrayKey>,
+    render: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    if next.is_some() && *stored == next {
+        return Ok(());
+    }
+    *stored = None;
+    render()?;
+    *stored = next;
+    Ok(())
+}
 
 fn filter(
     frame: &mut GlesFrame<'_, '_>,
@@ -315,39 +390,46 @@ impl RenderElement<GlesRenderer> for Blur {
         let half = Area::from_size(((src.size.w + 1) / 2, (src.size.h + 1) / 2).into());
         let size: Size<i32, Buffer> = (half.size.w, half.size.h).into();
         let mut cache = cache.get_or_insert(Cache::default).borrow_mut();
+        let context = &frame.egl_context().user_data().get::<Shader>().unwrap().1;
         if cache
             .as_ref()
-            .is_none_or(|pair| pair.backdrop.size() != size)
+            .is_none_or(|pair| pair.context != *context || pair.backdrop.size() != size)
         {
+            let context = context.clone();
             let mut renderer = frame.renderer();
             *cache = Some(Textures {
+                context,
+                xray: None,
                 backdrop: renderer.as_mut().create_buffer(Fourcc::Abgr8888, size)?,
                 horizontal: renderer.as_mut().create_buffer(Fourcc::Abgr8888, size)?,
             });
         }
         let textures = cache.as_mut().unwrap();
-        if let Some(background) = &self.background {
-            background.draw(frame, &mut textures.backdrop, half, dst)?;
-        } else {
-            let mut target = frame.renderer().as_mut().bind(&mut textures.backdrop)?;
-            let _ = frame.blit_to(&mut target, src, half, TextureFilter::Linear)?;
-        }
-        // Finish explicitly to avoid a CPU wait in GlesFrame::drop. All
-        // passes are ordered in the same context; the guard restores dst.
-        let mut renderer = frame.renderer();
-        let renderer = renderer.as_mut();
-        let mut target = renderer.bind(&mut textures.horizontal)?;
-        let mut pass = renderer.render(&mut target, half.size, Transform::Normal)?;
-        filter(
-            &mut pass,
-            &textures.backdrop,
-            half,
-            &[half],
-            [self.scale, 0.],
-            [1., 0.],
-        )?;
-        let _ = pass.finish()?;
-        Ok(())
+        let key = self.xray_key(dst, frame.transformation());
+        refresh(&mut textures.xray, key, || {
+            if let Some(background) = &self.background {
+                background.draw(frame, &mut textures.backdrop, half, dst)?;
+            } else {
+                let mut target = frame.renderer().as_mut().bind(&mut textures.backdrop)?;
+                let _ = frame.blit_to(&mut target, src, half, TextureFilter::Linear)?;
+            }
+            // Finish explicitly to avoid a CPU wait in GlesFrame::drop. All
+            // passes are ordered in the same context; the guard restores dst.
+            let mut renderer = frame.renderer();
+            let renderer = renderer.as_mut();
+            let mut target = renderer.bind(&mut textures.horizontal)?;
+            let mut pass = renderer.render(&mut target, half.size, Transform::Normal)?;
+            filter(
+                &mut pass,
+                &textures.backdrop,
+                half,
+                &[half],
+                [self.scale as f32, 0.],
+                [1., 0.],
+            )?;
+            let _ = pass.finish()?;
+            Ok(())
+        })
     }
 
     fn draw(
@@ -373,7 +455,7 @@ impl RenderElement<GlesRenderer> for Blur {
             &textures.horizontal,
             dst,
             &clipped,
-            [0., self.scale],
+            [0., self.scale as f32],
             [self.policy.saturation, self.policy.noise],
         )
     }

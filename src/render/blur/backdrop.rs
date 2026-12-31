@@ -3,7 +3,10 @@ use std::{
     rc::Rc,
 };
 
-use smithay::backend::renderer::element::surface::WaylandSurfaceTexture;
+use smithay::backend::renderer::element::{
+    RenderElementPresentationState, RenderElementState, RenderElementStates,
+    surface::WaylandSurfaceTexture,
+};
 
 use super::{
     Area, Bind, CommitCounter, Element, Frame, FrameContext, FrameElement, GlesError, GlesFrame,
@@ -24,6 +27,12 @@ struct Layer {
     transform: Transform,
     alpha: f32,
     texture: WaylandSurfaceTexture<GlesRenderer>,
+}
+
+fn projection(bounds: Area, canvas: Area) -> impl Fn(Area) -> Area {
+    let ratio = canvas.size.to_f64() / bounds.size.to_f64();
+    let project = move |p: Point<i32, _>| (p - bounds.loc).to_f64().upscale(ratio).to_i32_round();
+    move |rect| Area::from_extremities(project(rect.loc), project(rect.loc + rect.size))
 }
 
 #[derive(Clone)]
@@ -102,15 +111,84 @@ impl Backdrop {
         }
     }
 
-    fn visible(&self, bounds: Area) -> impl Iterator<Item = &Layer> {
-        self.layers[..self.count]
-            .iter()
-            .filter(move |layer| !(self.capture && layer.private) && layer.dst.overlaps(bounds))
+    fn visible(&self, bounds: Area) -> impl DoubleEndedIterator<Item = &Layer> {
+        self.layers[..self.count].iter().filter(move |layer| {
+            (layer.alpha > 0. || self.masked(layer)) && layer.dst.overlaps(bounds)
+        })
+    }
+
+    fn masked(&self, layer: &Layer) -> bool {
+        self.capture && layer.private
+    }
+
+    pub(super) fn mark_sampled(
+        &self,
+        blur: &super::Blur,
+        elements: &[impl Element],
+        index: usize,
+        states: &mut RenderElementStates,
+        mut visible: Vec<Area>,
+    ) -> Vec<Area> {
+        let scale = blur.scale.into();
+        let opaque = |element: &_| {
+            let origin = Element::geometry(element, scale).loc;
+            Element::opaque_regions(element, scale)
+                .into_iter()
+                .map(move |rect| Area::new(origin + rect.loc, rect.size))
+        };
+        visible.clear();
+        visible.extend_from_slice(blur.mask.rects());
+        visible =
+            Area::subtract_rects_many_in_place(visible, elements[..index].iter().flat_map(opaque));
+        // A thin surface can round away entirely in the half-size pass.
+        // Project after subtracting foreground coverage at display resolution.
+        let size = blur.bounds.size;
+        let canvas = Area::from_size(((size.w + 1) / 2, (size.h + 1) / 2).into());
+        let project = projection(blur.bounds, canvas);
+        for rect in &mut visible {
+            *rect = project(
+                super::footprint(*rect, blur.scale)
+                    .intersection(blur.bounds)
+                    .unwrap(),
+            );
+        }
+        // Sample front to back within the background stack only. Intermediate
+        // application windows do not participate in the Xray composition.
+        for layer in self.visible(blur.bounds).rev() {
+            if visible.is_empty() {
+                break;
+            }
+            let surface = &elements[layer.index];
+            let dst = project(layer.dst);
+            if dst.is_empty() {
+                continue;
+            }
+            if states
+                .states
+                .get(surface.id())
+                .is_none_or(|s| s.visible_area == 0)
+                && let Some(area) = visible.iter().find_map(|r| r.intersection(dst))
+            {
+                states.states.insert(
+                    surface.id().clone(),
+                    RenderElementState {
+                        visible_area: 4 * area.size.w as usize * area.size.h as usize,
+                        presentation_state: RenderElementPresentationState::Rendering {
+                            reason: None,
+                        },
+                        needs_capture: false,
+                    },
+                );
+            }
+            visible = Area::subtract_rects_many_in_place(visible, opaque(surface).map(&project));
+        }
+        visible
     }
 
     pub(super) fn for_capture(&self, bounds: Area) -> Option<Self> {
-        self.visible(bounds)
-            .any(|layer| layer.private)
+        self.layers[..self.count]
+            .iter()
+            .any(|layer| layer.private && layer.dst.overlaps(bounds))
             .then(|| Self {
                 capture: true,
                 ..self.clone()
@@ -122,7 +200,13 @@ impl Backdrop {
         mask.distance(Some(0.into())).hash(&mut key);
         self.color.map(f32::to_bits).hash(&mut key);
         for layer in self.visible(bounds) {
-            layer.key.hash(&mut key);
+            self.masked(layer).hash(&mut key);
+            if self.masked(layer) {
+                let dst = layer.dst;
+                [dst.loc.x, dst.loc.y, dst.size.w, dst.size.h].hash(&mut key);
+            } else {
+                layer.key.hash(&mut key);
+            }
         }
         (key.finish() as usize).into()
     }
@@ -141,17 +225,17 @@ impl Backdrop {
         let mut pass = renderer.render(&mut target, half.size, transform)?;
         let canvas = Area::from_size(pass.output_size());
         pass.clear(self.color.into(), &[canvas])?;
-        let ratio = canvas.size.to_f64() / bounds.size.to_f64();
-        let project = |p: Point<i32, _>| (p - bounds.loc).to_f64().upscale(ratio).to_i32_round();
+        let project = projection(bounds, canvas);
         for layer in self.visible(bounds) {
-            let dst = Area::from_extremities(
-                project(layer.dst.loc),
-                project(layer.dst.loc + layer.dst.size),
-            );
+            let dst = project(layer.dst);
             let Some(mut damage) = dst.intersection(canvas).filter(|r| !r.is_empty()) else {
                 continue;
             };
             damage.loc -= dst.loc;
+            if self.masked(layer) {
+                pass.draw_solid(dst, &[damage], [0., 0., 0., 1.].into())?;
+                continue;
+            }
             match &layer.texture {
                 WaylandSurfaceTexture::SolidColor(c) => {
                     pass.draw_solid(dst, &[damage], *c * layer.alpha)?;
@@ -189,6 +273,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn feedback_excludes_covered_masks_and_occluded_backgrounds() {
+        use super::super::{BackgroundEffect, Blur, Id, Mask};
+        use smithay::backend::renderer::{
+            damage::OutputDamageTracker,
+            element::{Kind, solid::SolidColorRenderElement},
+        };
+
+        let output = Area::from_size((200, 80).into());
+        let mask = Area::new((20, 20).into(), (40, 30).into());
+        let blur = Blur::new(
+            &Id::new(),
+            Mask::Rect(mask),
+            mask,
+            output,
+            1.,
+            BackgroundEffect::default(),
+        );
+        let block =
+            |rect| SolidColorRenderElement::new(Id::new(), rect, 0, [1.; 4], Kind::Unspecified);
+        let far = Area::new((150, 0).into(), (50, 80).into());
+        let layer = |index, dst: Area| Layer {
+            index,
+            key: 0,
+            private: false,
+            dst,
+            src: Source::from_size((200., 80.).into()),
+            transform: Transform::Normal,
+            alpha: 1.,
+            texture: WaylandSurfaceTexture::SolidColor([1.; 4].into()),
+        };
+        let background = Backdrop {
+            layers: Rc::from([layer(4, output), layer(3, output), layer(2, far)]),
+            color: [0.; 4],
+            count: 3,
+            capture: false,
+        };
+        for (cover, sampled) in [(mask, false), (far, true)] {
+            let elements = [
+                block(cover),
+                block(output),
+                block(far),
+                block(output),
+                block(output),
+            ];
+            let mut tracker = OutputDamageTracker::new(output.size, 1., Transform::Normal);
+            let (_, mut states) = tracker.damage_output(1, &elements).unwrap();
+            let presented = |s: &RenderElementStates, i: usize| {
+                s.element_was_presented(elements[i].id().clone())
+            };
+            assert!(!presented(&states, 3));
+            background.mark_sampled(&blur, &elements, 1, &mut states, Vec::new());
+            assert_eq!(presented(&states, 3), sampled);
+            assert!(!presented(&states, 2));
+            assert!(!presented(&states, 4));
+        }
+    }
+
+    #[test]
     fn capture_ignores_private_wallpaper_damage_and_background_never_samples_itself() {
         let bounds = Area::from_size((80, 40).into());
         let layer = |index, key, private| Layer {
@@ -216,7 +358,8 @@ mod tests {
             commit(&capture),
             commit(&after.for_capture(bounds).unwrap())
         );
-        assert_eq!(commit(&capture), commit(&before.below(3)));
+        assert_ne!(commit(&capture), commit(&before.below(3)));
+        assert_eq!(commit(&before.below(3)), commit(&after.below(3)));
         assert_ne!(commit(&capture), commit(&before.below(5)));
     }
 }
