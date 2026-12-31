@@ -216,6 +216,9 @@ Winit supplies redraw opportunities through the host window. DRM allows one
 outstanding flip; changes during the wait request another draw without
 queueing intermediate frames. Damage tracking determines whether a draw
 actually needs a submission.
+A capture request needs a draw on its source output, but does not change
+which surfaces were visible. It neither invalidates that result nor makes
+it reusable after a scene change.
 
 * A frame callback grants the client another drawing opportunity. Limit it
   to once per eligible surface per output refresh cycle, including client

@@ -1,5 +1,5 @@
 use crate::{
-    protocol::ime::tests::{Events, Server},
+    protocol::ime::tests::{Events, Server, presented},
     state::Nagi,
 };
 use smithay::output::Mode;
@@ -49,6 +49,63 @@ fn resize(server: &mut Server, width: i32) {
         None,
     );
     server.nagi.set_output(&server.output);
+}
+
+#[test]
+fn pending_copy_preserves_but_cannot_restore_callback_eligibility() {
+    let (mut server, mut peer, _) = Server::new();
+    resize(&mut server, 128);
+    server
+        .output
+        .create_global::<Nagi>(&server.display.handle());
+    let root = peer.editor(&mut server);
+    let surface = server.nagi.keyboard_root_surface().unwrap();
+    server.nagi.scene.sync_outputs();
+    server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .for_each(drop);
+    server.nagi.finish_frame(
+        std::time::Instant::now(),
+        &server.output,
+        &presented(&surface),
+        None,
+    );
+    let q = peer.queue.handle();
+    let source = peer
+        .bind::<ExtOutputImageCaptureSourceManagerV1>()
+        .create_source(&peer.bind::<WlOutput>(), &q, ());
+    let manager = peer.bind::<ExtImageCopyCaptureManagerV1>();
+    for changed in [false, true] {
+        if changed {
+            root.attach(Some(&peer.buffer()), 0, 0);
+            root.damage(0, 0, 128, 64);
+            root.commit();
+        }
+        let session = manager.create_session(&source, Options::empty(), &q, ());
+        let replies = Replies::default();
+        let frame = session.create_frame(&q, replies.clone());
+        frame.attach_buffer(&peer.buffer());
+        frame.capture();
+        root.frame(&q, true);
+        root.commit();
+        peer.sync(&mut server);
+        assert_eq!(server.nagi.scanout_settled(&server.output), !changed);
+        if !changed {
+            server.dispatch_tick();
+            peer.sync(&mut server);
+            assert_eq!(peer.events.frames, 1);
+        }
+        server.nagi.capture.cancel_output(&server.output);
+        peer.sync(&mut server);
+        assert!(matches!(
+            &replies.lock().unwrap()[..],
+            [Event::Failed {
+                reason: WEnum::Value(FailureReason::Stopped)
+            }]
+        ));
+    }
 }
 
 #[test]

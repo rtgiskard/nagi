@@ -16,8 +16,8 @@ pub(crate) struct FrameClock {
     next_callback: Option<Instant>,
     callback_due: Option<Instant>,
     redraw_due: Option<Instant>,
-    // A pause, output removal or pending redraw invalidates scanout evidence.
-    pub(super) settled: bool,
+    // Capture can request a frame without invalidating the last visibility result.
+    settled: bool,
 }
 
 impl FrameClock {
@@ -27,6 +27,19 @@ impl FrameClock {
                 .filter(|due| *due > now)
                 .unwrap_or_else(|| now + period)
         });
+    }
+
+    fn finish_callbacks(&mut self, frame: FrameOutcome, now: Instant, period: Duration) -> bool {
+        if !frame.callbacks_pending {
+            self.callback_due = None;
+            return false;
+        }
+        if frame.submitted && self.next_callback.is_none_or(|due| now >= due) {
+            self.grant(now, period);
+            return true;
+        }
+        self.wait_for_callback(now, period);
+        false
     }
 
     fn sample_animation(
@@ -135,6 +148,21 @@ impl Nagi {
         clock.schedule(events, output)
     }
 
+    // Don't allocate clocks for outputs that haven't drawn or were suspended.
+    pub(super) fn invalidate_scanout(&mut self, output: Option<&Output>) {
+        if !self.uses_output_clocks() {
+            self.frame_clock.settled = false;
+        } else if let Some(output) = output {
+            if let Some(clock) = self.output_frame_clocks.get_mut(output) {
+                clock.settled = false;
+            }
+        } else {
+            for clock in self.output_frame_clocks.values_mut() {
+                clock.settled = false;
+            }
+        }
+    }
+
     pub(crate) fn scanout_settled(&self, output: &Output) -> bool {
         if self.uses_output_clocks() {
             // Pausing the seat drops clocks, not the last primary-output hints.
@@ -160,16 +188,7 @@ impl Nagi {
         let scrolling = self.scene.scrolling() && self.scene.is_active_output(output);
         let flip = frame.submitted && self.direct_session();
         let (clock, events) = self.output_clock_mut(output);
-        let grant = frame.callbacks_pending
-            && frame.submitted
-            && clock.next_callback.is_none_or(|due| now >= due);
-        if grant {
-            clock.grant(now, period);
-        } else if frame.callbacks_pending {
-            clock.wait_for_callback(now, period);
-        } else {
-            clock.callback_due = None;
-        }
+        let grant = clock.finish_callbacks(frame, now, period);
         clock.sample_animation(started, period, scrolling, flip);
         let scheduled = clock.schedule(events, output);
         if grant {
@@ -220,6 +239,25 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_submission_supersedes_a_timer_without_granting_twice() {
+        let now = Instant::now();
+        let period = Duration::from_millis(10);
+        let frame = |submitted| FrameOutcome {
+            submitted,
+            callbacks_pending: true,
+        };
+        let mut clock = FrameClock::default();
+        assert!(!clock.finish_callbacks(frame(false), now, period));
+        let submitted = now + period / 2;
+        assert!(clock.finish_callbacks(frame(true), submitted, period));
+        assert_eq!(clock.deadline(), None);
+        assert!(!clock.finish_callbacks(frame(true), now + period, period));
+        assert_eq!(clock.deadline(), Some(submitted + period));
+        assert!(clock.finish_callbacks(frame(true), submitted + period, period));
+        assert_eq!(clock.deadline(), None);
+    }
 
     #[test]
     fn a_new_sample_moves_only_the_animation_deadline() {

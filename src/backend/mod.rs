@@ -38,10 +38,7 @@ impl Backend {
 
 impl Nagi {
     pub fn request_redraw(&mut self) {
-        self.frame_clock.settled = false;
-        for clock in self.output_frame_clocks.values_mut() {
-            clock.settled = false;
-        }
+        self.invalidate_scanout(None);
         match &mut self.backend {
             Some(Backend::Winit(backend)) => backend.window().request_redraw(),
             Some(Backend::Drm(backend)) => backend.request_redraw(),
@@ -58,11 +55,15 @@ impl Nagi {
     }
 
     pub(crate) fn request_output_redraw(&mut self, output: &Output) {
-        if let Some(clock) = self.output_frame_clocks.get_mut(output) {
-            clock.settled = false;
-        }
+        self.invalidate_scanout(Some(output));
+        self.request_output_frame(output);
+    }
+
+    // Demand alone is not a scene change. In particular a copy request must
+    // neither revoke settled visibility nor restore it after a real change.
+    pub(crate) fn request_output_frame(&mut self, output: &Output) {
         match &mut self.backend {
-            Some(Backend::Winit(_)) => self.request_redraw(),
+            Some(Backend::Winit(backend)) => backend.window().request_redraw(),
             Some(Backend::Drm(backend)) => {
                 if let Some(id) = self.scene.output_id(output) {
                     backend.request_output_redraw(id);

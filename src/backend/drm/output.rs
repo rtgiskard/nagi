@@ -89,7 +89,7 @@ pub(super) struct Scanout {
     vrr_support: Option<VrrSupport>,
     vrr_failure: Option<&'static str>,
     cursor_failure: Option<&'static str>,
-    pub dirty: bool,
+    dirty: bool,
 }
 
 enum Submission {
@@ -629,6 +629,13 @@ impl Scanout {
 }
 
 impl OutputSlot {
+    pub(super) fn request_frame(&mut self) {
+        // Coalesce demand even during a flip. Only completion retires pending.
+        if let Some(scanout) = &mut self.scanout {
+            scanout.dirty = true;
+        }
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.scanout.as_ref().is_some_and(|scanout| {
             scanout.pending.is_none() && self.power.needs_frame(scanout.dirty)

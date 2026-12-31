@@ -427,9 +427,7 @@ impl Direct {
     pub(super) fn request_redraw(&mut self) {
         if let Some(active) = &mut self.active {
             for slot in active.slots.values_mut() {
-                if let Some(scanout) = &mut slot.scanout {
-                    scanout.dirty = true;
-                }
+                slot.request_frame();
             }
         }
     }
@@ -459,9 +457,8 @@ impl Direct {
             .active
             .as_mut()
             .and_then(|active| active.slots.get_mut(id))
-            && let Some(scanout) = &mut slot.scanout
         {
-            scanout.dirty = true;
+            slot.request_frame();
         }
     }
 

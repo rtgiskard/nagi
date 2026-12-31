@@ -233,7 +233,7 @@ impl Dispatch<Frame, FrameData> for Nagi {
             buffer,
             with_damage,
         });
-        state.request_output_redraw(&output);
+        state.request_output_frame(&output);
     }
 
     fn destroyed(state: &mut Self, _: ClientId, frame: &Frame, _: &FrameData) {

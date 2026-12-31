@@ -394,7 +394,7 @@ impl Dispatch<Frame, FrameData> for Nagi {
             .capture
             .pending
             .insert(data.session.clone(), (frame.clone(), buffer));
-        state.request_output_redraw(&output);
+        state.request_output_frame(&output);
     }
 
     fn destroyed(state: &mut Self, _: ClientId, _: &Frame, data: &FrameData) {

@@ -64,6 +64,7 @@ pub(crate) struct Events {
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
     toplevel_states: Vec<u8>,
+    configured_width: i32,
     pub(crate) scales: Vec<(wl_surface::WlSurface, u32)>,
 }
 
@@ -159,8 +160,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { states, .. } = event {
+        if let xdg_toplevel::Event::Configure { states, width, .. } = event {
             s.toplevel_states = states;
+            s.configured_width = width;
         }
     }
 }
@@ -394,6 +396,12 @@ impl Server {
         (server, app, ime)
     }
 
+    pub(crate) fn dispatch_tick(&mut self) {
+        self.events
+            .dispatch(Duration::from_secs(1), &mut self.nagi)
+            .unwrap();
+    }
+
     pub(crate) fn dispatch_zero(&mut self) {
         self.events
             .dispatch(Duration::ZERO, &mut self.nagi)
@@ -497,10 +505,7 @@ fn swiping_overview_keeps_a_background_windows_frame_clock_running() {
     root.frame(&app.queue.handle(), true);
     root.commit();
     app.sync(&mut server);
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     app.sync(&mut server);
     assert_eq!(app.events.frames, 1);
 }
@@ -550,6 +555,71 @@ fn pending_overview_and_video_commit_leave_a_third_output_idle() {
 }
 
 #[test]
+fn hidden_tab_ack_releases_the_latest_size_but_callbacks_wait_for_visibility() {
+    let (mut server, mut app, mut other) = Server::new();
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    let root = app.editor(&mut server);
+    let id = server.nagi.focused_window().unwrap();
+    let surface = server.nagi.keyboard_root_surface().unwrap();
+    other.editor(&mut server);
+    let action = |server: &mut Server, name, arg| {
+        let action = crate::action::Action::parse(name, Some(arg), None, None).unwrap();
+        assert!(server.nagi.execute_action(action), "{name} {arg}");
+    };
+    action(&mut server, "consume-or-expel", "left");
+    action(&mut server, "set-column-display", "tabbed");
+    action(&mut server, "set-column-width", "321");
+    action(&mut server, "set-column-width", "456");
+    server.nagi.scene.sync_outputs();
+    let visible = server.nagi.keyboard_root_surface().unwrap();
+    server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .for_each(drop);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &presented(&visible), None);
+    app.sync(&mut server);
+    assert_ne!(app.events.configured_width, 456);
+    root.frame(&app.queue.handle(), true);
+    root.commit();
+    app.sync(&mut server);
+    assert_eq!(app.events.configured_width, 456);
+    assert!(server.nagi.scanout_settled(&server.output));
+    action(&mut server, "focus-workspace", "down");
+    server.nagi.scene.sync_outputs();
+    assert_eq!(
+        server
+            .nagi
+            .scene
+            .render_candidates_for(&server.output)
+            .count(),
+        0
+    );
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &Default::default(), None);
+    root.commit();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 0);
+    assert!(server.nagi.scanout_settled(&server.output));
+    assert!(server.nagi.focus_window_by_id(id));
+    server.nagi.scene.sync_outputs();
+    server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .for_each(drop);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &presented(&surface), None);
+    server.dispatch_tick();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 1);
+}
+
+#[test]
 fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     let (mut server, mut app, _) = Server::new();
     let other = Output::new("second".into(), server.output.physical_properties());
@@ -579,10 +649,7 @@ fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     root.frame(&app.queue.handle(), true);
     root.commit();
     app.sync(&mut server);
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     app.sync(&mut server);
     assert_eq!(app.events.frames, 1);
     server.nagi.cancel_frame_timer();
@@ -603,10 +670,7 @@ fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     server
         .nagi
         .finish_frame(Instant::now(), &server.output, &states, None);
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     app.sync(&mut server);
     assert_eq!(app.events.frames, 2);
 }
@@ -668,10 +732,7 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
     second.commit();
     app.sync(&mut server);
     assert!(!server.nagi.scanout_settled(&server.output));
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     app.sync(&mut server);
     assert_eq!(app.events.frames, 1);
     server
@@ -1037,10 +1098,7 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     assert!(server.nagi.scanout_settled(&server.output));
     assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
     assert_eq!(ime.events.frames, 0);
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     ime.sync(&mut server);
     assert_eq!(ime.events.frames, 1);
 
@@ -1061,10 +1119,7 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     ime.sync(&mut server);
     assert_eq!(ime.events.frames, 1);
     server.draw_popup();
-    server
-        .events
-        .dispatch(Duration::from_secs(1), &mut server.nagi)
-        .unwrap();
+    server.dispatch_tick();
     ime.sync(&mut server);
     assert_eq!(ime.events.frames, 2);
     popup.set_input_region(None);
