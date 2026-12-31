@@ -374,18 +374,18 @@ impl Dispatch<Frame, FrameData> for Nagi {
             frame.failed(FailureReason::Stopped);
             return;
         };
-        if !stream
+        let Some(output) = stream
             .output
             .upgrade()
-            .is_some_and(|out| state.capture_output_allowed(&out))
-        {
+            .filter(|out| state.capture_output_allowed(out))
+        else {
             state.capture.streams.remove(&data.session);
             if data.session.is_alive() {
                 data.session.stopped();
             }
             frame.failed(FailureReason::Stopped);
             return;
-        }
+        };
         if !buffer.is_alive() || !capture::valid_shm(&buffer, stream.size) {
             frame.failed(FailureReason::BufferConstraints);
             return;
@@ -394,7 +394,7 @@ impl Dispatch<Frame, FrameData> for Nagi {
             .capture
             .pending
             .insert(data.session.clone(), (frame.clone(), buffer));
-        state.request_redraw();
+        state.request_output_redraw(&output);
     }
 
     fn destroyed(state: &mut Self, _: ClientId, _: &Frame, data: &FrameData) {
