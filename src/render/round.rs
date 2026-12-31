@@ -14,6 +14,8 @@ use smithay::{
     utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::surface::sample_bounds;
 use crate::config::paint::{Paint, RelativeTo};
 
@@ -132,6 +134,7 @@ fn buffer_size(dst: Area) -> Size<i32, Buffer> {
 }
 
 pub(crate) struct RoundedSurface {
+    id: Id,
     surface: WaylandSurfaceRenderElement<GlesRenderer>,
     shape: Shape,
     scale: Scale<f64>,
@@ -159,9 +162,16 @@ impl RoundedSurface {
                 band.loc -= rect.loc;
                 band
             });
+        // Buffer damage cannot describe a compositor-only mask change. Key
+        // the damage tracker by the local mask, not the window's position.
+        let shape = Shape::new(clip, radius);
+        let bounds = |r: Area| [r.loc.x, r.loc.y, r.size.w, r.size.h];
+        let mut key = DefaultHasher::new();
+        (bounds(clip), shape.radius.to_bits(), band.map(bounds)).hash(&mut key);
         Self {
+            id: surface.id().namespaced(key.finish() as usize),
             surface,
-            shape: Shape::new(clip, radius),
+            shape,
             scale,
             band,
         }
@@ -170,7 +180,7 @@ impl RoundedSurface {
 
 impl Element for RoundedSurface {
     fn id(&self) -> &Id {
-        self.surface.id()
+        &self.id
     }
 
     fn current_commit(&self) -> CommitCounter {
@@ -340,7 +350,6 @@ impl Border {
         stroke: super::Stroke,
         opacity: f32,
     ) -> Option<Self> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let outer = match band {
             Some(band) => rect.intersection(band)?,
             None => rect,

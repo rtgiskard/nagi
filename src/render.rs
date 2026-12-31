@@ -12,7 +12,7 @@ use smithay::{
     backend::renderer::{
         Color32F,
         element::{
-            Id, Kind, render_elements,
+            Element, Id, Kind, RenderElementStates, render_elements,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::GlesRenderer,
@@ -74,6 +74,19 @@ render_elements! {
     Border = round::Border,
     Shadow = shadow::Shadow,
     Default=PhysicalCursorElement,
+}
+
+// Feedback and frame callbacks look up wl_surface IDs, not the mask-specific
+// IDs used during composition. Reuse the renderer's final state map.
+pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut RenderElementStates) {
+    for element in elements.iter() {
+        if let FrameElement::Rounded(masked) = element
+            && let Some(state) = states.states.remove(masked.id())
+        {
+            states.states.insert(masked.id().unnamespaced(), state);
+        }
+    }
+    elements.clear();
 }
 
 pub(crate) fn background(scene: &crate::scene::Scene) -> [f32; 4] {
@@ -225,7 +238,7 @@ pub(crate) fn append_scene(
                     (f64::from(item.policy.shadow.offset[1]) * scale).round() as i32,
                 ));
                 let shadow = shadow::Shadow::new(
-                    Id::from(root),
+                    Id::from(root).namespaced(0),
                     item.decoration_commit,
                     clip,
                     radius,

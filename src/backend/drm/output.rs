@@ -632,7 +632,7 @@ impl OutputSlot {
             s.captures += captures;
             s.capture.record(now() - prepared);
         }
-        let (states, mut planes) = scanout.submit(
+        let (mut states, mut planes) = scanout.submit(
             renderer,
             &self.elements,
             cursor_count,
@@ -645,7 +645,7 @@ impl OutputSlot {
         } else if let Some(s) = stats {
             s.no_damage += 1;
         }
-        self.elements.clear();
+        render::finish_elements(&mut self.elements, &mut states);
         scanout.defer_cursor = false;
         scanout.dirty = primary && defer && !matches!(cursor.image, CursorImageStatus::Hidden);
 

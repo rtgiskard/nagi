@@ -71,7 +71,7 @@ impl WinitFrame {
                 .draw(output, renderer, &self.elements, background);
             #[cfg(feature = "benchmark")]
             let prepared = state.benchmark.as_ref().map(|_| Instant::now());
-            let result = self.damage.render_output(
+            let mut result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,
                 age,
@@ -82,7 +82,11 @@ impl WinitFrame {
             if let (Some(metrics), Some(prepared)) = (&mut state.benchmark, prepared) {
                 metrics.record_render(started, prepared, Instant::now(), self.elements.len());
             }
-            self.elements.clear();
+            if let Ok(frame) = &mut result {
+                crate::render::finish_elements(&mut self.elements, &mut frame.states);
+            } else {
+                self.elements.clear();
+            }
             result?
         };
         let damage = result.damage.map(Vec::as_slice);
