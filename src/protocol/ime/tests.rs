@@ -592,11 +592,49 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
         app.sync(&mut server);
         assert_eq!(app.events.membership, [(moving.clone(), entered)]);
     }
-    let _ = server
-        .nagi
-        .scene
-        .render_candidates_for(&server.output)
-        .count();
+    assert_eq!(
+        server
+            .nagi
+            .scene
+            .render_candidates_for(&server.output)
+            .count(),
+        1
+    );
+    // A tick on another output must not subsume local tree changes here.
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(
+        server.output.current_mode(),
+        None,
+        None,
+        Some((800, 0).into()),
+    );
+    server.nagi.attach_secondary_output(&other);
+    let focus = |server: &mut Server, direction| {
+        assert!(server.nagi.execute_action(
+            crate::action::Action::parse("focus-output", Some(direction), None, None).unwrap()
+        ));
+    };
+    focus(&mut server, "right");
+    server.nagi.scene.layout.options.animation_duration_ms = 200;
+    assert!(server.nagi.set_overview(Some(true)));
+    server.nagi.scene.sync_outputs();
+    app.sync(&mut server);
+    app.events.membership.clear();
+    assert!(server.nagi.scene.advance());
+    role.set_position(1000, 0);
+    root.commit();
+    app.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    app.sync(&mut server);
+    assert_eq!(app.events.membership, [(moving.clone(), false)]);
+    server.nagi.dismiss_overview();
+    focus(&mut server, "left");
+    role.set_position(20, 0);
+    root.commit();
+    app.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    app.sync(&mut server);
+    assert_eq!(app.events.membership.last(), Some(&(moving.clone(), true)));
     // A workspace switch supersedes pending tree work in the same batch.
     role.set_position(1000, 0);
     root.commit();

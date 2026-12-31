@@ -75,7 +75,7 @@ pub(super) struct OutputState {
 
 impl OutputState {
     fn configured(output: &Output, id: OutputId, mut frame: OutputFrameState) -> Self {
-        frame.dirty = true;
+        frame.invalidate_layout();
         let mode = output.current_mode().expect("configured output");
         let size = output.current_transform().transform_size(mode.size);
         let period = if mode.refresh > 0 {
@@ -175,6 +175,14 @@ struct OutputFrameState {
     changed: Vec<WindowId>,
     epoch: bool,
     dirty: bool,
+    overlap_dirty: bool,
+}
+
+impl OutputFrameState {
+    fn invalidate_layout(&mut self) {
+        self.dirty = true;
+        self.overlap_dirty = true;
+    }
 }
 
 // wl_surface membership can advance before the next draw. In particular, a
@@ -214,7 +222,6 @@ pub(crate) struct Scene {
     outputs: OutputRegistry,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
-    overlap_dirty: bool,
     geometry_dirty: bool,
     projection_dirty: bool,
     geometry_epoch: u64,
@@ -528,7 +535,16 @@ impl Scene {
         {
             self.scroll = None;
         }
-        self.invalidate_layout();
+        // Scroll offsets and overview previews belong to the seat's stack.
+        // Preserve independent pending changes on every other output.
+        self.invalidate_surface_input();
+        self.projection_dirty = true;
+        for state in &mut self.outputs.states {
+            if self.outputs.active.as_ref() == Some(&state.id) {
+                state.frame.invalidate_layout();
+                break;
+            }
+        }
         true
     }
 
@@ -543,9 +559,8 @@ impl Scene {
     pub fn invalidate_layout(&mut self) {
         self.invalidate_surface_input();
         for state in &mut self.outputs.states {
-            state.frame.dirty = true;
+            state.frame.invalidate_layout();
         }
-        self.overlap_dirty = true;
         self.projection_dirty = true;
     }
 
@@ -561,10 +576,11 @@ impl Scene {
         if old == new {
             // A child can move without changing the projection. Membership
             // may be ahead of the last draw, so use synced, not candidates.
-            if !self.overlap_dirty && !self.geometry_dirty {
+            if !self.geometry_dirty {
                 for state in &mut self.outputs.states {
                     let frame = &mut state.frame;
-                    if let Some(item) = frame.synced.get_mut(&id)
+                    if !frame.overlap_dirty
+                        && let Some(item) = frame.synced.get_mut(&id)
                         && !item.queued
                     {
                         item.queued = true;
@@ -650,7 +666,6 @@ impl Scene {
         }
         self.layers.output_changed(output);
         self.arrange_layers_for(output);
-        self.overlap_dirty = true;
     }
 
     pub(crate) fn scale_for(&self, output: &Output) -> Option<f64> {
@@ -1128,9 +1143,9 @@ impl Scene {
 
     pub fn sync_outputs(&mut self) {
         self.sync_input_popup();
-        let all = std::mem::take(&mut self.overlap_dirty);
         let geometry = std::mem::take(&mut self.geometry_dirty);
         for index in 0..self.outputs.states.len() {
+            let all = std::mem::take(&mut self.outputs.states[index].frame.overlap_dirty);
             let state = &self.outputs.states[index];
             let output = &state.output;
             let active = self.outputs.active.as_ref() == Some(&state.id);
