@@ -22,8 +22,12 @@ impl Width {
         Self::Fixed(px.clamp(1, 100_000).into())
     }
 
-    pub(super) fn adjusted(current: f64, delta: i32) -> Self {
-        Self::fixed((current.round() as i32).saturating_add(delta))
+    pub(super) fn adjusted_width(current: f64, delta: i32) -> Self {
+        Self::fixed(super::request_width(current).saturating_add(delta))
+    }
+
+    pub(super) fn adjusted_height(current: f64, delta: i32) -> Self {
+        Self::fixed(super::request_height(current).saturating_add(delta))
     }
 
     pub(super) fn percent(points: f64, max: f64) -> Self {
@@ -86,9 +90,9 @@ impl LayoutState {
                 None
             }
             Resize::ResetWidth => Some(Width::initial(col.tiles[col.focused].limits)),
-            Resize::WidthPixels(delta) => Some(Width::adjusted(col.resolved, delta)),
+            Resize::WidthPixels(delta) => Some(Width::adjusted_width(col.resolved, delta)),
             Resize::HeightPixels(delta) => {
-                let size = Width::adjusted(col.tiles[col.focused].height, delta);
+                let size = Width::adjusted_height(col.tiles[col.focused].height, delta);
                 return col.set_height(area, Some(size));
             }
             Resize::SetWidth(px) => Some(Width::fixed(px)),
@@ -551,6 +555,31 @@ mod tests {
         l.update_limits(id(1), max);
         l.update_limits(id(3), max);
         assert_eq!(heights(&l), [150., 150., 150.]);
+    }
+
+    #[test]
+    fn relative_pixels_start_from_the_client_size_on_both_layers() {
+        for delta in [-1, 1] {
+            for floating in [false, true] {
+                let mut l = stack(1);
+                l.set_viewport((1233., 801.).into());
+                l.resize_focused(HeightPercent(50));
+                let id = l.focused_window().unwrap();
+                if floating {
+                    l.toggle_floating();
+                }
+                assert_eq!(l.geometry(id).unwrap().size, (584.5, 368.5).into());
+                assert_eq!(l.target_size(id), Some((584, 369).into()));
+                for change in [WidthPixels(delta), HeightPixels(delta)] {
+                    if floating {
+                        assert!(l.resize_float(change));
+                    } else {
+                        assert!(l.resize_focused(change));
+                    }
+                }
+                assert_eq!(l.target_size(id), Some((584 + delta, 369 + delta).into()));
+            }
+        }
     }
 
     #[test]

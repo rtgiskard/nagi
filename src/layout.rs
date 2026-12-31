@@ -172,6 +172,15 @@ struct Column {
     resolved: f64,
 }
 
+// Relative pixel changes start from the integer size requested from the client.
+fn request_width(width: f64) -> i32 {
+    width.floor().max(1.) as i32
+}
+
+fn request_height(height: f64) -> i32 {
+    height.round().max(1.) as i32
+}
+
 fn bounded(value: f64, min: i32, max: i32) -> f64 {
     let upper = if max > 0 {
         f64::from(max)
@@ -730,7 +739,7 @@ impl LayoutState {
 
     fn request_size(&self, size: Size<f64, Logical>) -> Option<Size<i32, Logical>> {
         (self.viewport().w > 0. && self.viewport().h > 0.)
-            .then(|| (size.w.floor().max(1.) as i32, size.h.round().max(1.) as i32).into())
+            .then(|| (request_width(size.w), request_height(size.h)).into())
     }
 
     #[cfg(test)]

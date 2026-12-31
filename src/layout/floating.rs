@@ -117,8 +117,8 @@ impl Floating {
                     self.height
                         .preset(&options.preset_window_heights, available.h, 0., forward)
             }
-            Resize::WidthPixels(n) => self.width = Width::adjusted(self.rect.size.w, n),
-            Resize::HeightPixels(n) => self.height = Width::adjusted(self.rect.size.h, n),
+            Resize::WidthPixels(n) => self.width = Width::adjusted_width(self.rect.size.w, n),
+            Resize::HeightPixels(n) => self.height = Width::adjusted_height(self.rect.size.h, n),
             Resize::ResetWidth => self.width = Width::Fixed(self.initial_size.w),
             Resize::ResetHeight => self.height = Width::Fixed(self.initial_size.h),
             Resize::FullWidth(_) => return false,
