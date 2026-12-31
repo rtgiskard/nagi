@@ -254,6 +254,14 @@ impl Projection {
         if !rect.contains(point) {
             return false;
         }
+        Self::inside_corners(rect, radius, point)
+    }
+
+    fn inside_corners(
+        rect: Rectangle<f64, Physical>,
+        radius: f64,
+        point: Point<f64, Physical>,
+    ) -> bool {
         let half = rect.size.to_point().downscale(2.0);
         let radius = radius.min(half.x.min(half.y));
         let delta = point - rect.loc - half;
@@ -383,6 +391,12 @@ impl crate::window::WindowGeometry {
         anchor - Point::from((view, 0.0)) - self.visual.loc.to_f64()
     }
 
+    fn visual_at(&self, origin: Point<i32, Physical>, scale: f64) -> Rectangle<i32, Physical> {
+        let start = self.visual.loc.to_physical_precise_round(scale);
+        let end = (self.visual.loc + self.visual.size.to_point()).to_physical_precise_round(scale);
+        Rectangle::new(origin + start, (end - start).to_size())
+    }
+
     fn project(
         &self,
         id: WindowId,
@@ -414,12 +428,7 @@ impl crate::window::WindowGeometry {
             dragging: false,
             origin,
             bounds,
-            visual: {
-                let start = self.visual.loc.to_physical_precise_round(scale);
-                let end = (self.visual.loc + self.visual.size.to_point())
-                    .to_physical_precise_round(scale);
-                Rectangle::new(origin + start, (end - start).to_size())
-            },
+            visual: self.visual_at(origin, scale),
         })
     }
 
@@ -855,12 +864,51 @@ impl Scene {
             let Some(item) = self.frames.get(&state.id).and_then(|f| f.synced.get(&id)) else {
                 return false;
             };
-            let query = visible(item.clip);
-            return if self.is_active_output(output) && self.overview.visible() {
-                surfaces::find_tree(&root, item.origin, item.scale, query).is_some()
-            } else {
-                surfaces::find(self.windows.get(id), item.origin, item.scale, query).is_some()
-            };
+            let (window, policy, _, _) = self.windows.render_window(id);
+            if policy.opacity == 0. {
+                return false;
+            }
+            let overview = self.is_active_output(output) && self.overview.visible();
+            let radius = f64::from(policy.corner_radius * item.scale as f32);
+            if !overview && radius == 0. && !policy.clip_to_geometry {
+                return surfaces::find(window, item.origin, item.scale, visible(item.clip))
+                    .is_some();
+            }
+            // Popups are separate trees, outside the toplevel mask. Overview
+            // hides them and clips every preview, even for undecorated clients.
+            return trees(window, item.origin, item.scale, |tree, origin| {
+                if tree != root.as_ref() {
+                    if overview {
+                        return None;
+                    }
+                    return surfaces::find_tree(tree, origin, item.scale, visible(item.clip));
+                }
+                let visual = self
+                    .windows
+                    .projected_window(id)
+                    .geometry
+                    .visual_at(origin, item.scale);
+                let clip = visual.intersection(item.clip)?;
+                surfaces::find_tree(tree, origin, item.scale, |s, _, area, _| {
+                    if s != surface {
+                        return None;
+                    }
+                    let area = clip.intersection(area).filter(|r| !r.is_empty())?;
+                    if radius == 0. {
+                        return Some(());
+                    }
+                    // The closest covered pixel to the center maximizes coverage
+                    // of the rounded mask over this axis-aligned intersection.
+                    let rect = visual.to_f64();
+                    let center = rect.loc + rect.size.to_point().downscale(2.);
+                    let min = area.loc.to_f64() + Point::from((0.5, 0.5));
+                    let max = min + (area.size.to_point() - Point::from((1, 1))).to_f64();
+                    let nearest =
+                        (center.x.clamp(min.x, max.x), center.y.clamp(min.y, max.y)).into();
+                    Projection::inside_corners(rect, radius, nearest).then_some(())
+                })
+            })
+            .is_some();
         }
         self.panels_for(output, true)
             .chain(self.panels_for(output, false))

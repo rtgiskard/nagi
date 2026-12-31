@@ -534,10 +534,12 @@ notification's timeout starts when it is created or when activity resumes it,
 and the notification is re-armed by each subsequent input event.
 
 An idle inhibitor is effective while its surface is visible on an enabled
-output. A mapped surface on a hidden workspace, an unmapped surface, and a
-surface on a powered-off output do not inhibit idle. Destroying the surface
-removes its inhibitors and restores normal idle notifications without requiring
-a new client connection. Multiple inhibitor objects for one surface are
+output. Hidden workspaces, unmapped surfaces and powered-off outputs do not
+inhibit idle. A fully clipped subsurface or a window with zero opacity also
+does not inhibit idle. Outside the overview, popups can remain visible beyond
+their parent window's edges. Destroying a surface removes its inhibitors and
+restores normal idle notifications without requiring a new client connection.
+Multiple inhibitor objects for one surface are
 independent and each may be destroyed separately.
 
 == Release archives

@@ -30,6 +30,60 @@ impl Dispatch<ExtIdleNotificationV1, Replies> for Events {
 }
 
 #[test]
+fn a_clipped_subsurface_only_inhibits_while_inside_the_window_mask() {
+    use wayland_client::protocol::{
+        wl_compositor::WlCompositor, wl_subcompositor::WlSubcompositor,
+    };
+    use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+
+    let (mut server, mut app, _) = Server::new();
+    let q = app.queue.handle();
+    let compositor = app.bind::<WlCompositor>();
+    let root = compositor.create_surface(&q, ());
+    let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+    xdg.get_toplevel(&q, ());
+    root.commit();
+    app.sync(&mut server);
+    let child = compositor.create_surface(&q, ());
+    let sub = app
+        .bind::<WlSubcompositor>()
+        .get_subsurface(&child, &root, &q, ());
+    child.attach(Some(&app.buffer()), 0, 0);
+    child.commit();
+    root.attach(Some(&app.buffer()), 0, 0);
+    xdg.set_window_geometry(0, 0, 128, 64);
+    app.bind::<ZwpIdleInhibitManagerV1>()
+        .create_inhibitor(&child, &q, ());
+    let replies = Replies::default();
+    app.bind::<ExtIdleNotifierV1>().get_idle_notification(
+        0,
+        &app.bind::<WlSeat>(),
+        &q,
+        replies.clone(),
+    );
+    // Outside, one corner pixel only, visible, then outside again. The
+    // toplevel's fixed geometry and the union of both buffers are distinct.
+    for (x, y, expected) in [(128, 0, 1), (127, 63, 1), (96, 0, 2), (128, 0, 3)] {
+        sub.set_position(x, y);
+        root.commit();
+        app.sync(&mut server);
+        server.nagi.scene.sync_outputs();
+        server.nagi.refresh_idle_inhibition();
+        server.dispatch_zero();
+        app.sync(&mut server);
+        assert_eq!(
+            replies.lock().unwrap().len(),
+            expected,
+            "child at ({x}, {y})"
+        );
+    }
+    assert!(matches!(
+        &replies.lock().unwrap()[..],
+        [Event::Idled, Event::Resumed, Event::Idled]
+    ));
+}
+
+#[test]
 fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
     let (mut server, mut app, _) = Server::new();
     let surface = app.editor(&mut server);
