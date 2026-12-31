@@ -96,10 +96,19 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
             }
             return;
         }
-        if let Some(request) = (&request as &dyn Any).downcast_ref::<wl_surface::Request>()
+        if let Some(req) = (&request as &dyn Any).downcast_ref::<wl_surface::Request>()
             && let Some(surface) = (resource as &dyn Any).downcast_ref::<WlSurface>()
         {
-            super::ime::track_popup_request(client, surface, request);
+            super::ime::track_popup_request(client, surface, req);
+            let opaque = matches!(
+                req,
+                wl_surface::Request::SetOpaqueRegion { region: Some(_) }
+            );
+            data.request(state, client, resource, request, handle, init);
+            if opaque {
+                clip_opaque_region(surface);
+            }
+            return;
         }
         let bind_touch = matches!(
             (&request as &dyn Any).downcast_ref::<wl_seat::Request>(),
@@ -143,6 +152,27 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
             state.subsurface_removed(&parent);
         }
     }
+}
+
+// Smithay clamps a negative origin without shortening the rectangle. Clip
+// the surface's copy once, preserving operation order and future resizes.
+fn clip_opaque_region(surface: &WlSurface) {
+    with_states(surface, |states| {
+        let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+        if let Some(region) = &mut attrs.pending().opaque_region {
+            region.rects.retain_mut(|(_, rect)| {
+                if rect.loc.x < 0 {
+                    rect.size.w += rect.loc.x;
+                    rect.loc.x = 0;
+                }
+                if rect.loc.y < 0 {
+                    rect.size.h += rect.loc.y;
+                    rect.loc.y = 0;
+                }
+                rect.size.w > 0 && rect.size.h > 0
+            });
+        }
+    });
 }
 
 impl CompositorHandler for Nagi {
