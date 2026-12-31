@@ -17,6 +17,10 @@ pub(crate) struct WindowView {
 }
 
 impl LayoutState {
+    pub(crate) fn window_members(&self) -> impl Iterator<Item = (WindowId, bool)> + '_ {
+        self.all_workspaces().flat_map(Workspace::members)
+    }
+
     pub(crate) fn workspaces(&self) -> impl Iterator<Item = WorkspaceView<'_>> {
         self.stack_workspaces(self.stack())
     }
@@ -79,6 +83,16 @@ impl LayoutState {
     }
 }
 
+impl Workspace {
+    // Neither shell membership nor rule matching needs placement or a reflow.
+    fn members(&self) -> impl Iterator<Item = (WindowId, bool)> + '_ {
+        self.columns
+            .iter()
+            .flat_map(|column| column.tiles.iter().map(|tile| (tile.id, false)))
+            .chain(self.floating.iter().map(|item| (item.tile.id, true)))
+    }
+}
+
 impl WorkspaceView<'_> {
     pub(crate) fn selected(&self) -> Option<WindowId> {
         self.workspace.selection()
@@ -119,18 +133,8 @@ impl WorkspaceView<'_> {
         }
     }
 
-    // Shell membership does not need per-window geometry or column positions.
     pub(crate) fn members(&self) -> impl Iterator<Item = (WindowId, bool)> + '_ {
-        self.workspace
-            .columns
-            .iter()
-            .flat_map(|column| column.tiles.iter().map(|tile| (tile.id, false)))
-            .chain(
-                self.workspace
-                    .floating
-                    .iter()
-                    .map(|item| (item.tile.id, true)),
-            )
+        self.workspace.members()
     }
 
     pub(crate) fn windows(&self) -> impl Iterator<Item = WindowView> + '_ {

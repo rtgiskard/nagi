@@ -9,11 +9,14 @@ impl WorkspaceStack {
         enabled && (!self.above.is_empty() || !self.workspace.empty())
     }
 
-    fn contains(&self, id: WindowId) -> bool {
+    fn all_workspaces(&self) -> impl Iterator<Item = &Workspace> {
         std::iter::once(&self.workspace)
             .chain(&self.above)
             .chain(&self.below)
-            .any(|ws| ws.find(id).is_some())
+    }
+
+    fn contains(&self, id: WindowId) -> bool {
+        self.all_workspaces().any(|ws| ws.find(id).is_some())
     }
 
     fn take_workspace(&mut self) -> Workspace {
@@ -41,6 +44,13 @@ impl WorkspaceStack {
 impl LayoutState {
     pub(crate) fn active_output(&self) -> Option<&OutputId> {
         self.active_output.as_ref()
+    }
+
+    pub(super) fn all_workspaces(&self) -> impl Iterator<Item = &Workspace> {
+        self.stacks
+            .values()
+            .chain([&self.default_stack])
+            .flat_map(WorkspaceStack::all_workspaces)
     }
 
     pub(crate) fn output_for_window(&self, window: WindowId) -> Option<&OutputId> {

@@ -61,9 +61,8 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
     let mut style = false;
     if state.scene.windows.rules != config.windows {
         state.scene.windows.rules = config.windows;
-        let windows: Vec<_> = state.scene.windows.ids().collect();
-        for id in windows {
-            let floating = state.scene.layout.is_floating(id);
+        // Unmapped windows pick up the current rules when they enter layout.
+        for (id, floating) in state.scene.layout.window_members() {
             style |= state.scene.windows.refresh_policy(id, floating);
         }
     }
@@ -94,5 +93,39 @@ mod tests {
         apply_config(state, config).unwrap();
         assert_eq!(keyboard.repeat_info().1, 425);
         assert!(keyboard.modifier_state().caps_lock);
+    }
+
+    #[test]
+    fn reloading_rules_distinguishes_hidden_tiles_and_active_floats() {
+        use crate::layout::Transfer;
+
+        let (mut server, mut peer, _) = Server::new();
+        peer.editor(&mut server);
+        let first = server.nagi.scene.layout.focused_window().unwrap();
+        peer.editor(&mut server);
+        let second = server.nagi.scene.layout.focused_window().unwrap();
+        assert_ne!(first, second);
+        server.nagi.scene.layout.toggle_floating();
+        assert!(
+            server
+                .nagi
+                .scene
+                .layout
+                .switch_workspace(crate::layout::WorkspaceTarget::Down, Transfer::Window)
+        );
+
+        let config = config::Config::for_test(
+            "windows {\n            rule { opacity 0.5; }\n            rule { match floating=#true; opacity 0.75; }\n        }",
+        );
+        apply_config(&mut server.nagi, config).unwrap();
+
+        assert_eq!(
+            server.nagi.scene.windows.render_window(first).1.opacity,
+            0.5
+        );
+        assert_eq!(
+            server.nagi.scene.windows.render_window(second).1.opacity,
+            0.75
+        );
     }
 }

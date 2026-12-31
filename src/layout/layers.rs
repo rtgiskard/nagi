@@ -15,15 +15,8 @@ impl LayoutState {
         self.workspace().floating_active
     }
     pub(crate) fn is_floating(&self, id: WindowId) -> bool {
-        self.stacks
-            .values()
-            .chain([&self.default_stack])
-            .any(|stack| {
-                std::iter::once(&stack.workspace)
-                    .chain(&stack.above)
-                    .chain(&stack.below)
-                    .any(|ws| ws.floating.iter().any(|item| item.tile.id == id))
-            })
+        self.all_workspaces()
+            .any(|ws| ws.floating.iter().any(|item| item.tile.id == id))
     }
 
     pub(crate) fn switch_layer(&mut self) -> bool {

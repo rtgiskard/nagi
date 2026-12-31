@@ -291,6 +291,11 @@ impl Config {
         Self::parse(text).map_err(|err| format!("{}: {}", path.display(), err.render()).into())
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(text: &str) -> Self {
+        Self::parse(text.into()).unwrap()
+    }
+
     fn parse(text: String) -> Result<Self, Diagnostics> {
         Decoder::decode(text)
     }
