@@ -733,11 +733,9 @@ impl LayoutState {
             .then(|| (size.w.floor().max(1.) as i32, size.h.round().max(1.) as i32).into())
     }
 
-    pub fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.workspace()
-            .columns
-            .iter()
-            .flat_map(|c| c.tiles.iter().map(|t| t.id))
+    #[cfg(test)]
+    fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.stack().ids()
     }
 
     pub fn sizes(
@@ -767,15 +765,6 @@ impl LayoutState {
                     })
                     .map(|item| (item.tile.id, self.request_size(item.rect.size))),
             )
-    }
-
-    pub fn horizontal_column_range(&self, min_x: f64, max_x: f64) -> (usize, usize) {
-        let cols = &self.workspace().columns;
-        let first = cols.partition_point(|c| c.x < min_x);
-        (
-            first,
-            first + cols[first..].partition_point(|c| c.x <= max_x),
-        )
     }
 
     pub(crate) fn geometry(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
@@ -950,8 +939,9 @@ mod tests {
             layout.set_viewport((120., height).into());
             let tile = layout.geometry(layout.focused_window().unwrap()).unwrap();
             assert!(tile.size.h > 0. && tile.loc.y + tile.size.h <= height);
-            let (first, last) =
-                layout.horizontal_column_range(layout.view_x(), layout.view_x() + 120.);
+            let (first, last) = layout
+                .stack()
+                .horizontal_column_range(layout.view_x(), layout.view_x() + 120.);
             assert!(
                 layout
                     .stack()
@@ -1116,7 +1106,7 @@ mod tests {
         assert_eq!(l.geometry(id(1)).unwrap().size.w, 928.);
         let x = l.geometry(id(2)).unwrap().loc.x;
         assert_eq!(x, 1360.);
-        assert_eq!(l.horizontal_column_range(x, x), (2, 3));
+        assert_eq!(l.stack().horizontal_column_range(x, x), (2, 3));
         l.update_limits(
             id(4),
             super::Limits {

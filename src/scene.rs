@@ -332,22 +332,6 @@ struct Reach {
     right: f64,
 }
 
-trait ColumnRange {
-    fn column_range(&self, min: f64, max: f64) -> (usize, usize);
-}
-
-impl ColumnRange for WorkspaceStack {
-    fn column_range(&self, min: f64, max: f64) -> (usize, usize) {
-        self.horizontal_column_range(min, max)
-    }
-}
-
-impl ColumnRange for LayoutState {
-    fn column_range(&self, min: f64, max: f64) -> (usize, usize) {
-        self.horizontal_column_range(min, max)
-    }
-}
-
 impl Reach {
     fn extent(geometry: WindowGeometry) -> Self {
         let x = f64::from(geometry.bounds.loc.x) - f64::from(geometry.visual.loc.x);
@@ -379,10 +363,10 @@ impl Reach {
         Some(self)
     }
 
-    fn columns<L: ColumnRange>(self, layout: &L, scale: f64, min: f64, max: f64) -> (usize, usize) {
+    fn columns(self, stack: &WorkspaceStack, scale: f64, min: f64, max: f64) -> (usize, usize) {
         // Root alignment, popup alignment and final surface edge rounding.
         let slack = 1.5 / scale;
-        layout.column_range(min - self.right - slack, max + self.left + slack)
+        stack.horizontal_column_range(min - self.right - slack, max + self.left + slack)
     }
 }
 
@@ -775,31 +759,6 @@ impl Scene {
             .map_or_else(|| self.period(), |state| state.period)
     }
 
-    fn visible(&self, min: f64, max: f64) -> Visible {
-        if let Some(id) = self.covering() {
-            return Visible {
-                columns: (0, 0),
-                cover: Some((id, self.cover_rect(id))),
-            };
-        }
-        let reach = self.reach.get().unwrap_or_else(|| {
-            let mut reach = Reach::default();
-            for id in self.layout.ids() {
-                reach.include(self.windows.projected_window(id).geometry);
-            }
-            self.reach.set(Some(reach));
-            reach
-        });
-        let stack = self
-            .layout
-            .stack_for_output(self.outputs.active.as_ref().expect("active output"))
-            .expect("bound output stack");
-        Visible {
-            columns: reach.columns(stack, self.scale(), min, max),
-            cover: None,
-        }
-    }
-
     fn visible_for(
         &self,
         min: f64,
@@ -813,10 +772,21 @@ impl Scene {
                 cover: Some((id, self.cover_rect_for(id, state, stack))),
             };
         }
-        let mut reach = Reach::default();
-        for id in stack.ids() {
-            reach.include(self.windows.projected_window(id).geometry);
-        }
+        // Input, membership and drawing share the same active workspace.
+        // Background stacks do not own the seat's cached horizontal extent.
+        let active = self.outputs.active.as_ref() == Some(&state.id);
+        let reach = if let Some(reach) = self.reach.get().filter(|_| active) {
+            reach
+        } else {
+            let mut reach = Reach::default();
+            for id in stack.ids() {
+                reach.include(self.windows.projected_window(id).geometry);
+            }
+            if active {
+                self.reach.set(Some(reach));
+            }
+            reach
+        };
         Visible {
             columns: reach.columns(stack, state.scale, min, max),
             cover: None,
@@ -1115,13 +1085,9 @@ impl Scene {
         // without changing the previous frame's callback eligibility.
         let view = self.view_x();
         let point = view + position.x;
-        self.visible(point, point)
-            .placements(
-                self.layout
-                    .stack_for_output(self.outputs.active.as_ref().expect("active output"))
-                    .expect("bound output stack"),
-                view,
-            )
+        let stack = self.layout.stack();
+        self.visible_for(point, point, self.active_state()?, stack)
+            .placements(stack, view)
             .find_map(|(id, rect)| {
                 let entry = self.windows.projected_window(id);
                 entry
@@ -1637,7 +1603,7 @@ mod tests {
         // right and left overhangs respectively cover the queried points.
         for (id, x) in [(3, 400.), (9, 800.)] {
             for (min, max) in [(view, view + 1200.), (view + x, view + x)] {
-                let (first, last) = reach.columns(&layout, 1.25, min, max);
+                let (first, last) = reach.columns(layout.stack(), 1.25, min, max);
                 let mut items = layout.stack().placements_in_columns(first, last);
                 assert_eq!(items.next().unwrap().0, WindowId::from_raw(6));
                 assert!(items.any(|(key, _)| key == WindowId::from_raw(id)));
@@ -1655,8 +1621,8 @@ mod tests {
             left: 0.,
             right: 600.,
         };
-        assert_eq!(reach.columns(&layout, 1.25, 600.2, 600.2), (0, 1));
-        assert_eq!(reach.columns(&layout, 1.25, -0.2, -0.2), (0, 1));
+        assert_eq!(reach.columns(layout.stack(), 1.25, 600.2, 600.2), (0, 1));
+        assert_eq!(reach.columns(layout.stack(), 1.25, -0.2, -0.2), (0, 1));
     }
     #[test]
     fn interrupted_scroll_starts_at_last_sample_and_lands_exactly() {

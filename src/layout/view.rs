@@ -98,7 +98,7 @@ impl LayoutState {
         // not an intermediate sample from a focus animation.
         let left = self.view_x() + self.area().left;
         let right = left + self.area().width;
-        let (start, end) = self.horizontal_column_range(left - 1e-7, right);
+        let (start, end) = self.stack().horizontal_column_range(left - 1e-7, right);
         let last = cols[start..end].partition_point(|c| c.x + c.resolved <= right + 1e-7) + start;
         if !(start..last).contains(&index) {
             return false;
