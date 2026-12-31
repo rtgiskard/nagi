@@ -50,12 +50,20 @@ impl super::Direct {
         let image = std::mem::replace(&mut self.cursor, Cursor::new(config)).image;
         self.cursor.image = image;
         self.devices.tablets.reload_cursor(&self.cursor);
-        self.request_redraw();
+        self.cursor_dirty = true;
     }
 }
 
 impl crate::state::Nagi {
     pub(crate) fn sync_cursor_output(&mut self) {
+        // Resolve the seat output after all tool changes. A crossing already
+        // requests a frame on both the old and the new output.
+        if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend
+            && std::mem::take(&mut direct.cursor_dirty)
+            && let Some(id) = self.scene.layout.active_output()
+        {
+            direct.request_output_redraw(id);
+        }
         let cursor = match &self.backend {
             Some(crate::backend::Backend::Drm(direct)) => direct.cursor_surface().map(|surface| {
                 let location = direct.devices.tablets.pen().map_or_else(

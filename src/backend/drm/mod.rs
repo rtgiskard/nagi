@@ -170,6 +170,7 @@ struct Active {
 pub struct Direct {
     events: LoopHandle<'static, Nagi>,
     cursor: Cursor,
+    cursor_dirty: bool,
     devices: devices::Devices,
     config: BackendConfig,
     // Drop scanout and restore KMS before returning the lease to libseat.
@@ -241,6 +242,7 @@ pub(super) fn init(
     state.backend = Some(Backend::Drm(Box::new(Direct {
         events: handle,
         cursor: Cursor::new(&state.cursor_config),
+        cursor_dirty: false,
         devices: devices::Devices::default(),
         config,
         active: None,
@@ -436,9 +438,7 @@ impl Direct {
         let tablets = &mut self.devices.tablets;
         let before = self.cursor.presentation(tablets.pen());
         update(tablets, &self.cursor);
-        if before != self.cursor.presentation(tablets.pen()) {
-            self.request_redraw();
-        }
+        self.cursor_dirty |= before != self.cursor.presentation(tablets.pen());
     }
 
     pub(crate) fn cursor_moved(&mut self, output: Option<&OutputId>) {
@@ -475,9 +475,7 @@ impl Direct {
         // Smithay may have changed the hotspot of the same surface.
         let changed = image != self.cursor.image || matches!(image, CursorImageStatus::Surface(_));
         self.cursor.image = image;
-        if changed && self.devices.tablets.pen().is_none() {
-            self.request_redraw();
-        }
+        self.cursor_dirty |= changed && self.devices.tablets.pen().is_none();
     }
 
     fn reset(&mut self) -> Result<()> {

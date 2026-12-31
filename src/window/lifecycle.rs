@@ -422,7 +422,10 @@ impl Nagi {
             }
         } else {
             let workspace = layout.active_workspace_id();
-            place(layout);
+            if !place(layout) {
+                self.hidden_mapping_changed();
+                return;
+            }
             if layout.active_workspace_id() != workspace {
                 self.scene.workspace_changed();
                 self.resize_layout(None);
@@ -690,6 +693,16 @@ impl Nagi {
         true
     }
 
+    fn hidden_mapping_changed(&mut self) {
+        self.desktop_changed();
+        if self.scene.overview.visible() {
+            self.redraw_active_placement();
+        } else {
+            // An implicit press can still target the parked workspace.
+            self.refresh_window_content(None, Some(self.scene.geometry_epoch()));
+        }
+    }
+
     fn mapping_changed(&mut self, previous: Option<WindowId>) {
         if previous != self.scene.layout.focused_window() {
             self.scene.snap_to_target();
@@ -736,25 +749,31 @@ impl Nagi {
         self.scene.leave(id);
         self.dismiss_window_popups(id);
         let windows = &mut self.scene.windows;
-        let (background, current) = self.scene.layout.with_window(id, |layout| {
-            let crate::layout::Removal::Current { resize_column } = layout.remove_window(id) else {
-                return false;
-            };
-            if let Some(column) = resize_column {
+        let (background, removal) = self.scene.layout.with_window(id, |layout| {
+            let removal = layout.remove_window(id);
+            if let crate::layout::Removal::Current {
+                resize_column: Some(column),
+            } = removal
+            {
                 windows.resize_stack(layout, Some(column));
             }
-            true
+            removal
         });
-        if let Some(output) = background {
-            if current {
-                self.background_layout_changed(&output);
+        if let crate::layout::Removal::Hidden { removed } = removal {
+            if background.is_none() {
+                if let Some(workspace) = removed {
+                    self.scene.overview.pan.remove(&workspace);
+                }
+                self.hidden_mapping_changed();
             } else {
                 self.desktop_changed();
             }
             false
+        } else if let Some(output) = background {
+            self.background_layout_changed(&output);
+            false
         } else {
             self.scene.update_active_reach(old, None);
-            self.scene.overview.pan.clear();
             true
         }
     }

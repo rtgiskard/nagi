@@ -288,7 +288,7 @@ impl CompositorHandler for Nagi {
         if let Some(crate::backend::Backend::Drm(direct)) = &mut self.backend
             && direct.cursor_destroyed(surface)
         {
-            self.request_redraw();
+            self.request_active_redraw();
         }
         self.session_lock_surface_destroyed(surface);
         match get_role(surface) {

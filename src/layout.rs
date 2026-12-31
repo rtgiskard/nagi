@@ -27,7 +27,7 @@ pub(crate) enum Reflow {
 }
 
 pub(crate) enum Removal {
-    Hidden,
+    Hidden { removed: Option<WorkspaceId> },
     Current { resize_column: Option<usize> },
 }
 
@@ -607,15 +607,18 @@ impl LayoutState {
                 self.reflow_after_removal(index, empty)
             }
             None => {
-                self.edit_hidden(id, |ws, slot| match slot {
-                    Slot::Floating(i) => {
-                        ws.take_float(i);
+                let removed = self.edit_hidden(id, |ws, slot| {
+                    match slot {
+                        Slot::Floating(i) => {
+                            ws.take_float(i);
+                        }
+                        Slot::Tiled(index, row) => {
+                            ws.take_row(index, row);
+                        }
                     }
-                    Slot::Tiled(index, row) => {
-                        ws.take_row(index, row);
-                    }
+                    ws.empty().then_some(ws.id)
                 });
-                return Removal::Hidden;
+                return Removal::Hidden { removed };
             }
         };
         Removal::Current { resize_column }

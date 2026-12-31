@@ -227,7 +227,7 @@ impl Nagi {
         };
         let Some(pen) = &mut tool.pen else { return };
         if pen.set_cursor(&tool.instances[i], serial, image) && visible {
-            direct.request_redraw();
+            direct.cursor_dirty = true;
         }
     }
 }
@@ -311,7 +311,7 @@ impl Dispatch2<ZwpTabletToolV2, Nagi> for TabletData {
         {
             pen.reset_cursor();
             if visible {
-                direct.request_redraw();
+                direct.cursor_dirty = true;
             }
         }
     }

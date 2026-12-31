@@ -600,6 +600,97 @@ fn destroying_the_focused_role_does_not_configure_its_surviving_xdg_surface() {
 }
 
 #[test]
+fn parked_unmap_retires_a_press_without_repainting() {
+    use smithay::{backend::input::ButtonState, utils::Point};
+    let (mut server, mut app, _) = Server::new();
+    let root = app.editor(&mut server);
+    let state = &mut server.nagi;
+    let origin = state
+        .scene
+        .render_candidates_for(&server.output)
+        .next()
+        .unwrap()
+        .origin;
+    let point = origin.to_f64().to_logical(state.scene.scale()) + Point::from((16., 16.));
+    let pointer = state.seat.get_pointer().unwrap();
+    state.pointer_absolute(InputTime::now(), point);
+    state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+    action(&mut server, "focus-workspace", "down");
+    let state = &mut server.nagi;
+    state.pointer_absolute(InputTime::now(), point + Point::from((1., 0.)));
+    assert!(pointer.current_focus().is_some());
+    state
+        .scene
+        .render_candidates_for(&server.output)
+        .for_each(drop);
+    state.finish_frame(Instant::now(), &server.output, &Default::default(), None);
+    root.attach(None, 0, 0);
+    root.commit();
+    app.sync(&mut server);
+    let state = &mut server.nagi;
+    state.pointer_absolute(InputTime::now(), point + Point::from((2., 0.)));
+    assert!(pointer.current_focus().is_none());
+    assert!(state.scanout_settled(&server.output));
+    state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+}
+
+#[test]
+fn parked_dialog_only_redraws_the_overview_and_preserves_other_strips() {
+    let (mut server, mut app, mut other) = Server::new();
+    let q = app.queue.handle();
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let shell = app.bind::<XdgWmBase>();
+    let parent = compositor.create_surface(&q, ());
+    let role = shell.get_xdg_surface(&parent, &q, ());
+    let top = role.get_toplevel(&q, ());
+    parent.commit();
+    app.sync(&mut server);
+    parent.attach(Some(&app.buffer()), 0, 0);
+    parent.commit();
+    app.sync(&mut server);
+    action(&mut server, "focus-workspace", "down");
+    for _ in 0..4 {
+        other.editor(&mut server);
+    }
+    let ws = server.nagi.scene.layout.active_workspace_id();
+    let settle = |server: &mut Server| {
+        server.nagi.scene.sync_outputs();
+        server
+            .nagi
+            .scene
+            .render_candidates_for(&server.output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), &server.output, &Default::default(), None);
+    };
+    for overview in [false, true] {
+        if overview {
+            server.nagi.scene.layout.options.animation_duration_ms = 0;
+            action(&mut server, "set-overview", "on");
+            assert!(server.nagi.scene.pan_overview(ws, -100.));
+        }
+        settle(&mut server);
+        let pan = server.nagi.scene.overview.pan.get(&ws).copied();
+        let dialog = compositor.create_surface(&q, ());
+        let role = shell.get_xdg_surface(&dialog, &q, ());
+        let child = role.get_toplevel(&q, ());
+        child.set_parent(Some(&top));
+        dialog.commit();
+        app.sync(&mut server);
+        dialog.attach(Some(&app.buffer()), 0, 0);
+        dialog.commit();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.scanout_settled(&server.output), !overview);
+        settle(&mut server);
+        child.destroy();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.scanout_settled(&server.output), !overview);
+        assert_eq!(server.nagi.scene.overview.pan.get(&ws).copied(), pan);
+    }
+}
+
+#[test]
 fn destroying_a_background_role_only_redraws_a_displayed_workspace() {
     for hidden in [false, true] {
         let (mut server, mut app, mut other) = Server::new();
