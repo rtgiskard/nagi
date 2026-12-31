@@ -1,5 +1,5 @@
 use super::*;
-use smithay::input::{keyboard::KeyboardSource, touch};
+use smithay::input::keyboard::KeyboardSource;
 
 impl Nagi {
     // Lock input is output-local. Never run desktop hit tests, activation,
@@ -108,60 +108,6 @@ impl Nagi {
         pointer.frame(self);
         if moved && let Some(Backend::Drm(direct)) = &mut self.backend {
             direct.cursor_moved(self.scene.layout.active_output());
-        }
-    }
-
-    pub(crate) fn lock_touch_down(
-        &mut self,
-        slot: u32,
-        location: Point<f64, Logical>,
-        time: InputTime,
-    ) {
-        if let Some(surface) = self.lock_input_surface()
-            && let Some(touch) = self.seat.get_touch()
-        {
-            touch.down(
-                self,
-                Some((surface, Default::default())),
-                &touch::DownEvent {
-                    slot: Some(slot).into(),
-                    location,
-                    time,
-                    serial: SERIAL_COUNTER.next_serial(),
-                },
-            );
-        }
-    }
-
-    pub(crate) fn lock_touch_motion(
-        &mut self,
-        slot: u32,
-        location: Point<f64, Logical>,
-        time: InputTime,
-    ) {
-        if let Some(touch) = self.seat.get_touch() {
-            touch.motion(
-                self,
-                None,
-                &touch::MotionEvent {
-                    slot: Some(slot).into(),
-                    location,
-                    time,
-                },
-            );
-        }
-    }
-
-    pub(crate) fn lock_touch_up(&mut self, slot: u32, time: InputTime) {
-        if let Some(touch) = self.seat.get_touch() {
-            touch.up(
-                self,
-                &touch::UpEvent {
-                    slot: Some(slot).into(),
-                    time,
-                    serial: SERIAL_COUNTER.next_serial(),
-                },
-            );
         }
     }
 }

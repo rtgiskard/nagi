@@ -107,6 +107,13 @@ pub(crate) struct SurfaceMapping {
 }
 
 impl SurfaceMapping {
+    pub(crate) fn identity() -> Self {
+        Self {
+            origin: Point::default(),
+            ratio: (1., 1.).into(),
+        }
+    }
+
     pub(super) fn new(area: Area, dst: Size<f64, Physical>, scale: f64) -> Self {
         Self {
             origin: area.loc.to_f64().to_logical(scale),

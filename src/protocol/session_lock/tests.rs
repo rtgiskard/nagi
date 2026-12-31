@@ -1,9 +1,12 @@
 use super::*;
-use crate::protocol::ime::tests::{Events, Peer, Server};
+use crate::protocol::ime::tests::{Events, Peer, Server, TouchNotice};
 use smithay::{
     backend::input::{InputTime, KeyState, Keycode},
     output::{Mode, PhysicalProperties, Subpixel},
-    reexports::rustix::fs::{MemfdFlags, ftruncate, memfd_create},
+    reexports::rustix::{
+        fs::{MemfdFlags, ftruncate, memfd_create},
+        net::{Shutdown, shutdown},
+    },
 };
 use std::{
     os::fd::AsFd,
@@ -124,6 +127,8 @@ fn owner_loss_cancels_only_unconfirmed_requests() {
         if confirmed {
             present(&mut server, &primary);
         }
+        // Signal EOF even if another thread forked with a copy of the fd.
+        shutdown(&peer.connection, Shutdown::Both).unwrap();
         drop(owner);
         drop(peer);
         server.display.dispatch_clients(&mut server.nagi).unwrap();
@@ -138,6 +143,67 @@ fn owner_loss_cancels_only_unconfirmed_requests() {
             assert!(server.nagi.lock_input_surface().is_none());
         }
     }
+}
+
+#[test]
+fn destroying_the_lock_role_cancels_touch_on_the_surviving_surface() {
+    let (mut server, mut peer, _) = Server::new();
+    server.nagi.seat.add_touch();
+    let primary = server.output.clone();
+    primary.change_current_state(
+        Some(Mode {
+            size: (128, 64).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(smithay::output::Scale::Integer(1)),
+        None,
+    );
+    server.nagi.set_output(&primary);
+    primary.create_global::<Nagi>(&server.display.handle());
+    peer.sync(&mut server);
+    let q = peer.queue.handle();
+    peer.bind::<wl_seat::WlSeat>().get_touch(&q, ());
+    let (lock, _) = lock(&mut peer, &mut server);
+    let root = peer
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let role = lock.get_lock_surface(
+        &root,
+        &peer.bind::<wl_output::WlOutput>(),
+        &q,
+        Sizes::default(),
+    );
+    peer.sync(&mut server);
+    root.attach(Some(&peer.buffer()), 0, 0);
+    root.commit();
+    peer.sync(&mut server);
+    present(&mut server, &primary);
+    use TouchNotice::{Cancel, Down, Frame};
+    server
+        .nagi
+        .touch_down(1, 0, (10., 10.).into(), InputTime::now());
+    server
+        .nagi
+        .touch_down(1, 1, (30., 30.).into(), InputTime::now());
+    server.nagi.finish_touch_frame();
+    peer.sync(&mut server);
+    assert_eq!(peer.events.touch, [Down, Down, Frame]);
+    role.destroy();
+    peer.sync(&mut server);
+    server.nagi.refresh_session_lock();
+    server
+        .nagi
+        .touch_motion(0, (20., 20.).into(), InputTime::now());
+    server.nagi.touch_up(0, InputTime::now());
+    server.nagi.touch_up(1, InputTime::now());
+    server
+        .nagi
+        .touch_down(1, 0, (10., 10.).into(), InputTime::now());
+    server.nagi.finish_touch_frame();
+    peer.bind::<wl_seat::WlSeat>().get_touch(&q, ());
+    peer.sync(&mut server);
+    assert_eq!(peer.events.touch, [Down, Down, Frame, Cancel]);
 }
 
 #[test]

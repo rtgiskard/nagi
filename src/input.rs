@@ -5,6 +5,7 @@ mod keybinds;
 mod lock;
 mod overview;
 mod press;
+mod touch;
 
 pub(crate) use focus::ImeKeys;
 pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
@@ -31,6 +32,7 @@ use smithay::{
     },
     utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
 };
+pub(crate) use touch::Contacts;
 
 use crate::{
     backend::Backend,
@@ -641,12 +643,11 @@ impl Nagi {
         // A panel menu can own a grab even when there was no keyboard root.
         self.release_popup(serial);
         self.restore_keyboard_root(serial);
-        if let Some(touch) = self.seat.get_touch() {
-            touch.cancel(self);
-        }
         self.finish_window_drag();
         if self.direct_session() {
             self.cancel_absolute_input();
+        } else {
+            self.cancel_touch();
         }
         self.suspend_input();
         self.pointer_state.hit = None;

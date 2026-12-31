@@ -9,12 +9,9 @@ use smithay::{
         libinput::LibinputInputBackend as Libinput,
         session::Session,
     },
-    reexports::{
-        input::{
-            Device, DeviceCapability, SendEventsMode,
-            event::{tablet_tool::TabletToolEventTrait, touch::TouchEventSlot},
-        },
-        wayland_server::Client,
+    reexports::input::{
+        AsRaw, Device, DeviceCapability, SendEventsMode,
+        event::{tablet_tool::TabletToolEventTrait, touch::TouchEventSlot},
     },
     utils::{Logical, Point, SERIAL_COUNTER, Size, Transform},
 };
@@ -28,8 +25,6 @@ use crate::{
     state::Nagi,
 };
 
-mod touch;
-
 // Reconfigure connected devices on reload, never on the motion path.
 #[derive(Default)]
 pub(super) struct Devices {
@@ -37,8 +32,6 @@ pub(super) struct Devices {
     disabled: Vec<(Device, Vec<Press>)>,
     scroll: Vec<(Device, ScrollScale)>,
     touch: Vec<Device>,
-    contacts: touch::Contacts<Device>,
-    completed_touches: Vec<Client>,
     pub tablets: Tablets,
 }
 
@@ -244,7 +237,7 @@ impl Nagi {
         if let Some(i) = devices.touch.iter().position(|d| *d == device) {
             devices.touch.swap_remove(i);
             let last = devices.touch.is_empty();
-            if devices.contacts.uses(&device) {
+            if self.contacts.uses(device.as_raw().addr()) {
                 self.cancel_touch();
             }
             if last {
@@ -276,30 +269,31 @@ impl Nagi {
         }
         self.idle_activity();
         match event {
+            InputEvent::TouchDown { event } => {
+                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
+                    // Only compare identity while the device is registered. Removal
+                    // cancels its contacts before libinput can reuse the address.
+                    self.touch_down(
+                        event.device().as_raw().addr(),
+                        event.seat_slot(),
+                        location,
+                        event.time(),
+                    );
+                }
+            }
+            InputEvent::TouchMotion { event } => {
+                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
+                    self.touch_motion(event.seat_slot(), location, event.time());
+                }
+            }
+            InputEvent::TouchUp { event } => self.touch_up(event.seat_slot(), event.time()),
+            InputEvent::TouchCancel { event } => {
+                if self.contacts.contains(event.seat_slot()) {
+                    self.cancel_touch();
+                }
+            }
+            InputEvent::TouchFrame { .. } => self.finish_touch_frame(),
             event if self.session_lock_active() => match event {
-                InputEvent::TouchDown { event } => {
-                    if let Some(position) = self.project_absolute(&event, AbsoluteDevice::Touch) {
-                        self.lock_touch_down(event.seat_slot(), position, event.time());
-                    }
-                }
-                InputEvent::TouchMotion { event } => {
-                    if let Some(position) = self.project_absolute(&event, AbsoluteDevice::Touch) {
-                        self.lock_touch_motion(event.seat_slot(), position, event.time());
-                    }
-                }
-                InputEvent::TouchUp { event } => {
-                    self.lock_touch_up(event.seat_slot(), event.time())
-                }
-                InputEvent::TouchCancel { .. } => {
-                    if let Some(touch) = self.seat.get_touch() {
-                        touch.cancel(self);
-                    }
-                }
-                InputEvent::TouchFrame { .. } => {
-                    if let Some(touch) = self.seat.get_touch() {
-                        touch.frame(self);
-                    }
-                }
                 InputEvent::PointerMotionAbsolute { event } => {
                     if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Pointer) {
                         self.lock_motion(location, event.time());
@@ -346,23 +340,6 @@ impl Nagi {
                     self.pointer_absolute(event.time(), position);
                 }
             }
-            InputEvent::TouchDown { event } => {
-                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
-                    self.touch_down(event.device(), event.seat_slot(), location, event.time());
-                }
-            }
-            InputEvent::TouchMotion { event } => {
-                if let Some(location) = self.project_absolute(&event, AbsoluteDevice::Touch) {
-                    self.touch_motion(event.seat_slot(), location, event.time());
-                }
-            }
-            InputEvent::TouchUp { event } => self.touch_up(event.seat_slot(), event.time()),
-            InputEvent::TouchCancel { event } => {
-                if self.direct().devices.contacts.contains(event.seat_slot()) {
-                    self.cancel_touch();
-                }
-            }
-            InputEvent::TouchFrame { .. } => self.finish_touch_frame(),
             InputEvent::TabletToolProximity { event } => {
                 if event.state() == ProximityState::In {
                     self.tablet_motion(&event, Change::Motion);

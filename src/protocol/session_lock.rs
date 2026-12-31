@@ -140,9 +140,7 @@ impl Nagi {
         }
         // Smithay clears the configure history on role destruction, even
         // when the client keeps the underlying wl_surface and buffer alive.
-        let surfaces = &mut self.session_lock.surfaces;
-        let count = surfaces.len();
-        surfaces.retain(|(_, lock)| {
+        if self.retain_lock_surfaces(|_, lock| {
             lock.alive()
                 && smithay::wayland::compositor::with_states(lock.wl_surface(), |states| {
                     let role = states
@@ -153,8 +151,7 @@ impl Nagi {
                         .unwrap();
                     role.last_acked.is_some() || !role.pending_configures.is_empty()
                 })
-        });
-        if surfaces.len() != count {
+        }) {
             self.request_redraw();
         }
         let focus = self.lock_input_surface();
@@ -170,19 +167,31 @@ impl Nagi {
         }
     }
 
-    pub(crate) fn session_lock_surface_destroyed(&mut self, surface: &WlSurface) {
+    fn retain_lock_surfaces(&mut self, keep: impl Fn(&Output, &LockSurface) -> bool) -> bool {
         let surfaces = &mut self.session_lock.surfaces;
-        if let Some(i) = surfaces
-            .iter()
-            .position(|(_, lock)| lock.wl_surface() == surface)
-        {
-            surfaces.swap_remove(i);
+        let before = surfaces.len();
+        let mut lost_target = false;
+        surfaces.retain(|(output, role)| {
+            let retain = keep(output, role);
+            lost_target |= !retain && self.scene.is_active_output(output);
+            retain
+        });
+        // Touch keeps its down-time target even when keyboard focus changes.
+        // Retiring only the role can leave that wl_surface alive indefinitely.
+        if lost_target && matches!(self.session_lock.phase, Phase::Locked(_)) {
+            self.cancel_touch();
+        }
+        before != self.session_lock.surfaces.len()
+    }
+
+    pub(crate) fn session_lock_surface_destroyed(&mut self, surface: &WlSurface) {
+        if self.retain_lock_surfaces(|_, lock| lock.wl_surface() != surface) {
             self.request_redraw();
         }
     }
 
     pub(crate) fn session_lock_output_removed(&mut self, output: &Output) {
-        self.session_lock.surfaces.retain(|(o, _)| o != output);
+        self.retain_lock_surfaces(|o, _| o != output);
         self.session_lock.cleared.retain(|o| o != output);
     }
 }
@@ -224,9 +233,8 @@ impl SessionLockHandler for Nagi {
             return;
         }
         SessionLock::configure(&output, &surface);
-        let surfaces = &mut self.session_lock.surfaces;
-        surfaces.retain(|(o, _)| o != &output);
-        surfaces.push((output, surface));
+        self.retain_lock_surfaces(|o, _| o != &output);
+        self.session_lock.surfaces.push((output, surface));
         self.request_redraw();
     }
 

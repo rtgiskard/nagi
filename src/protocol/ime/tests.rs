@@ -24,7 +24,7 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_region, wl_registry, wl_seat,
-        wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+        wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::{
@@ -50,6 +50,16 @@ pub(crate) struct Events {
     globals: HashMap<String, u32>,
     frames: usize,
     pub(crate) keys: Vec<u32>,
+    pub(crate) touch: Vec<TouchNotice>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum TouchNotice {
+    Down,
+    Motion,
+    Up,
+    Frame,
+    Cancel,
 }
 
 macro_rules! ignore {
@@ -137,6 +147,27 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
         if let wl_keyboard::Event::Key { key, .. } = event {
             s.keys.push(key);
         }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let notice = match event {
+            wl_touch::Event::Down { .. } => TouchNotice::Down,
+            wl_touch::Event::Motion { .. } => TouchNotice::Motion,
+            wl_touch::Event::Up { .. } => TouchNotice::Up,
+            wl_touch::Event::Frame => TouchNotice::Frame,
+            wl_touch::Event::Cancel => TouchNotice::Cancel,
+            _ => return,
+        };
+        s.touch.push(notice);
     }
 }
 

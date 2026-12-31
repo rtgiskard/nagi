@@ -4,41 +4,28 @@ use smithay::{
         DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab,
         TouchHandle, TouchInnerHandle, TouchTarget, UpEvent,
     },
-    reexports::{
-        input::Device,
-        wayland_server::{
-            Client, Resource,
-            protocol::{wl_surface::WlSurface, wl_touch::WlTouch},
-        },
+    reexports::wayland_server::{
+        Client, Resource,
+        protocol::{wl_surface::WlSurface, wl_touch::WlTouch},
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Serial},
 };
 
 use std::cell::Cell;
 
-use crate::{
-    backend::Backend,
-    protocol::client_compositor_state,
-    scene::{Scene, SurfaceMapping},
-    state::Nagi,
-};
+use crate::{protocol::client_compositor_state, scene::SurfaceMapping, state::Nagi};
 
 // Only downs admitted on the current output belong to the seat's gesture.
 // libinput's seat slots are unique across devices, including single-touch ones.
-pub(super) struct Contacts<D>(Vec<(DownEvent, D)>);
+#[derive(Default)]
+pub(crate) struct Contacts(Vec<(DownEvent, usize)>);
 
-impl<D> Default for Contacts<D> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<D: PartialEq> Contacts<D> {
-    pub(super) fn uses(&self, device: &D) -> bool {
-        self.0.iter().any(|(_, d)| d == device)
+impl Contacts {
+    pub(crate) fn uses(&self, device: usize) -> bool {
+        self.0.iter().any(|(_, d)| *d == device)
     }
 
-    pub(super) fn contains(&self, slot: u32) -> bool {
+    pub(crate) fn contains(&self, slot: u32) -> bool {
         self.0.iter().any(|(e, _)| e.slot == Some(slot).into())
     }
 
@@ -104,15 +91,14 @@ fn send_frame(touch: &TouchHandle<Nagi>, client: &Client) {
 
 impl Nagi {
     pub(crate) fn has_contact_grab(&self, serial: Serial) -> bool {
-        let Some(Backend::Drm(direct)) = &self.backend else {
+        if self.session_lock_active() {
             return false;
-        };
+        }
         self.seat.get_touch().and_then(|touch| {
             touch.with_grab(|active, grab| {
                 active == serial
                     && grab.downcast_ref::<ContactGrab>().is_some_and(|grab| {
-                        direct.devices.contacts.owns(grab.start.slot, serial)
-                            && grab.mapping(&self.scene).is_some()
+                        self.contacts.owns(grab.start.slot, serial) && grab.mapping(self).is_some()
                     })
             })
         }) == Some(true)
@@ -124,14 +110,14 @@ impl Nagi {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
-        let completed = &mut self.direct().devices.completed_touches;
+        let completed = &mut self.completed_touches;
         if let Some(index) = completed.iter().position(|c| c == client) {
             completed.swap_remove(index);
             send_frame(&touch, client);
         }
         if touch.with_grab(|_, grab| {
             grab.downcast_ref::<ContactGrab>()
-                .is_some_and(|grab| &grab.client == client && grab.mapping(&self.scene).is_none())
+                .is_some_and(|grab| &grab.client == client && grab.mapping(self).is_none())
         }) == Some(true)
         {
             self.cancel_touch();
@@ -152,7 +138,7 @@ impl Nagi {
                 return;
             }
             let mapping = grab.projection.get().1;
-            self.direct().devices.contacts.replay(
+            self.contacts.replay(
                 touch.client_touch(client),
                 grab.target(),
                 |p| mapping.local(p),
@@ -168,11 +154,11 @@ impl Nagi {
         }
     }
 
-    pub(super) fn finish_touch_frame(&mut self) {
+    pub(crate) fn finish_touch_frame(&mut self) {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
-        while let Some(client) = self.direct().devices.completed_touches.pop() {
+        while let Some(client) = self.completed_touches.pop() {
             send_frame(&touch, &client);
         }
         if touch.is_grabbed() {
@@ -180,9 +166,9 @@ impl Nagi {
         }
     }
 
-    pub(super) fn touch_down(
+    pub(crate) fn touch_down(
         &mut self,
-        device: Device,
+        device: usize,
         slot: u32,
         location: Point<f64, Logical>,
         time: InputTime,
@@ -195,7 +181,7 @@ impl Nagi {
         }
         let first = match touch.with_grab(|_, grab| {
             grab.downcast_ref::<ContactGrab>()
-                .and_then(|grab| grab.mapping(&self.scene))
+                .and_then(|grab| grab.mapping(self))
         }) {
             None => true,
             Some(Some(_)) => false,
@@ -211,55 +197,66 @@ impl Nagi {
             serial: SERIAL_COUNTER.next_serial(),
             time,
         };
-        if first || self.popup_grab.is_some() {
+        let locked = self.session_lock_active();
+        let epoch = self.scene.geometry_epoch();
+        let target = if locked {
+            // The lock surface fills the output. A blank output accepts no
+            // downs and must never fall through to a desktop hit or serial.
+            if first {
+                let Some(surface) = self.lock_input_surface() else {
+                    return;
+                };
+                Some((surface, SurfaceMapping::identity()))
+            } else {
+                None
+            }
+        } else if first || self.popup_grab.is_some() {
             let hit = self.scene.hit(location);
             if self.dismiss_outside_popup(hit.as_ref().map(|h| &h.surface), event.serial, time) {
                 return;
             }
             if first {
                 let Some(hit) = hit else { return };
-                let Some(client) = hit.surface.client() else {
-                    return;
-                };
                 self.settle_overview_swipe();
-                let epoch = self.scene.geometry_epoch();
                 if self.popup_grab.is_none() {
                     self.focus_input_target(hit.target, event.serial);
                 }
-                // A new gesture on this client shares the unfinished libinput frame.
-                self.direct()
-                    .devices
-                    .completed_touches
-                    .retain(|c| c.id() != client.id());
-                let grab = ContactGrab::new(&event, hit.surface, client, epoch, hit.mapping);
-                touch.set_grab(self, grab, event.serial);
+                Some((hit.surface, hit.mapping))
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some((surface, mapping)) = target {
+            let Some(client) = surface.client() else {
+                return;
+            };
+            self.completed_touches.retain(|c| c.id() != client.id());
+            let grab = ContactGrab::new(&event, surface, client, epoch, mapping);
+            touch.set_grab(self, grab, event.serial);
         }
-        self.direct()
-            .devices
-            .contacts
-            .0
-            .push((event.clone(), device));
-        self.input_trigger = touch
-            .with_grab(|_, grab| {
-                let (target, _) = grab.start_data().focus.as_ref()?;
-                self.scene
-                    .owner(target)
-                    .map(|target| crate::input::InputTrigger::new(event.serial, target))
-            })
-            .flatten();
+        self.contacts.0.push((event.clone(), device));
+        if !locked {
+            self.input_trigger = touch
+                .with_grab(|_, grab| {
+                    let (target, _) = grab.start_data().focus.as_ref()?;
+                    self.scene
+                        .owner(target)
+                        .map(|target| crate::input::InputTrigger::new(event.serial, target))
+                })
+                .flatten();
+        }
         touch.down(self, None, &event);
     }
 
-    pub(super) fn touch_motion(
+    pub(crate) fn touch_motion(
         &mut self,
         slot: u32,
         location: Point<f64, Logical>,
         time: InputTime,
     ) {
         let Some((contact, _)) = self
-            .direct()
-            .devices
             .contacts
             .0
             .iter_mut()
@@ -307,17 +304,17 @@ impl Nagi {
         if self.touch_drag().is_none() || !self.touch_drag_dirty {
             return;
         }
-        if let Some((contact, _)) = self.direct().devices.contacts.0.first() {
+        if let Some((contact, _)) = self.contacts.0.first() {
             let (slot, location) = (contact.slot, contact.location);
             self.dispatch_touch_motion(slot, location, InputTime::now());
         }
     }
 
-    pub(super) fn touch_up(&mut self, slot: u32, time: InputTime) {
+    pub(crate) fn touch_up(&mut self, slot: u32, time: InputTime) {
         self.cancel_dead_touch_drag();
         self.refresh_touch_drag();
         let slot = Some(slot).into();
-        if self.direct().devices.contacts.release(slot) {
+        if self.contacts.release(slot) {
             let touch = self.seat.get_touch().expect("active touch");
             if self.touch_drag().is_some_and(|drag| drag.rejected()) {
                 touch.cancel(self);
@@ -336,14 +333,14 @@ impl Nagi {
         }
     }
 
-    pub(super) fn cancel_touch(&mut self) {
-        if self.direct().devices.contacts.0.is_empty() {
+    pub(crate) fn cancel_touch(&mut self) {
+        if self.contacts.0.is_empty() {
             return;
         }
         let touch = self.seat.get_touch().expect("active touch");
         // DnDGrab only commits on up; cancellation disables the offer and leaves.
         if self.end_touch_drag() {
-            self.direct().devices.contacts.cancel();
+            self.contacts.cancel();
         }
         touch.cancel(self);
     }
@@ -391,11 +388,16 @@ impl ContactGrab {
         grab
     }
 
-    fn mapping(&self, scene: &Scene) -> Option<SurfaceMapping> {
+    fn mapping(&self, data: &Nagi) -> Option<SurfaceMapping> {
         let surface = self.target();
         if !surface.alive() {
             return None;
         }
+        if data.session_lock_active() {
+            return (data.lock_input_surface().as_ref() == Some(surface))
+                .then(SurfaceMapping::identity);
+        }
+        let scene = &data.scene;
         let epoch = scene.geometry_epoch();
         let (cached, mapping) = self.projection.get();
         if cached == epoch {
@@ -422,18 +424,15 @@ impl TouchGrab<Nagi> for ContactGrab {
     }
 
     fn up(&mut self, data: &mut Nagi, handle: &mut TouchInnerHandle<'_, Nagi>, event: &UpEvent) {
-        if self.mapping(&data.scene).is_none() {
+        if self.mapping(data).is_none() {
             self.cancel(data, handle);
             return;
         }
         self.target().up(&data.seat.clone(), data, event);
         self.pending = true;
-        let Some((next, _)) = data.direct().devices.contacts.0.first() else {
+        let Some((next, _)) = data.contacts.0.first() else {
             self.start.focus = None;
-            data.direct()
-                .devices
-                .completed_touches
-                .push(self.client.clone());
+            data.completed_touches.push(self.client.clone());
             handle.unset_grab(self, data);
             return;
         };
@@ -452,7 +451,7 @@ impl TouchGrab<Nagi> for ContactGrab {
         _: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        let Some(mapping) = self.mapping(&data.scene) else {
+        let Some(mapping) = self.mapping(data) else {
             self.cancel(data, handle);
             return;
         };
@@ -501,7 +500,7 @@ impl TouchGrab<Nagi> for ContactGrab {
             resource.cancel();
         }
         let dragging = data.touch_drag().is_some();
-        let contacts = &mut data.direct().devices.contacts;
+        let contacts = &mut data.contacts;
         if dragging {
             contacts.take_over_drag(self.start.slot);
         } else {
@@ -621,9 +620,9 @@ mod tests {
     fn drag_takeover_ignores_removal_and_release_of_other_fingers() {
         let mut contacts = Contacts(vec![(down(0), 7), (down(1), 8)]);
         contacts.take_over_drag(Some(1).into());
-        assert!(!contacts.uses(&7));
+        assert!(!contacts.uses(7));
         assert!(!contacts.release(Some(0).into()));
-        assert!(contacts.uses(&8));
+        assert!(contacts.uses(8));
         assert!(contacts.release(Some(1).into()));
     }
 
@@ -645,9 +644,9 @@ mod tests {
         let mut contacts = Contacts(vec![(down(1), 7)]);
         assert!(!contacts.release(Some(0).into()));
         assert!(!contacts.contains(0));
-        assert!(!contacts.uses(&8));
+        assert!(!contacts.uses(8));
         assert!(contacts.contains(1));
-        assert!(contacts.uses(&7));
+        assert!(contacts.uses(7));
         assert!(contacts.release(Some(1).into()));
         assert!(!contacts.contains(1));
         assert!(!contacts.release(Some(1).into()));
