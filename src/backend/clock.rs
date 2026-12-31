@@ -9,8 +9,6 @@ use smithay::{
 };
 use std::time::{Duration, Instant};
 
-use crate::output::OutputId;
-
 #[derive(Default)]
 pub(crate) struct FrameClock {
     timer: Option<(Instant, RegistrationToken)>,
@@ -60,9 +58,7 @@ impl Nagi {
 
     fn output_clock_mut(&mut self, output: &Output) -> &mut FrameClock {
         if self.uses_output_clocks() {
-            self.output_frame_clocks
-                .entry(OutputId(output.name().into()))
-                .or_default()
+            self.output_frame_clocks.entry(output.clone()).or_default()
         } else {
             &mut self.frame_clock
         }
@@ -73,8 +69,7 @@ impl Nagi {
             self.cancel_frame_timer();
             return;
         }
-        let id = OutputId(output.name().into());
-        if let Some(mut clock) = self.output_frame_clocks.remove(&id)
+        if let Some(mut clock) = self.output_frame_clocks.remove(output)
             && let Some((_, token)) = clock.timer.take()
         {
             self.events.remove(token);
@@ -160,24 +155,21 @@ impl Nagi {
     }
 
     fn schedule_tick(&mut self, output: &Output) -> crate::Result<()> {
-        let output_id = OutputId(output.name().into());
         let use_output_clock = self.uses_output_clocks();
-        let deadline = self.output_clock_mut(output).deadline();
-        let current_timer = self
-            .output_clock_mut(output)
-            .timer
-            .as_ref()
-            .map(|(due, _)| *due);
-        if current_timer == deadline {
-            return Ok(());
-        }
-        if let Some((_, token)) = self.output_clock_mut(output).timer.take() {
+        let (deadline, old_token) = {
+            let clock = self.output_clock_mut(output);
+            let deadline = clock.deadline();
+            if clock.timer.as_ref().map(|(due, _)| *due) == deadline {
+                return Ok(());
+            }
+            (deadline, clock.timer.take().map(|(_, token)| token))
+        };
+        if let Some(token) = old_token {
             self.events.remove(token);
         }
         let Some(deadline) = deadline else {
             return Ok(());
         };
-        let output = output.clone();
         let timer_output = output.clone();
         let token =
             self.events
@@ -185,7 +177,7 @@ impl Nagi {
                     let now = Instant::now();
                     let (callback_due, redraw_due) = {
                         let clock = if use_output_clock {
-                            state.output_frame_clocks.get(&output_id)
+                            state.output_frame_clocks.get(&timer_output)
                         } else {
                             Some(&state.frame_clock)
                         };
@@ -203,7 +195,7 @@ impl Nagi {
                     }
                     if redraw_due {
                         let clock = if use_output_clock {
-                            state.output_frame_clocks.get_mut(&output_id)
+                            state.output_frame_clocks.get_mut(&timer_output)
                         } else {
                             Some(&mut state.frame_clock)
                         };
@@ -215,7 +207,7 @@ impl Nagi {
                         }
                     }
                     let clock = if use_output_clock {
-                        state.output_frame_clocks.get_mut(&output_id)
+                        state.output_frame_clocks.get_mut(&timer_output)
                     } else {
                         Some(&mut state.frame_clock)
                     };
@@ -231,7 +223,7 @@ impl Nagi {
                         TimeoutAction::Drop
                     }
                 })?;
-        self.output_clock_mut(&output).timer = Some((deadline, token));
+        self.output_clock_mut(output).timer = Some((deadline, token));
         Ok(())
     }
 }

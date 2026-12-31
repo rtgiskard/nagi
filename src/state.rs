@@ -30,7 +30,7 @@ pub struct Nagi {
     pub(crate) output_management: crate::protocol::output_management::OutputManagement,
     pub frame_clock: crate::backend::FrameClock,
     pub(crate) output_frame_clocks:
-        std::collections::HashMap<crate::output::OutputId, crate::backend::FrameClock>,
+        std::collections::HashMap<smithay::output::Output, crate::backend::FrameClock>,
     pub backend: Option<Backend>,
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
