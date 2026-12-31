@@ -77,9 +77,8 @@ impl Nagi {
     pub(crate) fn refresh_idle_inhibition(&mut self) {
         let inhibited = !self.session_lock_active()
             && self.idle.inhibitors.iter().any(|(surface, _)| {
-                self.scene.outputs().any(|output| {
-                    !self.output_dark(output) && self.scene.surface_visible_on(surface, output)
-                })
+                self.scene
+                    .surface_visible_on(surface, |output| !self.output_dark(output))
             });
         self.idle.notifier.set_is_inhibited(inhibited);
     }

@@ -217,6 +217,13 @@ impl Layers {
         self.mapped().filter(move |p| &p.output == output)
     }
 
+    pub(super) fn visible_panel(&self, root: &WlSurface) -> Option<(&Panel, &Output)> {
+        self.0
+            .iter()
+            .find(|p| p.visible && p.root() == root)
+            .map(|p| (p, &p.output))
+    }
+
     fn ordered<'a>(
         &'a self,
         output: &'a Output,
@@ -297,13 +304,29 @@ impl Scene {
         })
     }
 
+    // Timer callbacks can run before sync_outputs. Use current policy, not
+    // last dispatch's membership, but don't sort by layer for frame delivery.
+    pub(crate) fn callback_panels<'a>(
+        &'a self,
+        output: &'a Output,
+    ) -> impl Iterator<Item = &'a Panel> {
+        let fullscreen = !self.layers.is_empty() && self.fullscreen_for(output);
+        self.layers
+            .0
+            .iter()
+            .filter(move |p| &p.output == output && p.shown(fullscreen))
+    }
+
     pub(crate) fn panels_for<'a>(
         &'a self,
         output: &'a Output,
         above: bool,
     ) -> impl Iterator<Item = &'a Panel> {
-        self.layers
-            .ordered(output, above, self.fullscreen_for(output))
+        self.layers.ordered(
+            output,
+            above,
+            !self.layers.is_empty() && self.fullscreen_for(output),
+        )
     }
 
     pub(crate) fn panels(&self, above: bool) -> impl Iterator<Item = &Panel> {

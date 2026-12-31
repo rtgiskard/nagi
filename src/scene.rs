@@ -852,41 +852,59 @@ impl Scene {
         self.grab_mapping(surface, None)
     }
 
-    pub(crate) fn surface_visible_on(&self, surface: &WlSurface, output: &Output) -> bool {
-        let Some(state) = self.outputs.get(output) else {
-            return false;
-        };
+    // Called after sync_outputs. Only outputs with synchronized membership
+    // can inhibit idle, regardless of which frame is still on screen.
+    pub(crate) fn surface_visible_on(
+        &self,
+        surface: &WlSurface,
+        enabled: impl Fn(&Output) -> bool,
+    ) -> bool {
         let root = crate::window::tree_root(surface);
-        let visible = |clip: Rectangle<i32, Physical>| {
-            move |s: &WlSurface,
-                  _: &smithay::wayland::compositor::SurfaceData,
-                  area: Rectangle<i32, Physical>,
-                  _: Size<f64, Physical>| {
-                (s == surface && clip.overlaps(area)).then_some(())
-            }
+        let Some(id) = self.windows.id_for_surface(&root) else {
+            let Some((panel, output)) = self.layers.visible_panel(&root) else {
+                return false;
+            };
+            let state = self.outputs.get(output).expect("registered layer output");
+            return enabled(output)
+                && panel
+                    .trees(state.scale, |tree, origin| {
+                        surfaces::find_tree(tree, origin, state.scale, |s, _, area, _| {
+                            (s == surface && state.bounds.overlaps(area)).then_some(())
+                        })
+                    })
+                    .is_some();
         };
-        if let Some(id) = self.windows.id_for_surface(&root) {
+        let (window, policy, ..) = self.windows.render_window(id);
+        if policy.opacity == 0. {
+            return false;
+        }
+        self.outputs.states.iter().any(|state| {
             let Some(item) = state.frame.synced.get(&id) else {
                 return false;
             };
-            let (window, policy, _, _) = self.windows.render_window(id);
-            if policy.opacity == 0. {
+            if !enabled(&state.output) {
                 return false;
             }
-            let overview = self.is_active_output(output) && self.overview.visible();
+            let visible = |s: &WlSurface,
+                           _: &smithay::wayland::compositor::SurfaceData,
+                           area: Rectangle<i32, Physical>,
+                           _: Size<f64, Physical>| {
+                (s == surface && item.clip.overlaps(area)).then_some(())
+            };
+            let overview =
+                self.outputs.active.as_ref() == Some(&state.id) && self.overview.visible();
             let radius = f64::from(policy.corner_radius * item.scale as f32);
             if !overview && radius == 0. && !policy.clip_to_geometry {
-                return surfaces::find(window, item.origin, item.scale, visible(item.clip))
-                    .is_some();
+                return surfaces::find(window, item.origin, item.scale, visible).is_some();
             }
             // Popups are separate trees, outside the toplevel mask. Overview
             // hides them and clips every preview, even for undecorated clients.
-            return trees(window, item.origin, item.scale, |tree, origin| {
+            trees(window, item.origin, item.scale, |tree, origin| {
                 if tree != root.as_ref() {
                     if overview {
                         return None;
                     }
-                    return surfaces::find_tree(tree, origin, item.scale, visible(item.clip));
+                    return surfaces::find_tree(tree, origin, item.scale, visible);
                 }
                 let visual = self
                     .windows
@@ -913,18 +931,8 @@ impl Scene {
                     Projection::inside_corners(rect, radius, nearest).then_some(())
                 })
             })
-            .is_some();
-        }
-        self.panels_for(output, true)
-            .chain(self.panels_for(output, false))
-            .any(|panel| {
-                panel.root() == root.as_ref()
-                    && panel
-                        .trees(state.scale, |tree, origin| {
-                            surfaces::find_tree(tree, origin, state.scale, visible(state.bounds))
-                        })
-                        .is_some()
-            })
+            .is_some()
+        })
     }
 
     pub(crate) fn grab_mapping(

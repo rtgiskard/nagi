@@ -36,11 +36,7 @@ impl Nagi {
         for window in self.scene.callback_windows(output) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
-        for panel in self
-            .scene
-            .panels_for(output, true)
-            .chain(self.scene.panels_for(output, false))
-        {
+        for panel in self.scene.callback_panels(output) {
             panel.roots(|root| {
                 send_frames_surface_tree(
                     root,

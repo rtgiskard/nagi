@@ -78,7 +78,15 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
     assert_eq!(area.size.h, 601. / 1.5 - 64.);
     assert_eq!(scene.layout.work_area(), original);
     assert!(scene.hit((300., 32.).into()).is_none());
-    assert!(scene.panels_for(&other, true).next().is_some());
+    let root = scene
+        .panels_for(&other, true)
+        .next()
+        .unwrap()
+        .root()
+        .clone();
+    scene.sync_outputs();
+    assert!(scene.surface_visible_on(&root, |output| output == &other));
+    assert!(!scene.surface_visible_on(&root, |output| output == &server.output));
     scene.remove_output(&server.output);
     assert!(matches!(
         scene.hit((300., 32.).into()).and_then(|hit| hit.target),
@@ -86,6 +94,8 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
     ));
     panel.destroy();
     peer.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    assert!(!server.nagi.scene.surface_visible_on(&root, |_| true));
     assert_eq!(server.nagi.scene.layout.work_area().loc.y, 0.);
     assert!(server.nagi.scene.hit((300., 32.).into()).is_none());
 }
