@@ -171,6 +171,28 @@ mod tests {
     }
 
     #[test]
+    fn overview_animation_only_keeps_the_active_output_running() {
+        let (mut server, _, _) = Server::new();
+        let other = secondary(&mut server);
+        let nagi = &mut server.nagi;
+        nagi.scene.layout.options.animation_duration_ms = 200;
+        assert!(nagi.set_overview(Some(true)));
+        for output in [&server.output, &other] {
+            nagi.finish_tick(
+                output,
+                std::time::Instant::now(),
+                crate::backend::FrameOutcome {
+                    submitted: false,
+                    callbacks_pending: false,
+                },
+            )
+            .unwrap();
+        }
+        assert!(nagi.scanout_settled(&other));
+        assert!(!nagi.scanout_settled(&server.output));
+    }
+
+    #[test]
     fn destination_draw_before_source_retirement_keeps_the_window_live() {
         let (mut server, mut peer, _) = Server::new();
         peer.editor(&mut server);

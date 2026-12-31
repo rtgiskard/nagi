@@ -53,7 +53,8 @@ pub(crate) struct FrameOutcome {
 
 impl Nagi {
     fn uses_output_clocks(&self) -> bool {
-        matches!(self.backend, Some(Backend::Drm(_)))
+        // Only Winit guarantees a single output for the backend's lifetime.
+        !matches!(self.backend, Some(Backend::Winit(_)))
     }
 
     fn output_clock_mut(&mut self, output: &Output) -> &mut FrameClock {
@@ -110,9 +111,12 @@ impl Nagi {
         self.schedule_tick(output)
     }
 
-    pub(crate) fn scanout_settled(&self) -> bool {
+    pub(crate) fn scanout_settled(&self, output: &Output) -> bool {
         if self.uses_output_clocks() {
-            self.output_frame_clocks.values().all(|clock| clock.settled)
+            // Pausing the seat drops clocks, not the last primary-output hints.
+            self.output_frame_clocks
+                .get(output)
+                .is_some_and(|clock| clock.settled)
         } else {
             self.frame_clock.settled
         }
@@ -144,12 +148,12 @@ impl Nagi {
         if grant {
             self.grant_callbacks(output, now);
         }
-        let scrolling = self.scene.scrolling();
+        let scrolling = self.scene.scrolling() && self.scene.is_active_output(output);
         let flip = frame.submitted && matches!(self.backend, Some(Backend::Drm(_)));
         self.output_clock_mut(output)
             .sample_animation(started, period, scrolling, flip);
         if scrolling && flip {
-            self.request_redraw();
+            self.request_output_redraw(output);
         }
         self.schedule_tick(output)
     }
@@ -202,8 +206,8 @@ impl Nagi {
                         if let Some(clock) = clock {
                             clock.redraw_due = None;
                         }
-                        if state.scene.scrolling() {
-                            state.request_redraw();
+                        if state.scene.scrolling() && state.scene.is_active_output(&timer_output) {
+                            state.request_output_redraw(&timer_output);
                         }
                     }
                     let clock = if use_output_clock {

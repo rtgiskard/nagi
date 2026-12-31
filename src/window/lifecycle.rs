@@ -69,7 +69,7 @@ impl WindowState {
 
     // Inspect the applied commit before Smithay takes its buffer assignment.
     // Compare both sides of a region/transform change without copying regions.
-    fn callback_output(&mut self, surface: &WlSurface, settled: bool) -> Option<Output> {
+    fn callback_output(&mut self, surface: &WlSurface) -> Option<Output> {
         with_states(surface, |states| {
             let mut xdg = states
                 .cached_state
@@ -91,8 +91,7 @@ impl WindowState {
                     .get::<SubsurfaceCount>()
                     .is_some_and(|count| count.0.get() != 0),
             );
-            if !settled
-                || limits_changed
+            if limits_changed
                 || !callbacks_only
                 || !self.render_candidate.get()
                 || attrs.buffer.is_some()
@@ -278,7 +277,6 @@ impl Nagi {
     }
 
     pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) -> WindowCommit {
-        let settled = self.scanout_settled();
         let registry = &self.scene.windows;
         let window = &registry.windows[&id];
         let was_mapped = matches!(window.mapping, Mapping::Mapped);
@@ -299,7 +297,7 @@ impl Nagi {
             .expect("registered surface");
         let previous_root = state.root_surface;
         let previous_limits = state.limits;
-        let callback_output = state.callback_output(surface, settled);
+        let callback_output = state.callback_output(surface);
         on_commit_buffer_handler::<Self>(surface);
         if let Some(output) = &output {
             self.scene
@@ -309,7 +307,11 @@ impl Nagi {
             state.commit(&self.scene.layout, &policy);
         }
         if let Some(output) = callback_output {
-            return WindowCommit::Callbacks(output);
+            return if self.scanout_settled(&output) {
+                WindowCommit::Callbacks(output)
+            } else {
+                WindowCommit::Mapped
+            };
         }
         let mapped = matches!(state.mapping, Mapping::Mapped);
         let limits = state.limits;

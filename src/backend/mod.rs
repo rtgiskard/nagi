@@ -49,6 +49,21 @@ impl Nagi {
         }
     }
 
+    pub(crate) fn request_output_redraw(&mut self, output: &Output) {
+        if let Some(clock) = self.output_frame_clocks.get_mut(output) {
+            clock.settled = false;
+        }
+        match &mut self.backend {
+            Some(Backend::Winit(_)) => self.request_redraw(),
+            Some(Backend::Drm(backend)) => {
+                if let Some(id) = self.scene.output_id(output) {
+                    backend.request_output_redraw(id);
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(crate) fn direct_session(&self) -> bool {
         matches!(self.backend, Some(Backend::Drm(_)))
     }

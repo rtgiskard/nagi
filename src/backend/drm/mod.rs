@@ -449,10 +449,16 @@ impl Direct {
         if self.devices.tablets.pen().is_none()
             && !matches!(self.cursor.image, CursorImageStatus::Hidden)
             && let Some(id) = output
-            && let Some(slot) = self
-                .active
-                .as_mut()
-                .and_then(|active| active.slots.get_mut(id))
+        {
+            self.request_output_redraw(id);
+        }
+    }
+
+    pub(super) fn request_output_redraw(&mut self, id: &OutputId) {
+        if let Some(slot) = self
+            .active
+            .as_mut()
+            .and_then(|active| active.slots.get_mut(id))
             && let Some(scanout) = &mut slot.scanout
         {
             scanout.dirty = true;
@@ -962,10 +968,12 @@ impl Nagi {
     pub(crate) fn sample_direct_animation(&mut self) {
         if self.scene.scrolling()
             && let Some(Backend::Drm(direct)) = &self.backend
+            && let Some(id) = self.scene.layout.active_output()
             && direct
                 .active
                 .as_ref()
-                .is_some_and(|active| active.slots.values().any(OutputSlot::ready))
+                .and_then(|active| active.slots.get(id))
+                .is_some_and(OutputSlot::ready)
             && self.scene.advance()
         {
             self.invalidate_pointer();

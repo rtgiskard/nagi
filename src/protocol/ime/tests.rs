@@ -311,6 +311,21 @@ pub(crate) struct Server {
     pub(crate) output: Output,
 }
 
+pub(crate) fn presented(
+    surface: &wayland_server::protocol::wl_surface::WlSurface,
+) -> RenderElementStates {
+    let mut states = RenderElementStates::default();
+    states.states.insert(
+        Id::from_wayland_resource(surface),
+        RenderElementState {
+            visible_area: 160 * 80,
+            presentation_state: RenderElementPresentationState::Rendering { reason: None },
+            needs_capture: false,
+        },
+    );
+    states
+}
+
 impl Server {
     pub(crate) fn new() -> (Self, Peer, Peer) {
         let display = Display::new().unwrap();
@@ -367,19 +382,73 @@ impl Server {
     fn draw_popup(&mut self) {
         self.nagi.scene.sync_outputs();
         let (root, _) = self.nagi.scene.input_popup_tree().unwrap();
-        let mut states = RenderElementStates::default();
-        states.states.insert(
-            Id::from_wayland_resource(root),
-            RenderElementState {
-                visible_area: 160 * 80,
-                presentation_state: RenderElementPresentationState::Rendering { reason: None },
-                needs_capture: false,
-            },
-        );
+        let states = presented(root);
         self.nagi
             .finish_frame(Instant::now(), &self.output, &states, None);
-        assert!(self.nagi.scanout_settled());
+        assert!(self.nagi.scanout_settled(&self.output));
     }
+}
+
+#[test]
+fn redrawing_another_output_does_not_block_a_static_windows_callback() {
+    let (mut server, mut app, _) = Server::new();
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(server.output.current_mode(), None, None, None);
+    server.nagi.attach_secondary_output(&other);
+    let root = app.editor(&mut server);
+    server.nagi.scene.sync_outputs();
+    let surface = server
+        .nagi
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .current_focus()
+        .unwrap();
+    let states = presented(&surface);
+    for output in [&server.output, &other] {
+        server
+            .nagi
+            .scene
+            .render_candidates_for(output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), output, &states, None);
+    }
+    server.nagi.request_output_redraw(&other);
+    root.frame(&app.queue.handle(), true);
+    root.commit();
+    app.sync(&mut server);
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 1);
+    server.nagi.cancel_frame_timer();
+    root.frame(&app.queue.handle(), true);
+    root.commit();
+    app.sync(&mut server);
+    server
+        .events
+        .dispatch(Duration::from_millis(40), &mut server.nagi)
+        .unwrap();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 1);
+    server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .for_each(drop);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &states, None);
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 2);
 }
 
 #[test]
@@ -619,12 +688,12 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     ime.sync(&mut server);
     server.nagi.refresh_pointer();
     assert_ne!(pointer.current_focus(), Some(surface.clone()));
-    assert!(server.nagi.scanout_settled());
+    assert!(server.nagi.scanout_settled(&server.output));
     let epoch = server.nagi.scene.geometry_epoch();
     popup.frame(&q, true);
     popup.commit();
     ime.sync(&mut server);
-    assert!(server.nagi.scanout_settled());
+    assert!(server.nagi.scanout_settled(&server.output));
     assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
     assert_eq!(ime.events.frames, 0);
     server
@@ -633,18 +702,38 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
         .unwrap();
     ime.sync(&mut server);
     assert_eq!(ime.events.frames, 1);
+
+    // VT pause leaves primary-output hints in place. A callback-only commit
+    // must wait for a new frame rather than starting a clock from that hint.
+    server.nagi.cancel_frame_timer();
+    popup.frame(&q, true);
+    popup.commit();
+    ime.sync(&mut server);
+    server
+        .events
+        .dispatch(Duration::from_millis(40), &mut server.nagi)
+        .unwrap();
+    ime.sync(&mut server);
+    assert_eq!(ime.events.frames, 1);
+    server.draw_popup();
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    ime.sync(&mut server);
+    assert_eq!(ime.events.frames, 2);
     popup.set_input_region(None);
     popup.commit();
     ime.sync(&mut server);
     server.nagi.refresh_pointer();
     assert_eq!(pointer.current_focus(), Some(surface));
-    assert!(server.nagi.scanout_settled());
+    assert!(server.nagi.scanout_settled(&server.output));
 
     popup.attach(Some(&buffer), 0, 0);
     popup.damage(0, 0, 128, 64);
     popup.commit();
     ime.sync(&mut server);
-    assert!(!server.nagi.scanout_settled());
+    assert!(!server.nagi.scanout_settled(&server.output));
     assert_eq!(server.nagi.scene.geometry_epoch(), epoch);
     server.draw_popup();
 
@@ -657,7 +746,7 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     popup.frame(&q, true);
     popup.commit();
     ime.sync(&mut server);
-    assert!(!server.nagi.scanout_settled());
+    assert!(!server.nagi.scanout_settled(&server.output));
     assert_ne!(server.nagi.scene.geometry_epoch(), epoch);
     sub.destroy();
     popup.attach(None, 0, 0);

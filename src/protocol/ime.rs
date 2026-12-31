@@ -146,9 +146,9 @@ impl Nagi {
         if repaint || matches!(change, PopupChange::Sampling) {
             self.request_redraw();
         } else if callbacks {
-            if self.scanout_settled()
-                && let Some(output) = with_states(root, |s| surface_primary_scanout_output(root, s))
+            if let Some(output) = with_states(root, |s| surface_primary_scanout_output(root, s))
                 && self.scene.output() == Some(&output)
+                && self.scanout_settled(&output)
             {
                 if let Err(error) = self.schedule_callbacks(&output) {
                     self.fail(error);
