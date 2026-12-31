@@ -506,6 +506,50 @@ fn swiping_overview_keeps_a_background_windows_frame_clock_running() {
 }
 
 #[test]
+fn pending_overview_and_video_commit_leave_a_third_output_idle() {
+    let (mut server, mut app, _) = Server::new();
+    let video = app.editor(&mut server);
+    let add = |name: &str, x| {
+        let output = Output::new(name.into(), server.output.physical_properties());
+        output.change_current_state(
+            server.output.current_mode(),
+            None,
+            None,
+            Some((x, 0).into()),
+        );
+        output
+    };
+    let active = add("active", 800);
+    let idle = add("idle", 1600);
+    server.nagi.attach_secondary_output(&active);
+    server.nagi.attach_secondary_output(&idle);
+    assert!(server.nagi.execute_action(
+        crate::action::Action::parse("focus-output", Some("active"), None, None).unwrap()
+    ));
+    assert!(server.nagi.overview_swipe_begin());
+    server.nagi.scene.sync_outputs();
+    for output in [&server.output, &active, &idle] {
+        server
+            .nagi
+            .scene
+            .render_candidates_for(output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), output, &Default::default(), None);
+    }
+    server.nagi.overview_swipe_update(120.);
+    assert!(server.nagi.scanout_settled(&server.output));
+    video.attach(Some(&app.buffer()), 0, 0);
+    video.damage(0, 0, 128, 64);
+    video.commit();
+    app.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&server.output));
+    assert!(!server.nagi.scanout_settled(&active));
+    assert!(server.nagi.scanout_settled(&idle));
+}
+
+#[test]
 fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     let (mut server, mut app, _) = Server::new();
     let other = Output::new("second".into(), server.output.physical_properties());

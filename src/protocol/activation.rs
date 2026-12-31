@@ -115,8 +115,8 @@ impl XdgActivationHandler for Nagi {
                 {
                     self.desktop_changed();
                     let (_, policy, _) = self.scene.windows.render_window(id);
-                    if policy.focus_ring.enabled && self.scene.affects_frame(id) {
-                        self.request_redraw();
+                    if policy.focus_ring.enabled {
+                        self.window_content_changed(id, false);
                     }
                 }
                 return;

@@ -1011,17 +1011,29 @@ impl Scene {
         self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
     }
 
-    // Membership is authoritative between placement changes. During a move
-    // the source may still have a candidate even after the destination draws.
-    pub(crate) fn stable_window_output(&self, id: WindowId) -> Option<&Output> {
+    // A transfer invalidates both ends and already schedules the old image's
+    // removal. Subsequent content belongs to the current stack, even if the
+    // old output still has a candidate while waiting for a flip.
+    pub(crate) fn window_redraw_output(&self, id: WindowId) -> Option<&Output> {
         let states = &self.outputs.states;
-        if states.len() < 2 || self.geometry_dirty || states.iter().any(|s| s.frame.overlap_dirty) {
-            return None;
+        if let [only] = states.as_slice() {
+            return self.affects_frame(id).then_some(&only.output);
         }
-        states
-            .iter()
-            .find(|s| s.frame.synced.contains_key(&id))
-            .map(|s| &s.output)
+        if !self.geometry_dirty {
+            let mut pending = false;
+            for state in states {
+                if state.frame.overlap_dirty {
+                    pending = true;
+                } else if state.frame.synced.contains_key(&id) {
+                    return Some(&state.output);
+                }
+            }
+            if !pending {
+                return None;
+            }
+        }
+        let owner = self.layout.output_for_window(id)?;
+        states.iter().find(|s| &s.id == owner).map(|s| &s.output)
     }
 
     // During a handoff the destination may already have drawn a window that

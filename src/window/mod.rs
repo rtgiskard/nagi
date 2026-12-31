@@ -6,7 +6,6 @@ mod lifecycle;
 mod mode;
 mod outputs;
 mod tags;
-pub(crate) use lifecycle::WindowCommit;
 pub(crate) use mode::Mode;
 pub(crate) use tags::{Tag, TagAction};
 
@@ -385,10 +384,9 @@ impl crate::state::Nagi {
         let changed = self.scene.windows.refresh_policy(id, floating);
         // Hidden windows still expose their style through inspection. Masks
         // affect input, but no style rule moves a window.
-        if changed && self.scene.affects_frame(id) {
+        if changed && self.scene.windows.mapped(id) {
             self.scene.invalidate_surface_input();
-            self.invalidate_pointer();
-            self.request_redraw();
+            self.window_content_changed(id, true);
         }
     }
 }

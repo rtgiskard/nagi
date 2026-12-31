@@ -18,12 +18,6 @@ use smithay::{
 use super::{Mapping, Resize, RootSurface, SubsurfaceCount, WindowGeometry, WindowId, WindowState};
 use crate::state::Nagi;
 
-pub(crate) enum WindowCommit {
-    Unmapped { was_mapped: bool },
-    Mapped,
-    Callbacks(Output),
-}
-
 impl RootSurface {
     // Only consecutive plain commits can skip redraw. In particular, destroying
     // a wp_viewport resets the *current* state to default on the next commit.
@@ -305,7 +299,7 @@ impl Nagi {
         }
     }
 
-    pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) -> WindowCommit {
+    pub(crate) fn commit_window(&mut self, id: WindowId, surface: &WlSurface) {
         let registry = &self.scene.windows;
         let window = &registry.windows[&id];
         let was_mapped = matches!(window.mapping, Mapping::Mapped);
@@ -336,11 +330,18 @@ impl Nagi {
             state.commit(&self.scene.layout, &policy);
         }
         if let Some(output) = callback_output {
-            return if self.scanout_settled(&output) {
-                WindowCommit::Callbacks(output)
+            if self.scanout_settled(&output) {
+                #[cfg(feature = "benchmark")]
+                if let Some(metrics) = &mut self.benchmark {
+                    metrics.record_callback_only_commit();
+                }
+                if let Err(error) = self.schedule_callbacks(&output) {
+                    self.fail(error);
+                }
             } else {
-                WindowCommit::Mapped
-            };
+                self.window_content_changed(id, false);
+            }
+            return;
         }
         let mapped = matches!(state.mapping, Mapping::Mapped);
         let limits = state.limits;
@@ -418,34 +419,29 @@ impl Nagi {
                 // can move its neighbors into or out of the preview.
                 self.invalidate_placement();
                 self.request_redraw();
+            } else {
+                self.window_content_changed(id, input_changed);
             }
-        } else if mapped && input_changed {
-            self.window_input_changed(id);
+        } else if mapped {
+            self.window_content_changed(id, input_changed);
         }
-        if mapped {
-            WindowCommit::Mapped
-        } else {
-            WindowCommit::Unmapped { was_mapped }
-        }
+        // A parent can unmap and remap a synchronized child before dispatch ends.
+        self.refresh_touch_contacts();
     }
 
-    fn window_input_changed(&mut self, id: WindowId) {
+    pub(crate) fn window_content_changed(&mut self, id: WindowId, input_changed: bool) {
+        let output = self.scene.window_redraw_output(id).cloned();
         // A stationary pointer can have an implicit grab outside the viewport.
-        if self.scene.affects_frame(id)
-            || self
-                .seat
-                .get_pointer()
-                .is_some_and(|pointer| pointer.is_grabbed())
+        if input_changed
+            && (output
+                .as_ref()
+                .is_some_and(|o| self.scene.is_active_output(o))
+                || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()))
         {
             self.invalidate_pointer();
         }
-    }
-
-    pub(crate) fn redraw_window(&mut self, id: WindowId) {
-        if let Some(output) = self.scene.stable_window_output(id).cloned() {
+        if let Some(output) = output {
             self.request_output_redraw(&output);
-        } else if self.scene.affects_frame(id) {
-            self.request_redraw();
         }
     }
 
@@ -464,8 +460,7 @@ impl Nagi {
         let geometry = state.geometry;
         let was_candidate = state.render_candidate.get();
         self.window_geometry_changed(id, old, geometry, was_candidate);
-        self.window_input_changed(id);
-        self.redraw_window(id);
+        self.window_content_changed(id, true);
     }
 
     fn window_geometry_changed(
@@ -622,6 +617,7 @@ impl Nagi {
             self.scene.snap_to_target();
         }
         self.apply_focus(previous, SERIAL_COUNTER.next_serial());
+        self.request_redraw();
     }
 
     fn apply_focus(&mut self, previous: Option<WindowId>, serial: Serial) {
@@ -689,7 +685,6 @@ impl Nagi {
             && self.remove_toplevel(id)
         {
             self.mapping_changed(previous);
-            self.request_redraw();
         }
     }
 }

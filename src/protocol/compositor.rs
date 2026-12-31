@@ -34,7 +34,7 @@ use smithay::{
 
 use crate::{
     state::Nagi,
-    window::{SubsurfaceCount, WindowCommit, tree_root},
+    window::{SubsurfaceCount, tree_root},
 };
 
 // As delegate_dispatch2!, preserving request data that Smithay consumes.
@@ -206,21 +206,8 @@ impl CompositorHandler for Nagi {
             return;
         }
         if let Some(id) = self.scene.windows.id_for_surface(surface) {
-            match self.commit_window(id, surface) {
-                WindowCommit::Callbacks(output) => {
-                    #[cfg(feature = "benchmark")]
-                    if let Some(metrics) = &mut self.benchmark {
-                        metrics.record_callback_only_commit();
-                    }
-                    if let Err(error) = self.schedule_callbacks(&output) {
-                        self.fail(error);
-                    }
-                    return;
-                }
-                WindowCommit::Mapped => self.redraw_window(id),
-                WindowCommit::Unmapped { was_mapped: true } => self.request_redraw(),
-                WindowCommit::Unmapped { was_mapped: false } => {}
-            }
+            self.commit_window(id, surface);
+            return;
         } else {
             let role = get_role(surface);
             let popup = if role == Some(INPUT_POPUP_SURFACE_ROLE) {
