@@ -718,13 +718,20 @@ impl OutputSlot {
         );
         let prepared = stats.as_deref_mut().map(Stats::prepared);
         let background = render::background(scene, output);
-        let captures = screencopy.draw(output, renderer, &self.elements, cursor_count, background);
-        let modern_captures =
-            capture.draw(output, renderer, &self.elements, cursor_count, background);
-        if captures + modern_captures > 0
+        let captures = {
+            let mut batch = render::capture::Batch::new(
+                output,
+                renderer,
+                &self.elements,
+                cursor_count,
+                background,
+            );
+            screencopy.draw(&mut batch) + capture.draw(&mut batch)
+        };
+        if captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
         {
-            s.captures += captures + modern_captures;
+            s.captures += captures;
             s.capture.record(now() - prepared);
         }
         let (mut states, mut planes) = scanout.submit(

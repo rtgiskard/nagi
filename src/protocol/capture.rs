@@ -1,9 +1,6 @@
-use crate::{
-    render::{FrameElement, capture},
-    state::Nagi,
-};
+use crate::{render::capture, state::Nagi};
 use smithay::{
-    backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    backend::renderer::damage::OutputDamageTracker,
     output::{Output, WeakOutput},
     reexports::{
         wayland_protocols::ext::image_copy_capture::v1::server::{
@@ -124,22 +121,15 @@ impl Capture {
         });
     }
 
-    pub(crate) fn draw(
-        &mut self,
-        output: &Output,
-        renderer: &mut GlesRenderer,
-        elements: &[FrameElement],
-        cursor_count: usize,
-        background: [f32; 4],
-    ) -> usize {
-        let mut textures = [None, None];
+    pub(crate) fn draw(&mut self, batch: &mut capture::Batch<'_>) -> usize {
+        let output = batch.output;
+        let background = batch.background;
         let mut captures = 0;
         self.streams.retain_mut(|stream| {
             if stream.pending.is_none() || stream.output.upgrade().as_ref() != Some(output) {
                 return true;
             }
-            let start = if stream.cursor { 0 } else { cursor_count };
-            let scene = &elements[start..];
+            let scene = batch.elements(stream.cursor);
             let age = usize::from(stream.background == Some(background));
             match stream.damage.damage_output(age, scene) {
                 Ok((None, _)) if age != 0 => return true,
@@ -156,14 +146,10 @@ impl Capture {
                 _ => {}
             }
             let (frame, buffer) = stream.pending.take().unwrap();
-            let texture = &mut textures[usize::from(start != 0)];
             let rect = Rectangle::from_size(stream.size);
-            if let Err(error) =
-                capture::render(renderer, output, scene, background, texture, rect, &buffer)
-            {
+            if let Err(error) = batch.copy(stream.cursor, rect, &buffer) {
                 eprintln!("nagi: image copy capture failed: {error}");
                 frame.failed(FailureReason::Unknown);
-                *texture = None;
                 stream.background = None;
                 return stream.session.is_alive();
             }

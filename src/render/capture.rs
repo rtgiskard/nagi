@@ -27,7 +27,68 @@ pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
     )
 }
 
-pub(crate) fn render(
+// One output draw, including both capture protocols. The image is shared,
+// not the clients' damage histories. A hidden cursor needs only one texture.
+pub(crate) struct Batch<'a> {
+    pub output: &'a Output,
+    pub background: [f32; 4],
+    renderer: &'a mut GlesRenderer,
+    elements: &'a [super::FrameElement],
+    cursor_count: usize,
+    textures: [Option<GlesTexture>; 2],
+}
+
+impl<'a> Batch<'a> {
+    pub(crate) fn new(
+        output: &'a Output,
+        renderer: &'a mut GlesRenderer,
+        elements: &'a [super::FrameElement],
+        cursor_count: usize,
+        background: [f32; 4],
+    ) -> Self {
+        Self {
+            output,
+            background,
+            renderer,
+            elements,
+            cursor_count,
+            textures: [None, None],
+        }
+    }
+
+    fn start(&self, cursor: bool) -> usize {
+        if cursor { 0 } else { self.cursor_count }
+    }
+
+    pub(crate) fn elements(&self, cursor: bool) -> &'a [super::FrameElement] {
+        &self.elements[self.start(cursor)..]
+    }
+
+    pub(crate) fn copy(
+        &mut self,
+        cursor: bool,
+        rect: Rectangle<i32, Physical>,
+        buffer: &WlBuffer,
+    ) -> crate::Result<()> {
+        let start = self.start(cursor);
+        let slot = &mut self.textures[usize::from(start != 0)];
+        let result = render(
+            self.renderer,
+            self.output,
+            &self.elements[start..],
+            self.background,
+            slot,
+            rect,
+            buffer,
+        );
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+}
+
+fn render(
     renderer: &mut GlesRenderer,
     output: &Output,
     elements: &[super::FrameElement],

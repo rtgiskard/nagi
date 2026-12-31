@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use smithay::{
-    backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    backend::renderer::damage::OutputDamageTracker,
     output::{Output, WeakOutput},
     reexports::{
         wayland_protocols_wlr::screencopy::v1::server::{
@@ -20,10 +20,7 @@ use smithay::{
     utils::{Clock, Logical, Monotonic, Physical, Rectangle, Size, Transform},
 };
 
-use crate::{
-    render::{FrameElement, capture},
-    state::Nagi,
-};
+use crate::{render::capture, state::Nagi};
 
 #[derive(Default)]
 pub(crate) struct Screencopy(Vec<Pending>);
@@ -289,16 +286,10 @@ impl Screencopy {
         });
     }
 
-    pub(crate) fn draw(
-        &mut self,
-        output: &Output,
-        renderer: &mut GlesRenderer,
-        elements: &[FrameElement],
-        cursor_count: usize,
-        background: [f32; 4],
-    ) -> usize {
+    pub(crate) fn draw(&mut self, batch: &mut capture::Batch<'_>) -> usize {
+        let output = batch.output;
+        let background = batch.background;
         let mut captures = 0;
-        let mut textures = [None, None];
         self.0.retain(|request| {
             let frame = &request.frame;
             let data = frame.data::<FrameData>().unwrap();
@@ -310,9 +301,8 @@ impl Screencopy {
                 frame.failed();
                 return false;
             }
-            let start = if data.overlay_cursor { 0 } else { cursor_count };
-            let draw_elements = &elements[start..];
             if request.with_damage {
+                let draw_elements = batch.elements(data.overlay_cursor);
                 let mut history = data.history.0.lock().unwrap();
                 if !history
                     .as_ref()
@@ -345,17 +335,7 @@ impl Screencopy {
                 }
             }
             let rect = info.buffer_rect();
-            let texture = &mut textures[usize::from(start != 0)];
-            if let Err(error) = capture::render(
-                renderer,
-                output,
-                draw_elements,
-                background,
-                texture,
-                rect,
-                &request.buffer,
-            ) {
-                *texture = None;
+            if let Err(error) = batch.copy(data.overlay_cursor, rect, &request.buffer) {
                 if request.with_damage {
                     *data.history.0.lock().unwrap() = None;
                 }
