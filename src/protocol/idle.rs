@@ -16,8 +16,8 @@ use crate::state::Nagi;
 
 pub(crate) struct Idle {
     notifier: IdleNotifierState<Nagi>,
-    // Each resource owns one entry, even if its surface already inhibits.
-    inhibitors: Vec<WlSurface>,
+    // Check visibility once per surface, but release one resource at a time.
+    inhibitors: Vec<(WlSurface, usize)>,
 }
 
 impl Idle {
@@ -30,7 +30,7 @@ impl Idle {
     }
 
     pub(super) fn surface_destroyed(&mut self, surface: &WlSurface) {
-        self.inhibitors.retain(|current| current != surface);
+        self.inhibitors.retain(|(current, _)| current != surface);
     }
 }
 
@@ -42,13 +42,27 @@ impl IdleNotifierHandler for Nagi {
 
 impl IdleInhibitHandler for Nagi {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.idle.inhibitors.push(surface);
+        let inhibitors = &mut self.idle.inhibitors;
+        if let Some((_, count)) = inhibitors
+            .iter_mut()
+            .find(|(current, _)| *current == surface)
+        {
+            *count += 1;
+        } else {
+            inhibitors.push((surface, 1));
+        }
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
         let inhibitors = &mut self.idle.inhibitors;
-        if let Some(index) = inhibitors.iter().position(|current| *current == surface) {
-            inhibitors.swap_remove(index);
+        if let Some(index) = inhibitors
+            .iter()
+            .position(|(current, _)| *current == surface)
+        {
+            inhibitors[index].1 -= 1;
+            if inhibitors[index].1 == 0 {
+                inhibitors.swap_remove(index);
+            }
         }
     }
 }
@@ -62,7 +76,7 @@ impl Nagi {
     // screen awake after its desktop has been hidden behind the lock.
     pub(crate) fn refresh_idle_inhibition(&mut self) {
         let inhibited = !self.session_lock_active()
-            && self.idle.inhibitors.iter().any(|surface| {
+            && self.idle.inhibitors.iter().any(|(surface, _)| {
                 self.scene.outputs().any(|output| {
                     !self.output_dark(output) && self.scene.surface_visible_on(surface, output)
                 })

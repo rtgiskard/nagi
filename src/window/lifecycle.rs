@@ -136,7 +136,6 @@ impl WindowState {
             visual,
             bounds: super::geometry::bounds(&self.window),
         });
-        self.overlap_dirty.set(true);
         true
     }
 

@@ -50,12 +50,36 @@ fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
         .scene
         .render_candidates_for(&server.output)
         .count();
+    server.nagi.scene.sync_outputs();
     server.nagi.refresh_idle_inhibition();
     first.destroy();
     app.sync(&mut server);
     server.nagi.refresh_idle_inhibition();
     server.dispatch_zero();
     app.sync(&mut server);
+    assert!(replies.lock().unwrap().is_empty());
+    // Last drawn frame still contains the editor. Membership follows the
+    // workspace immediately, including when we switch back without drawing.
+    for direction in ["down", "up"] {
+        let state = &mut server.nagi;
+        assert!(state.execute_action(
+            crate::action::Action::parse("focus-workspace", Some(direction), None, None,).unwrap()
+        ));
+        state.scene.sync_outputs();
+        state.refresh_idle_inhibition();
+        server.dispatch_zero();
+        app.sync(&mut server);
+        if direction == "down" {
+            assert!(matches!(&replies.lock().unwrap()[..], [Event::Idled]));
+            server.nagi.idle_activity();
+            app.sync(&mut server);
+            assert!(matches!(
+                &replies.lock().unwrap()[..],
+                [Event::Idled, Event::Resumed]
+            ));
+            replies.lock().unwrap().clear();
+        }
+    }
     assert!(replies.lock().unwrap().is_empty());
     second.destroy();
     app.sync(&mut server);

@@ -117,9 +117,8 @@ impl OutputRegistry {
         self.active().is_some_and(|state| state.output == *output)
     }
 
-    fn attach(&mut self, output: &Output, primary: bool) {
-        let id = Self::id(output);
-        if let Some(state) = self.states.iter_mut().find(|state| state.id == id) {
+    fn attach(&mut self, output: &Output, id: &OutputId, primary: bool) {
+        if let Some(state) = self.states.iter_mut().find(|state| &state.id == id) {
             *state = OutputState::configured(output, id.clone());
         } else {
             self.states
@@ -129,7 +128,7 @@ impl OutputRegistry {
             self.primary = Some(id.clone());
         }
         if self.active.is_none() {
-            self.active = Some(id);
+            self.active = Some(id.clone());
         }
     }
 
@@ -161,9 +160,18 @@ impl OutputRegistry {
 struct OutputFrameState {
     candidates: Vec<Projection>,
     departed: Vec<WindowId>,
-    synced: Vec<WindowId>,
+    synced: HashMap<WindowId, Overlap>,
     epoch: bool,
     dirty: bool,
+}
+
+// wl_surface membership can advance before the next draw. In particular, a
+// pending flip must not keep an inhibitor on a hidden workspace effective.
+struct Overlap {
+    epoch: bool,
+    origin: Point<i32, Physical>,
+    scale: f64,
+    clip: Rectangle<i32, Physical>,
 }
 
 #[derive(Default)]
@@ -529,13 +537,18 @@ impl Scene {
     ) {
         // An implicit grab can still target an offscreen surface.
         self.invalidate_surface_input();
-        for frame in self.frames.values_mut() {
-            frame.dirty = true;
-        }
         if old == new {
             // Internal movement can change individual surface overlaps.
-            self.local_changes |= self.projection_dirty || was_candidate;
+            self.local_changes |= self.projection_dirty
+                || was_candidate
+                || self
+                    .frames
+                    .values()
+                    .any(|frame| frame.synced.contains_key(&id));
             return;
+        }
+        for frame in self.frames.values_mut() {
+            frame.dirty = true;
         }
         let reach = self.reach.get();
         self.reach.set(reach.and_then(|r| r.updated(old, new)));
@@ -596,7 +609,7 @@ impl Scene {
 
     pub(crate) fn attach_output(&mut self, output: &Output, primary: bool) {
         let id = OutputRegistry::id(output);
-        self.outputs.attach(output, primary);
+        self.outputs.attach(output, &id, primary);
         if self.outputs.active.as_ref() == Some(&id) {
             for overlay in self.overlays_mut() {
                 overlay.dirty = true;
@@ -722,8 +735,7 @@ impl Scene {
         output: &Output,
         include_departed: bool,
     ) -> impl Iterator<Item = &Window> {
-        let id = OutputRegistry::id(output);
-        let frame = self.frames.get(&id);
+        let frame = self.output_id(output).and_then(|id| self.frames.get(id));
         let candidates = frame
             .into_iter()
             .flat_map(|frame| frame.candidates.iter().map(|item| item.id));
@@ -738,11 +750,10 @@ impl Scene {
     }
 
     pub(crate) fn period_for(&self, output: &Output) -> Duration {
-        let id = OutputRegistry::id(output);
         self.outputs
             .states
             .iter()
-            .find(|state| state.id == id)
+            .find(|state| &state.output == output)
             .map_or_else(|| self.period(), |state| state.period)
     }
 
@@ -832,22 +843,24 @@ impl Scene {
             return false;
         };
         let root = crate::window::tree_root(surface);
-        let visible = |s: &WlSurface,
-                       _: &smithay::wayland::compositor::SurfaceData,
-                       area: Rectangle<i32, Physical>,
-                       _: Size<f64, Physical>| {
-            (s == surface && state.bounds.overlaps(area)).then_some(())
+        let visible = |clip: Rectangle<i32, Physical>| {
+            move |s: &WlSurface,
+                  _: &smithay::wayland::compositor::SurfaceData,
+                  area: Rectangle<i32, Physical>,
+                  _: Size<f64, Physical>| {
+                (s == surface && clip.overlaps(area)).then_some(())
+            }
         };
         if let Some(id) = self.windows.id_for_surface(&root) {
-            return self.windows.mapped(id)
-                && self
-                    .frames
-                    .get(&state.id)
-                    .and_then(|frame| frame.candidates.iter().find(|candidate| candidate.id == id))
-                    .and_then(|item| {
-                        surfaces::find(self.windows.get(id), item.origin, item.scale, visible)
-                    })
-                    .is_some();
+            let Some(item) = self.frames.get(&state.id).and_then(|f| f.synced.get(&id)) else {
+                return false;
+            };
+            let query = visible(item.clip);
+            return if self.is_active_output(output) && self.overview.visible() {
+                surfaces::find_tree(&root, item.origin, item.scale, query).is_some()
+            } else {
+                surfaces::find(self.windows.get(id), item.origin, item.scale, query).is_some()
+            };
         }
         self.panels_for(output, true)
             .chain(self.panels_for(output, false))
@@ -855,7 +868,7 @@ impl Scene {
                 panel.root() == root.as_ref()
                     && panel
                         .trees(state.scale, |tree, origin| {
-                            surfaces::find_tree(tree, origin, state.scale, visible)
+                            surfaces::find_tree(tree, origin, state.scale, visible(state.bounds))
                         })
                         .is_some()
             })
@@ -917,6 +930,32 @@ impl Scene {
                     .any(|frame| frame.candidates.iter().any(|candidate| candidate.id == id)))
     }
 
+    fn for_each_projection(&self, state: &OutputState, mut visit: impl FnMut(Projection)) {
+        if self.outputs.active.as_ref() == Some(&state.id) && self.overview.visible() {
+            self.for_each_preview(visit);
+            return;
+        }
+        let stack = self
+            .layout
+            .stack_for_output(&state.id)
+            .expect("bound output stack");
+        let view = self.stack_view(&state.id, stack);
+        let right = view + f64::from(state.bounds.size.w) / state.scale;
+        for (id, rect) in self
+            .visible_for(view, right, state, stack)
+            .placements(stack, view)
+        {
+            let entry = self.windows.projected_window(id);
+            if let Some(item) =
+                entry
+                    .geometry
+                    .candidate(id, rect.loc, view, state.scale, state.bounds)
+            {
+                visit(item);
+            }
+        }
+    }
+
     pub(crate) fn render_candidates_for(
         &mut self,
         output: &Output,
@@ -933,7 +972,7 @@ impl Scene {
             .layout
             .stack_for_output(id)
             .expect("bound output stack");
-        let (scale, bounds) = (state.scale, state.bounds);
+        let bounds = state.bounds;
         let rebuild = self.frames.get(id).is_none_or(|frame| frame.dirty);
         if rebuild {
             let frame = self.frames.entry(id.clone()).or_default();
@@ -952,27 +991,10 @@ impl Scene {
                     self.windows.clear_candidate(item.id);
                 }
             }
-            if active && self.overview.visible() {
-                self.for_each_preview(|item| {
-                    self.windows.projected_window(item.id).mark_candidate();
-                    candidates.push(item);
-                });
-            } else {
-                let view = self.stack_view(id, stack);
-                for (window_id, rect) in self
-                    .visible_for(view, view + f64::from(bounds.size.w) / scale, state, stack)
-                    .placements(stack, view)
-                {
-                    let entry = self.windows.projected_window(window_id);
-                    if let Some(item) = entry
-                        .geometry
-                        .candidate(window_id, rect.loc, view, scale, bounds)
-                    {
-                        entry.mark_candidate();
-                        candidates.push(item);
-                    }
-                }
-            }
+            self.for_each_projection(state, |item| {
+                self.windows.projected_window(item.id).mark_candidate();
+                candidates.push(item);
+            });
             departed.retain(|window_id| {
                 !candidates
                     .iter()
@@ -1062,115 +1084,81 @@ impl Scene {
         self.sync_input_popup();
         let all = std::mem::take(&mut self.overlap_dirty);
         let local_changes = std::mem::take(&mut self.local_changes);
-        let outputs = self
-            .outputs
-            .states
-            .iter()
-            .map(|state| state.output.clone())
-            .collect::<Vec<_>>();
-        for output in outputs {
-            self.sync_output_for(&output, all, local_changes);
+        for index in 0..self.outputs.states.len() {
+            let state = &self.outputs.states[index];
+            let output = &state.output;
+            self.layers.sync(
+                output,
+                state.bounds,
+                state.scale,
+                self.fullscreen_for(output),
+            );
+            if self.outputs.active.as_ref() == Some(&state.id) {
+                for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
+                    overlay.sync(output, state.bounds, state.scale);
+                }
+            }
+            if all || local_changes {
+                self.sync_output_for(index, all);
+            }
         }
-        self.windows.clear_overlap_dirty();
     }
 
-    fn sync_output_for(&mut self, output: &Output, all: bool, local_changes: bool) {
-        let id = OutputRegistry::id(output);
-        let Some(state) = self.outputs.states.iter().find(|state| state.id == id) else {
-            return;
-        };
-        let (bounds, scale) = (state.bounds, state.scale);
-        self.layers
-            .sync(output, bounds, scale, self.fullscreen_for(output));
-        if self.outputs.is_active(output) {
-            for overlay in self.cursor.iter_mut().chain(&mut self.icon) {
-                overlay.sync(output, bounds, scale);
+    fn sync_output_for(&mut self, index: usize, all: bool) {
+        let state = &self.outputs.states[index];
+        let (id, output, bounds) = (&state.id, &state.output, state.bounds);
+        let frame = self.frames.get_mut(id).expect("attached output");
+        frame.epoch = !frame.epoch;
+        let epoch = frame.epoch;
+        let mut synced = std::mem::take(&mut frame.synced);
+        let overview = self.outputs.active.as_ref() == Some(id) && self.overview.visible();
+        let mut sync = |item: &Projection| {
+            let window = self.windows.get(item.id);
+            let clip = item.clip(bounds).unwrap_or(bounds);
+            synced.insert(
+                item.id,
+                Overlap {
+                    epoch,
+                    origin: item.origin,
+                    scale: item.scale,
+                    clip,
+                },
+            );
+            if !overview {
+                surfaces::sync(window, item.origin, item.scale, clip, output);
+                return;
             }
-        }
-        let frame_needs_sync = self
-            .frames
-            .get(&id)
-            .is_none_or(|frame| frame.dirty || frame.synced.is_empty());
-        if !all && !local_changes && !frame_needs_sync {
-            return;
-        }
-        let (epoch, previous, force_sync) = {
-            let frame = self.frames.entry(id.clone()).or_default();
-            let force_sync = all || local_changes || frame.synced.is_empty();
-            frame.epoch = !frame.epoch;
-            (frame.epoch, std::mem::take(&mut frame.synced), force_sync)
-        };
-        let mut synced = Vec::new();
-        if self.outputs.is_active(output) && self.overview.visible() {
-            let mut sync = |item: &Projection| {
-                let entry = self.windows.projected_window(item.id);
-                synced.push(item.id);
-                if entry.sync_overlap(&id, epoch, force_sync) {
-                    if let Some(top) = entry.window.toplevel() {
-                        surfaces::sync_tree(
-                            top.wl_surface(),
-                            item.origin,
-                            item.scale,
-                            item.clip(bounds).unwrap_or(bounds),
-                            output,
-                        );
-                    }
-                    for (popup, _) in crate::window::popups(entry.window) {
-                        smithay::desktop::utils::with_surfaces_surface_tree(
-                            popup.wl_surface(),
-                            |s, _| output.leave(s),
-                        );
-                    }
-                }
-            };
-            if self.projection_dirty {
-                self.for_each_preview(|item| sync(&item));
-            } else if let Some(frame) = self.active_frame() {
-                frame.candidates.iter().for_each(sync);
+            if let Some(top) = window.toplevel() {
+                surfaces::sync_tree(top.wl_surface(), item.origin, item.scale, clip, output);
             }
+            for (popup, _) in crate::window::popups(window) {
+                smithay::desktop::utils::with_surfaces_surface_tree(popup.wl_surface(), |s, _| {
+                    output.leave(s)
+                });
+            }
+        };
+        if frame.dirty {
+            self.for_each_projection(state, |item| sync(&item));
         } else {
-            let stack = self
-                .layout
-                .stack_for_output(&id)
-                .expect("bound output stack");
-            let view = self.stack_view(&id, stack);
-            let visible =
-                self.visible_for(view, view + f64::from(bounds.size.w) / scale, state, stack);
-            for (window_id, rect) in visible.placements(stack, view) {
-                let entry = self.windows.projected_window(window_id);
-                synced.push(window_id);
-                if !entry.sync_overlap(&id, epoch, force_sync) {
-                    continue;
-                }
-                let root = entry.geometry.root(rect.loc, view);
-                surfaces::sync(
-                    entry.window,
-                    root.to_physical_precise_round(scale),
-                    scale,
-                    bounds,
-                    output,
-                );
-            }
+            frame.candidates.iter().for_each(sync);
         }
-        for window_id in previous {
-            if let Some(window) = self.windows.departed_candidate(window_id, &id, epoch) {
-                window.with_surfaces(|surface, _| output.leave(surface));
+        synced.retain(|&window_id, item| {
+            if item.epoch == epoch {
+                return true;
             }
-        }
-        self.frames.get_mut(&id).expect("frame state").synced = synced;
+            self.windows
+                .get(window_id)
+                .with_surfaces(|surface, _| output.leave(surface));
+            false
+        });
+        self.frames.get_mut(id).expect("frame state").synced = synced;
         if all {
             output.cleanup();
         }
     }
 
     pub fn leave(&mut self, id: WindowId) {
-        let outputs = self
-            .outputs
-            .states
-            .iter()
-            .map(|state| state.output.clone())
-            .collect::<Vec<_>>();
-        for output in outputs {
+        for output in self.outputs() {
             self.windows
                 .get(id)
                 .with_surfaces(|surface, _| output.leave(surface));
@@ -1178,7 +1166,7 @@ impl Scene {
         for frame in self.frames.values_mut() {
             frame.candidates.retain(|item| item.id != id);
             frame.departed.retain(|item| *item != id);
-            frame.synced.retain(|item| *item != id);
+            frame.synced.remove(&id);
         }
     }
 
@@ -1208,7 +1196,7 @@ impl Scene {
                     self.windows.clear_candidate(item.id);
                 }
             }
-            for window_id in frame.synced {
+            for window_id in frame.synced.into_keys() {
                 self.windows
                     .get(window_id)
                     .with_surfaces(|surface, _| output.leave(surface));
