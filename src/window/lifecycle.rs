@@ -140,7 +140,11 @@ impl WindowState {
         true
     }
 
-    fn commit(&mut self, layout: &crate::layout::LayoutState) {
+    fn commit(
+        &mut self,
+        layout: &crate::layout::LayoutState,
+        opening: &crate::config::windows::OpenPolicy,
+    ) {
         let toplevel = self.toplevel();
         let surface = toplevel.wl_surface();
         let buffered =
@@ -149,15 +153,38 @@ impl WindowState {
             || toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
-                let size = if self.modes.active() {
-                    self.modes.size(layout)
+                let modes = self.modes.opening(opening);
+                let size = if modes.active() {
+                    modes.size(layout)
+                } else if opening.width.is_some() || opening.height.is_some() {
+                    let base = layout.new_window_size(self.limits).unwrap_or_default();
+                    let bound = |value: i32, min: i32, max: i32| {
+                        value
+                            .max(min.max(1))
+                            .min(if max > 0 { max } else { i32::MAX })
+                    };
+                    Some(
+                        (
+                            bound(
+                                opening.width.map_or(base.w, |v| v as i32),
+                                self.limits.min.w,
+                                self.limits.max.w,
+                            ),
+                            bound(
+                                opening.height.map_or(base.h, |v| v as i32),
+                                self.limits.min.h,
+                                self.limits.max.h,
+                            ),
+                        )
+                            .into(),
+                    )
                 } else if toplevel.parent().is_some() {
                     None
                 } else {
                     layout.new_window_size(self.limits)
                 };
                 toplevel.with_pending_state(|state| {
-                    self.modes.apply(state);
+                    modes.apply(state);
                     state.states.unset(xdg_toplevel::State::Resizing);
                     state.size = size;
                 });
@@ -216,14 +243,15 @@ impl Nagi {
         let was_mapped = matches!(window.mapping, Mapping::Mapped);
         // A dialog belongs to its parent, even on a parked workspace. Recheck
         // at map time: a connector or the parent may have left since configure.
-        let (parent, output) = if was_mapped {
-            (None, None)
+        let (parent, output, policy) = if was_mapped {
+            (None, None, Default::default())
         } else {
             let parent = window
                 .toplevel()
                 .parent()
                 .and_then(|s| registry.id_for_surface(&s))
                 .filter(|&parent| registry.mapped(parent));
+            let policy = registry.opening(id);
             let output = if let Some(parent) = parent {
                 self.scene.layout.output_for_window(parent).cloned()
             } else {
@@ -232,8 +260,16 @@ impl Nagi {
                     .as_ref()
                     .filter(|id| self.scene.layout.stack_for_output(id).is_some())
                     .cloned()
+                    .or_else(|| {
+                        let name = policy.output.as_deref()?;
+                        self.scene
+                            .outputs()
+                            .filter_map(|out| self.scene.output_id(out))
+                            .find(|id| id.0.as_ref() == name)
+                            .cloned()
+                    })
             };
-            (parent, output)
+            (parent, output, policy)
         };
         let state = self
             .scene
@@ -248,9 +284,9 @@ impl Nagi {
         if let Some(output) = &output {
             self.scene
                 .layout
-                .with_output(output, |layout| state.commit(layout));
+                .with_output(output, |layout| state.commit(layout, &policy));
         } else {
-            state.commit(&self.scene.layout);
+            state.commit(&self.scene.layout, &policy);
         }
         if let Some(output) = callback_output {
             return WindowCommit::Callbacks(output);
@@ -273,13 +309,16 @@ impl Nagi {
             if mapped {
                 let windows = &mut self.scene.windows;
                 let layout = &mut self.scene.layout;
-                let mut place = |layout: &mut crate::layout::LayoutState| {
-                    if let Some(parent) = parent {
-                        let size = windows.windows[&id].geometry.unwrap().visual.size.to_f64();
-                        layout.insert_floating(id, limits, size, parent);
-                    } else {
-                        layout.insert_window(id, limits);
+                let place = |layout: &mut crate::layout::LayoutState| {
+                    if parent.is_none()
+                        && let Some(index) = policy.workspace
+                    {
+                        layout.switch_workspace(
+                            crate::layout::WorkspaceTarget::Index(index),
+                            crate::layout::Transfer::Focus,
+                        );
                     }
+                    windows.place_window(layout, id, parent, limits, policy);
                     windows.refresh_policy(id, layout.is_floating(id));
                     // Constraints and output dimensions may have changed since
                     // the initial configure. Hidden dialogs resize on entry.

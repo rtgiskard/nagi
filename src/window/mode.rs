@@ -33,6 +33,12 @@ impl Modes {
         }
     }
 
+    pub(super) fn opening(mut self, policy: &crate::config::windows::OpenPolicy) -> Self {
+        self.maximized = policy.maximized.unwrap_or(self.maximized);
+        self.fullscreen = policy.fullscreen.unwrap_or(self.fullscreen);
+        self
+    }
+
     fn change(&mut self, mode: Mode, enable: Option<bool>) {
         let flag = match mode {
             Mode::Maximize => &mut self.maximized,

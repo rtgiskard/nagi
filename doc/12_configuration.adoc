@@ -220,6 +220,41 @@ link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
   specify. For example, a rule can change a border's color without changing
   its width or enabling it.
 
+=== Opening
+
+A rule may set one-time placement and presentation defaults in an `open` group.
+These settings are applied when the window first maps; later changes by the
+client or a shortcut are not overwritten. Parent/child windows remain floating
+according to their protocol relationship, which takes precedence over these
+settings. If several rules match, later rules override values they specify.
+
+[source,kdl]
+----
+windows {
+    rule {
+        match app-id="^foot$"
+        open {
+            floating #true
+            width 900
+            height 640
+            tags "terminal" "work"
+            workspace 2
+            output "DP-1"
+        }
+    }
+    rule { match app-id="^mpv$"; open { fullscreen #true; } }
+}
+----
+
+`floating`, `maximized` and `fullscreen` accept `#true` or `#false`.
+`width` and `height` are positive logical pixels, subject to layout and client
+limits. `workspace` is a one-based index. Unreachable indices leave the current
+workspace selected. `output` names the connector where the window is opened;
+if it is unavailable, the current output is used. `tags` supplies the initial
+ordered labels (each label may occur only once). Opening tags are independent
+of the live appearance rules and can subsequently be changed by bindings or
+IPC.
+
 === Appearance
 
 `opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each

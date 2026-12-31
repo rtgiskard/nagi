@@ -65,6 +65,16 @@ impl LayoutState {
         }
     }
 
+    pub(crate) fn insert_floating_root(
+        &mut self,
+        id: WindowId,
+        limits: Limits,
+        size: Size<f64, Logical>,
+    ) {
+        let item = Floating::new(Tile::new(id, limits), size, self.work_area());
+        self.workspace_mut().raise_float(item);
+    }
+
     // The caller already has the selected id. Only a surviving stack needs
     // reconfiguration in addition to the window changing layers.
     pub(crate) fn toggle_floating(&mut self) -> Option<usize> {

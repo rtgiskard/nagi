@@ -32,6 +32,18 @@ pub(crate) struct WindowMatch<'a> {
     pub tags: &'a [Tag],
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OpenPolicy {
+    pub floating: Option<bool>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub maximized: Option<bool>,
+    pub fullscreen: Option<bool>,
+    pub tags: Vec<Tag>,
+    pub workspace: Option<std::num::NonZeroUsize>,
+    pub output: Option<String>,
+}
+
 /// Normalized RGBA with straight (not premultiplied) alpha.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct WindowColor(pub [f32; 4]);
@@ -195,6 +207,41 @@ impl Windows {
         policy
     }
 
+    pub(crate) fn opening(&self, window: WindowMatch<'_>) -> OpenPolicy {
+        let mut open = OpenPolicy::default();
+        for rule in &self.rules {
+            if !rule.applies(&window) {
+                continue;
+            }
+            let source = &rule.open;
+            if source.floating.is_some() {
+                open.floating = source.floating;
+            }
+            if source.width.is_some() {
+                open.width = source.width;
+            }
+            if source.height.is_some() {
+                open.height = source.height;
+            }
+            if source.maximized.is_some() {
+                open.maximized = source.maximized;
+            }
+            if source.fullscreen.is_some() {
+                open.fullscreen = source.fullscreen;
+            }
+            if !source.tags.is_empty() {
+                open.tags = source.tags.clone();
+            }
+            if source.workspace.is_some() {
+                open.workspace = source.workspace;
+            }
+            if source.output.is_some() {
+                open.output = source.output.clone();
+            }
+        }
+        open
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
@@ -274,6 +321,7 @@ struct Rule {
     border: Option<BorderRule>,
     focus_ring: Option<FocusRingRule>,
     shadow: Option<ShadowRule>,
+    open: OpenPolicy,
 }
 
 impl Rule {
@@ -321,6 +369,7 @@ impl Rule {
                 "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
                 "clip-to-geometry" => rule.clip_to_geometry = Some(item.switch()?),
                 "border" | "focus-ring" | "shadow" => rule.decoration(decoder, item)?,
+                "open" => rule.open(decoder, item)?,
                 _ => return Err(item.unknown()),
             }
             Ok(())
@@ -329,6 +378,65 @@ impl Rule {
             return Err(setting.invalid("`rule` requires a window property"));
         }
         Ok(rule)
+    }
+
+    fn open(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+        let nodes = setting.group()?;
+        if nodes.is_empty() {
+            return Err(setting.invalid("expected an opening setting"));
+        }
+        decoder.visit(nodes, |_, item| {
+            match item.name() {
+                "floating" => self.open.floating = Some(item.switch()?),
+                "maximized" => self.open.maximized = Some(item.switch()?),
+                "fullscreen" => self.open.fullscreen = Some(item.switch()?),
+                "width" | "height" => {
+                    let pixels = item.integer(100_000u32)?;
+                    if pixels == 0 {
+                        return Err(item.invalid("opening size must be positive"));
+                    }
+                    if item.name() == "width" {
+                        self.open.width = Some(pixels);
+                    } else {
+                        self.open.height = Some(pixels);
+                    }
+                }
+                "workspace" => {
+                    let value = item.integer(usize::MAX as u64)? as usize;
+                    self.open.workspace = Some(
+                        std::num::NonZeroUsize::new(value)
+                            .ok_or_else(|| item.invalid("workspace must be at least 1"))?,
+                    );
+                }
+                "output" => {
+                    let name = item.text()?;
+                    if name.is_empty() {
+                        return Err(item.invalid("expected a connector name"));
+                    }
+                    self.open.output = Some(name.to_owned());
+                }
+                "tags" => {
+                    let mut tags = Vec::new();
+                    for word in item.words()? {
+                        let tag = word?.parse().map_err(|msg| error(item.span(), msg))?;
+                        if tags.len() == 64 {
+                            return Err(item.invalid("expected at most 64 opening tags"));
+                        }
+                        if tags.contains(&tag) || self.open.tags.contains(&tag) {
+                            return Err(item.invalid("duplicate opening tag"));
+                        }
+                        tags.push(tag);
+                    }
+                    if tags.is_empty() {
+                        return Err(item.invalid("expected at least one tag"));
+                    }
+                    self.open.tags.extend(tags);
+                }
+                _ => return Err(item.unknown()),
+            }
+            Ok(())
+        });
+        Ok(())
     }
 
     fn decoration(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
@@ -974,6 +1082,49 @@ mod tests {
     }
 
     #[test]
+    fn opening_settings_merge_in_rule_order() {
+        let windows = Config::parse(
+            r#"windows {
+                rule { match app-id="^term$"; open { floating #true; width 800; tags "one" "two"; workspace 2; } }
+                rule { match app-id="^term$"; open { height 600; floating #false; output "DP-1"; } }
+            }"#.into(),
+        )
+        .unwrap()
+        .windows;
+        let open = windows.opening(WindowMatch {
+            app_id: Some("term"),
+            ..Default::default()
+        });
+        assert_eq!(open.floating, Some(false));
+        assert_eq!(open.width, Some(800));
+        assert_eq!(open.height, Some(600));
+        assert_eq!(
+            open.tags,
+            vec!["one".parse().unwrap(), "two".parse().unwrap()]
+        );
+        assert_eq!(open.workspace.map(|n| n.get()), Some(2));
+        assert_eq!(open.output.as_deref(), Some("DP-1"));
+    }
+
+    #[test]
+    fn opening_width_survives_mapping_but_not_a_later_user_resize() {
+        use crate::{layout::Resize, protocol::ime::tests::Server};
+        let (mut server, mut app, _) = Server::new();
+        server.nagi.scene.windows.rules =
+            Config::parse("windows { rule { open { width 310; } } }".into())
+                .unwrap()
+                .windows;
+        let surface = app.editor(&mut server);
+        let layout = &mut server.nagi.scene.layout;
+        let id = layout.focused_window().unwrap();
+        assert_eq!(layout.target_size(id).unwrap().w, 310);
+        assert!(layout.resize_focused(Resize::SetWidth(420)));
+        surface.commit();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.scene.layout.target_size(id).unwrap().w, 420);
+    }
+
+    #[test]
     fn rejects_invalid_window_rules() {
         for body in [
             "",
@@ -983,6 +1134,11 @@ mod tests {
             "rule { prefer-no-csd; opacity 1; }",
             "rule {}",
             "rule bad { opacity 1; }",
+            "rule { open { width 0; } }",
+            "rule { open { width 10; width 20; } }",
+            "rule { open { height 0; } }",
+            "rule { open { workspace 0; } }",
+            "rule { open { tags a a; } }",
             "rule { match tag=a; }",
             "rule { opacity 1; opacity 0; }",
             "rule { corner-radius 1; corner-radius 0; }",

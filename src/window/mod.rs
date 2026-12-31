@@ -283,6 +283,67 @@ impl WindowRegistry {
         true
     }
 
+    pub(crate) fn opening(&self, id: WindowId) -> crate::config::windows::OpenPolicy {
+        if self.rules.is_empty() {
+            return Default::default();
+        }
+        let state = &self.windows[&id];
+        let window = crate::config::windows::WindowMatch {
+            floating: false,
+            tags: &state.tags,
+            ..Default::default()
+        };
+        with_states(state.toplevel().wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .expect("xdg toplevel data")
+                .lock()
+                .unwrap();
+            self.rules.opening(crate::config::windows::WindowMatch {
+                app_id: role.app_id.as_deref(),
+                title: role.title.as_deref(),
+                ..window
+            })
+        })
+    }
+
+    pub(crate) fn place_window(
+        &mut self,
+        layout: &mut crate::layout::LayoutState,
+        id: WindowId,
+        parent: Option<WindowId>,
+        limits: crate::layout::Limits,
+        policy: crate::config::windows::OpenPolicy,
+    ) {
+        let state = self.windows.get_mut(&id).expect("registered window");
+        state.modes = state.modes.opening(&policy);
+        if !policy.tags.is_empty() {
+            state.tags = policy.tags;
+        }
+        if parent.is_some() || policy.floating == Some(true) {
+            let fallback = state.geometry.unwrap().visual.size.to_f64();
+            let size = (
+                policy.width.map_or(fallback.w, f64::from),
+                policy.height.map_or(fallback.h, f64::from),
+            )
+                .into();
+            if let Some(parent) = parent {
+                layout.insert_floating(id, limits, size, parent);
+            } else {
+                layout.insert_floating_root(id, limits, size);
+            }
+        } else {
+            layout.insert_window(id, limits);
+            if let Some(width) = policy.width {
+                layout.resize_focused(crate::layout::Resize::SetWidth(width as i32));
+            }
+            if let Some(height) = policy.height {
+                layout.resize_focused(crate::layout::Resize::SetHeight(height as i32));
+            }
+        }
+    }
+
     pub(crate) fn render_window(
         &self,
         id: WindowId,
