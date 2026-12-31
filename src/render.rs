@@ -268,8 +268,16 @@ pub(crate) fn append_scene(
                 1.0,
             );
         }
-        if !overview && let Some((root, origin)) = scene.input_popup_tree() {
-            append_tree(renderer, elements, root, origin, scale, 1.0);
+        if let Some((root, origin)) = scene.input_popup_tree() {
+            if scene.input_popup_private() {
+                import_tree(renderer, root, origin, scale, 1., |element, _, _| {
+                    elements.push(FrameElement::Private(PrivateElement::Surface(
+                        element.into(),
+                    )));
+                });
+            } else {
+                append_tree(renderer, elements, root, origin, scale, 1.0);
+            }
         }
     }
     for panel in scene.panels_for(output, true) {

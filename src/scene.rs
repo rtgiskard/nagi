@@ -1181,11 +1181,13 @@ impl Scene {
         {
             return None;
         }
+        let upper = self
+            .input_popup_hit(position)
+            .or_else(|| self.panel_hit(true, position));
         if self.overview.visible() {
-            return self.panel_hit(true, position);
+            return upper;
         }
-        self.input_popup_hit(position)
-            .or_else(|| self.panel_hit(true, position))
+        upper
             .or_else(|| self.window_hit(state, position))
             .or_else(|| self.panel_hit(false, position))
     }

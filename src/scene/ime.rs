@@ -109,13 +109,33 @@ impl Scene {
         }
     }
 
+    pub(crate) fn input_popup_private(&self) -> bool {
+        let Some(parent) = self.input_popup_role().and_then(PopupSurface::get_parent) else {
+            return false;
+        };
+        let root = crate::window::tree_root(&parent.surface);
+        self.layers
+            .mapped()
+            .any(|panel| panel.root() == root.as_ref() && panel.policy().block_out_from_capture)
+    }
+
     pub(crate) fn input_popup_tree(&self) -> Option<(&WlSurface, Pixel)> {
         let popup = self.input_popup.as_ref()?;
         let size = popup.view?.dst;
-        if popup.synced_epoch == Some(self.geometry_epoch) {
+        let cached = popup.synced_epoch == Some(self.geometry_epoch);
+        if cached && !self.overview.visible() {
             return Some((popup.role.wl_surface(), popup.synced?));
         }
         let parent = &popup.role.get_parent()?.surface;
+        if self.overview.visible() {
+            let launcher = self.overview.launcher.as_ref()?;
+            if crate::window::tree_root(parent).as_ref() != launcher {
+                return None;
+            }
+            if cached {
+                return Some((popup.role.wl_surface(), popup.synced?));
+            }
+        }
         let mapping = self.surface_mapping(parent)?;
         let rect = popup.caret.to_f64();
         let start = mapping.global(rect.loc);

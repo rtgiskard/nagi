@@ -1405,6 +1405,106 @@ fn physical_and_returned_keys_release_once_in_either_teardown_order() {
 }
 
 #[test]
+fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
+    use smithay::backend::input::{KeyState, Keycode};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+
+    let (mut server, mut app, mut ime) = Server::new();
+    server.nagi.scene.layer_rules = Config::for_test(
+        r#"layers {
+            rule { match namespace="^launcher$"; focus-on-type-in-overview; block-out-from "capture"; }
+        }"#,
+    )
+    .layers;
+    let q = ime.queue.handle();
+    let (method, _keyboard) = ime.input_method();
+    let popup = ime
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    method.get_input_popup_surface(&popup, &q, ());
+    popup.attach(Some(&ime.buffer()), 0, 0);
+    popup.commit();
+    ime.sync(&mut server);
+
+    let q = app.queue.handle();
+    let text = app
+        .bind::<ZwpTextInputManagerV3>()
+        .get_text_input(&app.bind(), &q, ());
+    let enable = |app: &mut Peer, server: &mut Server| {
+        text.enable();
+        text.set_cursor_rectangle(12, 8, 0, 16);
+        text.commit();
+        app.sync(server);
+    };
+    app.editor(&mut server);
+    enable(&mut app, &mut server);
+    let candidate = server.nagi.scene.input_popup_tree().unwrap().0.clone();
+    assert!(!server.nagi.scene.input_popup_private());
+
+    let launcher = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let panel = app.bind::<ZwlrLayerShellV1>().get_layer_surface(
+        &launcher,
+        None,
+        Layer::Top,
+        "launcher".into(),
+        &q,
+        (),
+    );
+    panel.set_size(128, 64);
+    panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    launcher.commit();
+    app.sync(&mut server);
+    launcher.attach(Some(&app.buffer()), 0, 0);
+    launcher.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.set_overview(Some(true)));
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+    for state in [KeyState::Pressed, KeyState::Released] {
+        server
+            .nagi
+            .process_keyboard_event(Keycode::from(38u32), state, InputTime::now());
+    }
+    app.sync(&mut server);
+    enable(&mut app, &mut server);
+    server.nagi.scene.sync_outputs();
+    let scene = &server.nagi.scene;
+    let (surface, origin) = scene.input_popup_tree().unwrap();
+    assert_eq!(surface, &candidate);
+    assert!(scene.input_popup_private());
+    let point = (origin + smithay::utils::Point::from((3, 3)))
+        .to_f64()
+        .to_logical(1.25);
+    let hit = scene.hit(point).unwrap();
+    assert_eq!(hit.surface, candidate);
+    assert!(hit.target.is_none());
+
+    let finish = |server: &mut Server| {
+        server
+            .nagi
+            .scene
+            .overview
+            .advance(Instant::now() + Duration::from_secs(1));
+        server.nagi.scene.invalidate_active_layout();
+    };
+    finish(&mut server);
+    assert!(server.nagi.set_overview(Some(false)));
+    app.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_role().is_none());
+    assert!(!server.nagi.scene.input_popup_private());
+    enable(&mut app, &mut server);
+    assert!(server.nagi.scene.input_popup_role().is_some());
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+    finish(&mut server);
+    assert_eq!(server.nagi.scene.input_popup_tree().unwrap().0, &candidate);
+    assert!(!server.nagi.scene.input_popup_private());
+}
+
+#[test]
 fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
     let (mut server, mut app, mut ime) = Server::new();
     let q = ime.queue.handle();
