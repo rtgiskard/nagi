@@ -163,15 +163,15 @@ impl View {
         if initial || old.is_some() != head.current.is_some() {
             self.resource.enabled(head.current.is_some().into());
         }
+        let adaptive_sync = head.current.is_some_and(|s| s.adaptive_sync);
         if self.resource.version() >= 4
-            && (initial || old.map(|o| o.adaptive_sync) != head.current.map(|o| o.adaptive_sync))
+            && (initial || old.is_some_and(|s| s.adaptive_sync) != adaptive_sync)
         {
-            self.resource
-                .adaptive_sync(if head.current.is_some_and(|s| s.adaptive_sync) {
-                    AdaptiveSyncState::Enabled
-                } else {
-                    AdaptiveSyncState::Disabled
-                });
+            self.resource.adaptive_sync(if adaptive_sync {
+                AdaptiveSyncState::Enabled
+            } else {
+                AdaptiveSyncState::Disabled
+            });
         }
         let Some(current) = head.current else { return };
         if old.is_none_or(|s| s.mode != current.mode)
@@ -451,27 +451,27 @@ impl Draft {
             return Err(Rejection::Incomplete);
         }
         let mut plan = vec![None; outputs.heads.len()];
+        let mut supported = true;
         for (id, change) in &self.entries {
             let view = binding
                 .views
                 .iter()
                 .find(|v| v.resource.id() == *id)
                 .ok_or(Rejection::Stale)?;
-            let index = outputs
-                .heads
-                .iter()
-                .position(|h| h.name == view.name)
-                .unwrap();
-            if let Some(change) = change {
+            // A retired head cancels the whole draft, regardless of which
+            // head the client configured first. Keep checking identities.
+            if supported && let Some(change) = change {
+                let index = outputs
+                    .heads
+                    .iter()
+                    .position(|h| h.name == view.name)
+                    .unwrap();
                 let delta = change.data::<ChangeData>().unwrap().delta.lock().unwrap();
-                plan[index] = Some(
-                    delta
-                        .resolve(&outputs.heads[index])
-                        .ok_or(Rejection::Unsupported)?,
-                );
+                plan[index] = delta.resolve(&outputs.heads[index]);
+                supported = plan[index].is_some();
             }
         }
-        Ok(plan)
+        supported.then_some(plan).ok_or(Rejection::Unsupported)
     }
 }
 
@@ -754,6 +754,7 @@ mod tests {
         head: Option<ClientHead>,
         serials: Vec<u32>,
         enabled: Vec<i32>,
+        adaptive_sync: Vec<WEnum<output::AdaptiveSyncState>>,
         finished: bool,
         removed_modes: usize,
         results: Vec<&'static str>,
@@ -812,8 +813,11 @@ mod tests {
         ) {
             match event {
                 output::Event::Enabled { enabled } => state.enabled.push(enabled),
+                output::Event::AdaptiveSync { state: value } => state.adaptive_sync.push(value),
                 output::Event::Finished => {
-                    head.release();
+                    if head.version() >= 3 {
+                        head.release();
+                    }
                     state.head = None;
                 }
                 _ => (),
@@ -831,7 +835,9 @@ mod tests {
             _: &QueueHandle<Self>,
         ) {
             if let timing::Event::Finished = event {
-                mode.release();
+                if mode.version() >= 3 {
+                    mode.release();
+                }
                 state.removed_modes += 1;
             }
         }
@@ -855,9 +861,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unplug_cancels_an_inflight_change_and_finishes_modes_on_the_wire() {
-        let mut display = Display::new().unwrap();
+    struct Wire {
+        state: Nagi,
+        client: Events,
+        display: Display<Nagi>,
+        conn: Connection,
+        queue: wayland_client::EventQueue<Events>,
+        q: QueueHandle<Events>,
+    }
+
+    impl Wire {
+        fn sync(&mut self) {
+            self.conn.display().sync(&self.q, ());
+            self.conn.flush().unwrap();
+            self.display.dispatch_clients(&mut self.state).unwrap();
+            self.display.flush_clients().unwrap();
+            self.queue.prepare_read().unwrap().read().unwrap();
+            self.queue.dispatch_pending(&mut self.client).unwrap();
+        }
+
+        fn publish(&mut self, heads: Vec<Head>) {
+            self.state
+                .output_management
+                .publish(&self.state.display_handle, heads);
+        }
+    }
+
+    fn connect(version: u32, head: Head) -> (Wire, ClientManager) {
+        let display = Display::new().unwrap();
         let dh = display.handle();
         let events = EventLoop::try_new().unwrap();
         let mut state = Nagi::with_display(
@@ -868,62 +899,132 @@ mod tests {
         )
         .unwrap();
         register(&dh);
-        let mut head = panel();
-        state.output_management.publish(&dh, vec![head.clone()]);
+        state.output_management.publish(&dh, vec![head]);
         let (server, socket) = UnixStream::pair().unwrap();
         display
             .handle()
             .insert_client(server, Arc::new(crate::protocol::ClientState::default()))
             .unwrap();
         let conn = Connection::from_socket(socket).unwrap();
-        let mut queue = conn.new_event_queue();
+        let queue = conn.new_event_queue();
         let q = queue.handle();
         let registry = conn.display().get_registry(&q, ());
-        let mut client = Events::default();
-        let mut sync = |state: &mut Nagi, client: &mut Events| {
-            conn.display().sync(&q, ());
-            conn.flush().unwrap();
-            display.dispatch_clients(state).unwrap();
-            display.flush_clients().unwrap();
-            queue.prepare_read().unwrap().read().unwrap();
-            queue.dispatch_pending(client).unwrap();
+        let mut wire = Wire {
+            state,
+            client: Events::default(),
+            display,
+            conn,
+            queue,
+            q,
         };
-        sync(&mut state, &mut client);
-        let manager: ClientManager = registry.bind(client.global.unwrap(), 4, &q, ());
-        sync(&mut state, &mut client);
-        let resource = client.head.clone().unwrap();
-        let unsupported = manager.create_configuration(client.serials[0], &q, ());
+        wire.sync();
+        let manager = registry.bind(wire.client.global.unwrap(), version, &wire.q, ());
+        wire.sync();
+        (wire, manager)
+    }
+
+    #[test]
+    fn retired_head_cancels_even_if_another_head_requests_an_unsupported_mode_first() {
+        let head = panel();
+        // Older clients have no release request: the old object is still
+        // addressable, even after a new panel takes the same connector name.
+        let (mut wire, manager) = connect(2, head.clone());
+        let first = wire.client.head.clone().unwrap();
+        let mut second = panel();
+        second.name = "DP-2".into();
+        second.connector = 10;
+        wire.publish(vec![head.clone(), second.clone()]);
+        wire.sync();
+        let retired = wire.client.head.clone().unwrap();
+        second.size = (500, 300);
+        wire.publish(vec![head, second]);
+        wire.sync();
+        let replacement = wire.client.head.as_ref().unwrap();
+        assert_ne!(replacement, &retired);
+        let serial = *wire.client.serials.last().unwrap();
+        let submit = |other: &ClientHead, disable_first| {
+            let draft = manager.create_configuration(serial, &wire.q, ());
+            if disable_first {
+                draft.disable_head(other);
+            }
+            draft
+                .enable_head(&first, &wire.q, ())
+                .set_custom_mode(1000, 1000, 0);
+            if !disable_first {
+                draft.disable_head(other);
+            }
+            draft.test();
+            draft
+        };
+        let drafts = [
+            submit(&retired, false),
+            submit(&retired, true),
+            submit(replacement, false),
+        ];
+        wire.sync();
+        assert_eq!(wire.client.results, ["cancelled", "cancelled", "failed"]);
+        for draft in drafts {
+            draft.destroy();
+        }
+    }
+
+    #[test]
+    fn enabling_a_fixed_rate_head_does_not_resend_disabled_adaptive_sync() {
+        use output::AdaptiveSyncState::{Disabled, Enabled};
+        let mut head = panel();
+        head.vrr_capable = true;
+        let (mut wire, _manager) = connect(4, head.clone());
+        head.current = Some(head.defaults);
+        wire.publish(vec![head.clone()]);
+        head.current.as_mut().unwrap().adaptive_sync = true;
+        wire.publish(vec![head.clone()]);
+        head.current = None;
+        wire.publish(vec![head]);
+        wire.sync();
+        assert_eq!(wire.client.enabled, [0, 1, 0]);
+        assert_eq!(
+            wire.client.adaptive_sync,
+            [Disabled, Enabled, Disabled].map(WEnum::Value)
+        );
+    }
+
+    #[test]
+    fn unplug_cancels_an_inflight_change_and_finishes_modes_on_the_wire() {
+        let mut head = panel();
+        let (mut wire, manager) = connect(4, head.clone());
+        let resource = wire.client.head.clone().unwrap();
+        let unsupported = manager.create_configuration(wire.client.serials[0], &wire.q, ());
         unsupported
-            .enable_head(&resource, &q, ())
+            .enable_head(&resource, &wire.q, ())
             .set_custom_mode(1000, 1000, 0);
         unsupported.test();
-        sync(&mut state, &mut client);
+        wire.sync();
         unsupported.destroy();
-        assert_eq!(client.results, ["failed"]);
-        assert_eq!(client.enabled, [0]);
+        assert_eq!(wire.client.results, ["failed"]);
+        assert_eq!(wire.client.enabled, [0]);
         head.current = Some(head.defaults);
-        state.output_management.publish(&dh, vec![head.clone()]);
-        state.output_management.publish(&dh, vec![head]);
-        sync(&mut state, &mut client);
-        assert_eq!(client.head.as_ref(), Some(&resource));
-        assert_eq!(client.enabled, [0, 1]);
-        assert_eq!(client.serials.len(), 2);
-        assert_ne!(client.serials[0], client.serials[1]);
-        let pending = manager.create_configuration(client.serials[1], &q, ());
-        pending.enable_head(&resource, &q, ()).set_scale(1.5);
-        sync(&mut state, &mut client);
-        state.output_management.publish(&dh, vec![]);
+        wire.publish(vec![head.clone()]);
+        wire.publish(vec![head]);
+        wire.sync();
+        assert_eq!(wire.client.head.as_ref(), Some(&resource));
+        assert_eq!(wire.client.enabled, [0, 1]);
+        assert_eq!(wire.client.serials.len(), 2);
+        assert_ne!(wire.client.serials[0], wire.client.serials[1]);
+        let pending = manager.create_configuration(wire.client.serials[1], &wire.q, ());
+        pending.enable_head(&resource, &wire.q, ()).set_scale(1.5);
+        wire.sync();
+        wire.publish(vec![]);
         pending.apply();
-        sync(&mut state, &mut client);
-        assert_eq!(client.results, ["failed", "cancelled"]);
-        assert!(client.head.is_none());
-        assert_eq!(client.removed_modes, 2);
+        wire.sync();
+        assert_eq!(wire.client.results, ["failed", "cancelled"]);
+        assert!(wire.client.head.is_none());
+        assert_eq!(wire.client.removed_modes, 2);
         pending.destroy();
         manager.stop();
-        sync(&mut state, &mut client);
-        assert!(client.finished);
-        state.output_management.publish(&dh, vec![panel()]);
-        sync(&mut state, &mut client);
-        assert!(client.head.is_none());
+        wire.sync();
+        assert!(wire.client.finished);
+        wire.publish(vec![panel()]);
+        wire.sync();
+        assert!(wire.client.head.is_none());
     }
 }
