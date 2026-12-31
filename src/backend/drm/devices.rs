@@ -134,11 +134,7 @@ enum AbsoluteDevice {
 }
 
 impl Nagi {
-    fn project_absolute(
-        &self,
-        event: &impl AbsolutePositionEvent<Libinput>,
-        device: AbsoluteDevice,
-    ) -> Option<Point<f64, Logical>> {
+    fn absolute_target(&self, device: AbsoluteDevice) -> Option<&super::monitor::Target> {
         let Some(crate::backend::Backend::Drm(direct)) = &self.backend else {
             return None;
         };
@@ -149,9 +145,17 @@ impl Nagi {
             AbsoluteDevice::Touch => direct.config.input.touch.map_to_output.as_deref(),
             AbsoluteDevice::Tablet => direct.config.input.tablet.absolute.map_to_output.as_deref(),
         };
-        if mapping.is_some_and(|name| !target.matches(name)) {
-            return None;
-        }
+        mapping
+            .is_none_or(|name| target.matches(name))
+            .then_some(target)
+    }
+
+    fn project_absolute(
+        &self,
+        event: &impl AbsolutePositionEvent<Libinput>,
+        device: AbsoluteDevice,
+    ) -> Option<Point<f64, Logical>> {
+        let target = self.absolute_target(device)?;
         let (w, h) = target.mode.size();
         let size = Size::from((i32::from(w), i32::from(h)));
         Some(project(
@@ -178,6 +182,14 @@ fn project(
 
 impl Nagi {
     pub(crate) fn reload_devices(&mut self) {
+        // Changing only map-to-output doesn't reconfigure the monitor or
+        // remove the device. End contacts before their motion is filtered.
+        if self.absolute_target(AbsoluteDevice::Tablet).is_none() {
+            self.direct().update_tablets(|tablets, _| tablets.cancel());
+        }
+        if self.absolute_target(AbsoluteDevice::Touch).is_none() {
+            self.cancel_touch();
+        }
         let devices = std::mem::take(&mut self.direct().devices.configured);
         for device in &devices {
             let enabled = !self.direct().devices.disabled.contains(device);
