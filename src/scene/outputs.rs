@@ -75,6 +75,14 @@ impl Scene {
         )
     }
 
+    pub(crate) fn connector_id(&self, name: &str) -> Option<OutputId> {
+        self.outputs
+            .states
+            .iter()
+            .find(|state| state.id.0.eq_ignore_ascii_case(name))
+            .map(|state| state.id.clone())
+    }
+
     pub(crate) fn resolve_output(&self, name: &str) -> Option<OutputId> {
         let current = self.active_state()?;
         let others = self
@@ -117,11 +125,7 @@ impl Scene {
                     })
                     .map(|(state, _, _)| state)
             }
-            _ => self
-                .outputs
-                .states
-                .iter()
-                .find(|state| state.id.0.eq_ignore_ascii_case(name)),
+            _ => return self.connector_id(name),
         }?;
         Some(destination.id.clone())
     }

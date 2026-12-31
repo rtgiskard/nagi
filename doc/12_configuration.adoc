@@ -272,8 +272,9 @@ windows {
 `floating`, `maximized` and `fullscreen` accept `#true` or `#false`.
 `width` and `height` are positive logical pixels, subject to layout and client
 limits. `workspace` is a one-based index. Unreachable indices leave the current
-workspace selected. `output` names the connector where the window is opened;
-if it is unavailable, the current output is used. `tags` supplies the initial
+workspace selected. `output` names a connector, ignoring ASCII case. It does
+not accept directional selectors. If the connector is unavailable, the
+current output is used. `tags` supplies the initial
 ordered labels (each label may occur only once). Opening tags are independent
 of the live appearance rules and can subsequently be changed by bindings or
 IPC.

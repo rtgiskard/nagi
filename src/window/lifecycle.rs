@@ -260,14 +260,7 @@ impl Nagi {
                     .as_ref()
                     .filter(|id| self.scene.layout.stack_for_output(id).is_some())
                     .cloned()
-                    .or_else(|| {
-                        let name = policy.output.as_deref()?;
-                        self.scene
-                            .outputs()
-                            .filter_map(|out| self.scene.output_id(out))
-                            .find(|id| id.0.as_ref() == name)
-                            .cloned()
-                    })
+                    .or_else(|| self.scene.connector_id(policy.output.as_deref()?))
             };
             (parent, output, policy)
         };

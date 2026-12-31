@@ -1365,6 +1365,8 @@ mod tests {
         scene.set_output(&left);
         scene.attach_output(&right, false);
         let next = scene.resolve_output("right").unwrap();
+        assert_eq!(scene.connector_id("dp-2"), Some(next.clone()));
+        assert_eq!(scene.connector_id("right"), None);
         assert_eq!(scene.resolve_output("next"), Some(next.clone()));
         assert_eq!(scene.resolve_output("left"), None);
         let width = 1500. / 1.75;
