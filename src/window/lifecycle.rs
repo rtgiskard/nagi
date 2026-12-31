@@ -19,7 +19,7 @@ use super::{Mapping, Resize, RootSurface, SubsurfaceCount, WindowGeometry, Windo
 use crate::state::Nagi;
 
 pub(crate) enum WindowCommit {
-    Unmapped,
+    Unmapped { was_mapped: bool },
     Mapped,
     Callbacks(Output),
 }
@@ -425,7 +425,7 @@ impl Nagi {
         if mapped {
             WindowCommit::Mapped
         } else {
-            WindowCommit::Unmapped
+            WindowCommit::Unmapped { was_mapped }
         }
     }
 
@@ -528,6 +528,14 @@ impl Nagi {
     pub(crate) fn invalidate_placement(&mut self) {
         self.scene.invalidate_layout();
         self.invalidate_pointer();
+    }
+
+    pub(crate) fn redraw_active_placement(&mut self) {
+        self.scene.invalidate_active_layout();
+        self.invalidate_pointer();
+        if let Some(output) = self.scene.output().cloned() {
+            self.request_output_redraw(&output);
+        }
     }
 
     pub(crate) fn focus_window_by_id(&mut self, id: WindowId) -> bool {

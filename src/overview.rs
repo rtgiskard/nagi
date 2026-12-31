@@ -209,8 +209,7 @@ impl Nagi {
         let next = (overview.progress + delta_up / 300.).clamp(0., 1.);
         if next != overview.progress {
             overview.progress = next;
-            self.invalidate_placement();
-            self.request_redraw();
+            self.redraw_active_placement();
         }
     }
 
@@ -240,8 +239,7 @@ impl Nagi {
         self.scene
             .overview
             .transition(true, &self.scene.layout.options);
-        self.invalidate_placement();
-        self.request_redraw();
+        self.redraw_active_placement();
     }
 }
 

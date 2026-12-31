@@ -193,8 +193,7 @@ impl Nagi {
             }
         }
         self.nagi_shell.drag_changed();
-        self.invalidate_placement();
-        self.request_redraw();
+        self.redraw_active_placement();
     }
 
     fn end_window_drag(&mut self) -> Option<crate::layout::Drag> {

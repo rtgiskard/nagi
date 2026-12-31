@@ -217,8 +217,15 @@ impl CompositorHandler for Nagi {
                     }
                     return;
                 }
-                WindowCommit::Mapped => self.scene.affects_frame(id),
-                WindowCommit::Unmapped => true,
+                WindowCommit::Mapped => {
+                    if let Some(output) = self.scene.stable_window_output(id).cloned() {
+                        self.request_output_redraw(&output);
+                        false
+                    } else {
+                        self.scene.affects_frame(id)
+                    }
+                }
+                WindowCommit::Unmapped { was_mapped } => was_mapped,
             }
         } else {
             let role = get_role(surface);

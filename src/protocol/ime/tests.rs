@@ -461,6 +461,47 @@ fn opening_modes_follow_the_rule_at_map_even_after_initial_configure() {
 }
 
 #[test]
+fn swiping_overview_keeps_a_background_windows_frame_clock_running() {
+    let (mut server, mut app, _) = Server::new();
+    let root = app.editor(&mut server);
+    let surface = server.nagi.keyboard_root_surface().unwrap();
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(
+        server.output.current_mode(),
+        None,
+        None,
+        Some((800, 0).into()),
+    );
+    server.nagi.attach_secondary_output(&other);
+    assert!(server.nagi.execute_action(
+        crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
+    ));
+    assert!(server.nagi.overview_swipe_begin());
+    server.nagi.scene.sync_outputs();
+    for output in [&server.output, &other] {
+        server
+            .nagi
+            .scene
+            .render_candidates_for(output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), output, &presented(&surface), None);
+    }
+    server.nagi.overview_swipe_update(120.);
+    assert!(!server.nagi.scanout_settled(&other));
+    root.frame(&app.queue.handle(), true);
+    root.commit();
+    app.sync(&mut server);
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 1);
+}
+
+#[test]
 fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     let (mut server, mut app, _) = Server::new();
     let other = Output::new("second".into(), server.output.physical_properties());
@@ -520,6 +561,68 @@ fn redrawing_another_output_does_not_block_a_static_windows_callback() {
         .unwrap();
     app.sync(&mut server);
     assert_eq!(app.events.frames, 2);
+}
+
+#[test]
+fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle() {
+    let (mut server, mut app, _) = Server::new();
+    let other = Output::new("second".into(), server.output.physical_properties());
+    other.change_current_state(
+        server.output.current_mode(),
+        None,
+        None,
+        Some((800, 0).into()),
+    );
+    server.nagi.attach_secondary_output(&other);
+    let root = app.editor(&mut server);
+    let first = server.nagi.keyboard_root_surface().unwrap();
+    assert!(server.nagi.execute_action(
+        crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
+    ));
+    let second = app.editor(&mut server);
+    let second_surface = server.nagi.keyboard_root_surface().unwrap();
+    server.nagi.scene.sync_outputs();
+    for (output, surface) in [(&server.output, &first), (&other, &second_surface)] {
+        server
+            .nagi
+            .scene
+            .render_candidates_for(output)
+            .for_each(drop);
+        server
+            .nagi
+            .finish_frame(Instant::now(), output, &presented(surface), None);
+    }
+    let q = app.queue.handle();
+    let pending = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&pending, &q, ());
+    xdg.get_toplevel(&q, ());
+    pending.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scanout_settled(&server.output));
+    assert!(server.nagi.scanout_settled(&other));
+    root.attach(Some(&app.buffer()), 0, 0);
+    root.damage(0, 0, 128, 64);
+    root.commit();
+    second.frame(&q, true);
+    second.commit();
+    app.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&server.output));
+    server
+        .events
+        .dispatch(Duration::from_secs(1), &mut server.nagi)
+        .unwrap();
+    app.sync(&mut server);
+    assert_eq!(app.events.frames, 1);
+    server
+        .nagi
+        .finish_frame(Instant::now(), &server.output, &presented(&first), None);
+    assert!(server.nagi.scanout_settled(&server.output));
+    root.attach(None, 0, 0);
+    root.commit();
+    app.sync(&mut server);
+    assert!(!server.nagi.scanout_settled(&server.output));
 }
 
 #[test]

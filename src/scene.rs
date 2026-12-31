@@ -542,8 +542,12 @@ impl Scene {
         {
             self.scroll = None;
         }
-        // Scroll offsets and overview previews belong to the seat's stack.
-        // Preserve independent pending changes on every other output.
+        self.invalidate_active_layout();
+        true
+    }
+
+    // Animation samples and live drags change only the seat's stack.
+    pub(crate) fn invalidate_active_layout(&mut self) {
         self.invalidate_surface_input();
         self.projection_dirty = true;
         for state in &mut self.outputs.states {
@@ -552,7 +556,6 @@ impl Scene {
                 break;
             }
         }
-        true
     }
 
     pub fn geometry_epoch(&self) -> u64 {
@@ -1006,6 +1009,19 @@ impl Scene {
 
     pub(crate) fn affects_frame(&self, id: WindowId) -> bool {
         self.active_state().is_some() && (self.projection_dirty || self.windows.is_candidate(id))
+    }
+
+    // Membership is authoritative between placement changes. During a move
+    // the source may still have a candidate even after the destination draws.
+    pub(crate) fn stable_window_output(&self, id: WindowId) -> Option<&Output> {
+        let states = &self.outputs.states;
+        if states.len() < 2 || self.geometry_dirty || states.iter().any(|s| s.frame.overlap_dirty) {
+            return None;
+        }
+        states
+            .iter()
+            .find(|s| s.frame.synced.contains_key(&id))
+            .map(|s| &s.output)
     }
 
     // During a handoff the destination may already have drawn a window that

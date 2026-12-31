@@ -96,8 +96,7 @@ impl Nagi {
         }
         if self.scene.overview.drag.take().is_some() {
             self.scene.overview.offset_y = 0.;
-            self.invalidate_placement();
-            self.request_redraw();
+            self.redraw_active_placement();
         }
     }
 
@@ -301,8 +300,7 @@ impl Nagi {
             }
             _ => return,
         }
-        self.invalidate_placement();
-        self.request_redraw();
+        self.redraw_active_placement();
     }
 
     // Scroll the preview, not the actual workspace selection. No timer runs
@@ -345,8 +343,7 @@ impl Nagi {
                 state.pointer_state.overview.edge = None;
                 return TimeoutAction::Drop;
             }
-            state.invalidate_placement();
-            state.request_redraw();
+            state.redraw_active_placement();
             TimeoutAction::ToDuration(Duration::from_millis(16))
         });
         match result {
