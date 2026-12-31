@@ -865,6 +865,7 @@ impl Nagi {
         let mut slots = HashMap::with_capacity(staged.size_hint().1.unwrap_or_default());
         let mut primary = None;
         let mut primary_changed = false;
+        let mut secondary = Vec::new();
         for StagedOutput {
             id,
             candidate,
@@ -873,19 +874,18 @@ impl Nagi {
         } in staged
         {
             let priority = candidate.priority;
-            let slot = match old.remove(&id) {
+            let (slot, changed) = match old.remove(&id) {
                 Some(mut slot) if slot.monitor.output == output => {
                     let changed = slot.monitor.update(candidate);
-                    primary_changed |= changed && primary.is_none();
                     slot.scanout = Some(scanout);
                     slot.priority = priority;
-                    slot
+                    (slot, changed)
                 }
                 replaced => {
                     if let Some(slot) = replaced {
                         self.retire_monitor(slot.monitor);
                     }
-                    OutputSlot {
+                    let slot = OutputSlot {
                         monitor: Monitor::publish(candidate, output, self),
                         power: OutputPower::default(),
                         priority,
@@ -893,14 +893,21 @@ impl Nagi {
                         recovery: Recovery::default(),
                         elements: Vec::new(),
                         stats: None,
-                    }
+                    };
+                    (slot, true)
                 }
             };
             if primary.is_none() {
-                primary_changed |= previous.as_ref() != Some(&slot.monitor.output);
+                primary_changed = changed || previous.as_ref() != Some(&slot.monitor.output);
                 primary = Some(id.clone());
+            } else if changed {
+                // Reattaching the seat's output ends a drag and resets capture
+                // history. A transaction on a different head must do neither.
+                secondary.push(slot.monitor.output.clone());
             }
-            self.configure_lock_output(&slot.monitor.output);
+            if changed {
+                self.configure_lock_output(&slot.monitor.output);
+            }
             slots.insert(id, slot);
         }
         for slot in old.into_values() {
@@ -918,16 +925,6 @@ impl Nagi {
                 self.set_output(&output);
             }
         }
-        let Some(Backend::Drm(direct)) = &self.backend else {
-            unreachable!()
-        };
-        let active = direct.active.as_ref().expect("active DRM session");
-        let secondary: Vec<_> = active
-            .slots
-            .iter()
-            .filter(|(id, _)| Some(*id) != active.primary.as_ref())
-            .map(|(_, slot)| slot.monitor.output.clone())
-            .collect();
         for output in secondary {
             self.attach_secondary_output(&output);
         }
