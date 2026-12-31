@@ -24,7 +24,7 @@ pub(crate) fn render(
     rect: Rectangle<i32, Physical>,
     buffer: &WlBuffer,
 ) -> crate::Result<()> {
-    // All requests serviced during this draw share one cursor-free rendering.
+    // Requests with the same cursor mode share one rendered offscreen frame.
     let fresh = texture.is_none();
     let texture = match texture {
         Some(texture) => texture,

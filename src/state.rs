@@ -35,6 +35,7 @@ pub struct Nagi {
     pub failure: Option<Box<dyn std::error::Error>>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
     pub(crate) screencopy: crate::protocol::screencopy::Screencopy,
+    pub(crate) capture: crate::protocol::capture::Capture,
     pub(crate) session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     pub(crate) session_lock: crate::protocol::session_lock::SessionLock,
     pub(crate) idle: crate::protocol::idle::Idle,
@@ -108,6 +109,7 @@ impl Nagi {
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         crate::protocol::screencopy::Screencopy::register(&display_handle);
+        let capture = crate::protocol::capture::Capture::new(&display_handle);
         let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<
             Self,
             _,
@@ -136,6 +138,7 @@ impl Nagi {
             failure: None,
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             screencopy: Default::default(),
+            capture,
             session_lock_state,
             session_lock: Default::default(),
             idle,

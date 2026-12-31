@@ -1056,6 +1056,7 @@ impl Nagi {
                 &mut active.renderer,
                 &mut self.scene,
                 &mut self.screencopy,
+                &mut self.capture,
                 cursor,
                 position,
                 lock_active,
@@ -1096,6 +1097,7 @@ impl Nagi {
         for output in powered_down {
             self.cancel_output_frame_timer(&output);
             self.screencopy.cancel_output(&output);
+            self.capture.cancel_output(&output);
         }
         for (id, output, started, frame) in drawn {
             self.finish_tick(&output, started, frame)

@@ -1,4 +1,5 @@
 mod activation;
+pub(crate) mod capture;
 mod client;
 mod compositor;
 pub(crate) mod cursor;

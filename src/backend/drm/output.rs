@@ -674,6 +674,7 @@ impl OutputSlot {
         renderer: &mut GlesRenderer,
         scene: &mut crate::scene::Scene,
         screencopy: &mut crate::protocol::screencopy::Screencopy,
+        capture: &mut crate::protocol::capture::Capture,
         cursor: &Cursor,
         position: smithay::utils::Point<f64, smithay::utils::Logical>,
         locked: bool,
@@ -717,12 +718,13 @@ impl OutputSlot {
         );
         let prepared = stats.as_deref_mut().map(Stats::prepared);
         let background = render::background(scene, output);
-        let captures =
-            screencopy.draw(output, renderer, &self.elements[cursor_count..], background);
-        if captures > 0
+        let captures = screencopy.draw(output, renderer, &self.elements, cursor_count, background);
+        let modern_captures =
+            capture.draw(output, renderer, &self.elements, cursor_count, background);
+        if captures + modern_captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
         {
-            s.captures += captures;
+            s.captures += captures + modern_captures;
             s.capture.record(now() - prepared);
         }
         let (mut states, mut planes) = scanout.submit(

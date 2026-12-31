@@ -46,6 +46,7 @@ impl Nagi {
         } else {
             self.scene.attach_output(output, false);
         }
+        self.capture.output_changed(output);
         if previous != self.scene.scale_for(output) {
             for surface in &self.fractional_surfaces {
                 if let Some(scale) = self.scene.surface_scale(surface) {

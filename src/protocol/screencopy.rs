@@ -44,6 +44,7 @@ pub(crate) struct FrameData {
     history: Arc<History>,
     used: AtomicBool,
     info: Option<Info>,
+    overlay_cursor: bool,
 }
 
 struct Info {
@@ -82,17 +83,14 @@ struct Pending {
 }
 
 impl Nagi {
-    fn capture_output(&self) -> Option<&Output> {
-        if self.session_lock_active() {
-            return None;
-        }
-        if matches!(&self.backend, Some(crate::backend::Backend::Drm(direct)) if !direct.has_scanout())
+    pub(super) fn capture_output_allowed(&self, output: &Output) -> bool {
+        if self.session_lock_active()
+            || matches!(&self.backend, Some(crate::backend::Backend::Drm(direct)) if !direct.has_scanout())
+            || !self.scene.outputs().any(|candidate| candidate == output)
         {
-            return None;
+            return false;
         }
-        self.scene
-            .output()
-            .filter(|output| !self.output_dark(output))
+        !self.output_dark(output)
     }
 }
 
@@ -136,8 +134,8 @@ impl Dispatch<Manager, Arc<History>> for Nagi {
             } => (frame, overlay_cursor, output, Some((x, y, width, height))),
             _ => return,
         };
-        let info = state.capture_output().and_then(|output| {
-            if cursor != 0 || Output::from_resource(&resource).as_ref() != Some(output) {
+        let info = Output::from_resource(&resource).and_then(|output| {
+            if !state.capture_output_allowed(&output) {
                 return None;
             }
             let size = output.current_mode()?.size;
@@ -178,6 +176,7 @@ impl Dispatch<Manager, Arc<History>> for Nagi {
                 history: history.clone(),
                 used: AtomicBool::new(false),
                 info,
+                overlay_cursor: cursor != 0,
             },
         );
         let Some(size) = dimensions else {
@@ -232,10 +231,11 @@ impl Dispatch<Frame, FrameData> for Nagi {
             );
             return;
         }
-        if !state
-            .capture_output()
-            .is_some_and(|output| info.current(output))
-        {
+        let Some(output) = info.output.upgrade() else {
+            frame.failed();
+            return;
+        };
+        if !state.capture_output_allowed(&output) || !info.current(&output) {
             frame.failed();
             return;
         }
@@ -284,10 +284,12 @@ impl Screencopy {
         output: &Output,
         renderer: &mut GlesRenderer,
         elements: &[FrameElement],
+        cursor_count: usize,
         background: [f32; 4],
     ) -> usize {
         let mut captures = 0;
         let mut texture = None;
+        let mut rendered_cursor = None;
         self.0.retain(|request| {
             let frame = &request.frame;
             let data = frame.data::<FrameData>().unwrap();
@@ -302,6 +304,15 @@ impl Screencopy {
             if !info.current(output) {
                 frame.failed();
                 return false;
+            }
+            let draw_elements = if data.overlay_cursor {
+                elements
+            } else {
+                &elements[cursor_count..]
+            };
+            if rendered_cursor != Some(data.overlay_cursor) {
+                texture = None;
+                rendered_cursor = Some(data.overlay_cursor);
             }
             let mut history = data.history.0.lock().unwrap();
             if request.with_damage {
@@ -321,7 +332,7 @@ impl Screencopy {
                     usize::from(damage.region == info.region && damage.background == background);
                 damage.background = background;
                 damage.region = info.region;
-                match damage.tracker.damage_output(age, elements) {
+                match damage.tracker.damage_output(age, draw_elements) {
                     Ok((damage, _))
                         if !damage
                             .is_some_and(|rects| rects.iter().any(|r| r.overlaps(info.region))) =>
@@ -340,7 +351,7 @@ impl Screencopy {
             if let Err(error) = capture::render(
                 renderer,
                 output,
-                elements,
+                draw_elements,
                 background,
                 &mut texture,
                 rect,

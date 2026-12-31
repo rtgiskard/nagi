@@ -199,6 +199,7 @@ impl SessionLockHandler for Nagi {
         self.session_lock.phase = Phase::Pending(confirmation);
         self.dismiss_overview();
         self.screencopy.cancel();
+        self.capture.cancel();
         self.block_input();
         self.request_redraw();
     }

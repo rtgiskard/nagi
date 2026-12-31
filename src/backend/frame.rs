@@ -69,7 +69,10 @@ impl WinitFrame {
             let background = crate::render::background(&state.scene, output);
             state
                 .screencopy
-                .draw(output, renderer, &self.elements, background);
+                .draw(output, renderer, &self.elements, 0, background);
+            state
+                .capture
+                .draw(output, renderer, &self.elements, 0, background);
             #[cfg(feature = "benchmark")]
             let prepared = state.benchmark.as_ref().map(|_| Instant::now());
             let mut result = self.damage.render_output(

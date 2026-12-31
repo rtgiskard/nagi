@@ -464,6 +464,7 @@ impl Nagi {
         }
         self.cancel_output_frame_timer(output);
         self.screencopy.cancel_output(output);
+        self.capture.cancel_output(output);
         self.session_lock_output_removed(output);
         self.scene.remove_output(output);
         if self.scene.output().is_some() {
