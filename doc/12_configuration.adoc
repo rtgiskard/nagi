@@ -138,9 +138,9 @@ edits. While the session is locked, the desktop input method cannot receive
 surrounding text from the locker or submit edits to it.
 
 With an input method configured, leaving the active VT or unfocusing the
-nested compositor ends the current editing session. Returning restores
-keyboard focus; the editor must enable text input again. An unfinished
-composition is not carried across the interruption.
+nested compositor closes grabbed menus and ends the current editing
+session. Returning restores keyboard focus; the editor must enable text
+input again. An unfinished composition is not carried across the interruption.
 
 == Keyboard shortcuts
 

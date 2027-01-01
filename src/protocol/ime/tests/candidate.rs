@@ -270,6 +270,71 @@ impl Dispatch<wl_pointer::WlPointer, Buttons> for Events {
 }
 
 #[test]
+fn suspension_ends_menu_editing_even_without_an_ime_keyboard_grab() {
+    let (mut server, mut app, mut ime) = Server::new();
+    let (method, _) = ime.input_method();
+    ime.sync(&mut server);
+    let q = app.queue.handle();
+    let seat = app.bind::<wl_seat::WlSeat>();
+    seat.get_keyboard(&q, ());
+    let (root, panel, text) = panel_editor(&mut app, &mut server);
+    physical(&mut server, 1, 30, KeyState::Pressed);
+    physical(&mut server, 2, 30, KeyState::Released);
+    app.sync(&mut server);
+    let shell = app.bind::<XdgWmBase>();
+    let positioner = shell.create_positioner(&q, ());
+    positioner.set_size(128, 64);
+    positioner.set_anchor_rect(0, 0, 128, 64);
+    let menu = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let xdg = shell.get_xdg_surface(&menu, &q, ());
+    let role = xdg.get_popup(None, &positioner, &q, ());
+    panel.get_popup(&role);
+    role.grab(&seat, app.events.press_serial.take().unwrap());
+    menu.commit();
+    app.sync(&mut server);
+    menu.attach(Some(&app.buffer()), 0, 0);
+    menu.commit();
+    enable(&text, &mut app, &mut server);
+    let keyboard = server.nagi.seat.get_keyboard().unwrap();
+    assert_eq!(
+        keyboard.current_focus().unwrap().id().protocol_id(),
+        menu.id().protocol_id()
+    );
+    ime.sync(&mut server);
+    let old = ime.events.im_done;
+    method.commit_string("menu".into());
+    ime.sync(&mut server);
+    server.nagi.suspend_input();
+    assert!(!keyboard.is_focused());
+    assert!(server.nagi.popup_grab.is_none());
+    role.destroy();
+    xdg.destroy();
+    menu.destroy();
+    app.sync(&mut server);
+    assert!(!keyboard.is_focused());
+    server.nagi.resume_input();
+    assert_eq!(
+        keyboard.current_focus().unwrap().id().protocol_id(),
+        root.id().protocol_id()
+    );
+    method.commit(old);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert!(app.events.edits.is_empty());
+    enable(&text, &mut app, &mut server);
+    ime.sync(&mut server);
+    method.commit_string("root".into());
+    method.commit(ime.events.im_done);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert!(
+        matches!(app.events.edits.as_slice(), [Edit::CommitString { text: Some(s) }, Edit::Done { .. }] if s == "root")
+    );
+}
+
+#[test]
 fn menu_grab_admits_its_editors_candidates_but_not_the_ime_client() {
     use TouchNotice::{Down, Frame, Up};
     use wl_pointer::ButtonState::{Pressed, Released};

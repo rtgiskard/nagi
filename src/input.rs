@@ -703,7 +703,14 @@ impl Nagi {
         if let Some(keys) = &mut self.ime_keys {
             keys.suspended = true;
             if !self.session_lock_active() {
-                self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+                let serial = SERIAL_COUNTER.next_serial();
+                // A live popup grab rejects focus changes away from the menu.
+                // Dismissal restores the root, now None because we suspended.
+                if self.popup_grab.is_some() {
+                    self.release_popup(serial);
+                } else {
+                    self.restore_keyboard_root(serial);
+                }
             }
         }
     }
