@@ -16,7 +16,7 @@ use smithay::{
         },
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
         presentation::PresentationFeedbackCachedState,
-        text_input::{TextInputActivation, TextInputManagerState},
+        text_input::{TextInputActivation, TextInputManagerState, TextInputSeat},
         viewporter::ViewportCachedState,
         virtual_keyboard::VirtualKeyboardManagerState,
     },
@@ -57,22 +57,37 @@ pub(crate) fn private_pixels(states: &SurfaceData) -> bool {
         == Some(true)
 }
 
-// Capture the owner at wl_surface.commit, not when the transaction becomes
-// visible. A new attachment alone may reuse every pixel outside its damage.
-fn classify_pixels(scene: &crate::scene::Scene, surface: &WlSurface) {
-    let Some(role) = scene.input_popup_role() else {
+// Before the IME assigns a popup or subsurface role, an active protected
+// editor can establish risk, but only a known popup parent can clear it.
+fn pixel_policy(state: &Nagi, surface: &WlSurface) -> Option<bool> {
+    if let Some(editor) = state.scene.input_popup_parent(surface) {
+        return Some(state.scene.input_surface_private(editor));
+    }
+    let mut private = false;
+    state.seat.text_input().with_active_text_input(|_, editor| {
+        private = state.scene.input_surface_private(editor);
+    });
+    private.then_some(true)
+}
+
+// A private attachment stays private through a change of editor or policy.
+// A public one can still become private before commit, and may reuse every
+// pixel outside its damage. Classify before a synchronized commit can wait.
+fn classify_pixels(state: &Nagi, surface: &WlSurface) {
+    let Some(private) = pixel_policy(state, surface) else {
         return;
     };
-    if crate::window::tree_root(surface).as_ref() != role.wl_surface() {
-        return;
-    }
-    let private = scene.input_popup_private();
     with_states(surface, |states| {
         let mut attrs = states.cached_state.get::<SurfaceAttributes>();
         let attrs = attrs.pending();
         let Some(BufferAssignment::NewBuffer(buffer)) = &attrs.buffer else {
             return;
         };
+        let mut requests = states.cached_state.get::<PopupRequests>();
+        let pending = requests.pending();
+        if pending.private_pixels == Some(true) {
+            return;
+        }
         if !private {
             let Some(size) = buffer_dimensions(buffer) else {
                 return;
@@ -95,23 +110,31 @@ fn classify_pixels(scene: &crate::scene::Scene, surface: &WlSurface) {
                 return;
             }
         }
-        states
-            .cached_state
-            .get::<PopupRequests>()
-            .pending()
-            .private_pixels = Some(private);
+        pending.private_pixels = Some(private);
     });
 }
 
 pub(super) fn track_popup_request(
-    scene: &crate::scene::Scene,
+    state: &Nagi,
     client: &Client,
     surface: &WlSurface,
     request: &Request,
 ) {
     let input = match request {
+        Request::Attach { buffer, .. } if super::client::is_input_method(client) => {
+            // Only the last attach survives, including replacement by null.
+            // None preserves the current mask; only commit can clear it.
+            let private = buffer.is_some() && pixel_policy(state, surface) == Some(true);
+            return with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<PopupRequests>()
+                    .pending()
+                    .private_pixels = private.then_some(true);
+            });
+        }
         Request::Commit if super::client::is_input_method(client) => {
-            return classify_pixels(scene, surface);
+            return classify_pixels(state, surface);
         }
         Request::SetInputRegion { .. } => true,
         Request::SetOpaqueRegion { .. }

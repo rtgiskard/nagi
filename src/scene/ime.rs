@@ -109,14 +109,32 @@ impl Scene {
         }
     }
 
+    pub(crate) fn input_popup_parent(&self, surface: &WlSurface) -> Option<&WlSurface> {
+        let role = self.input_popup_role()?;
+        if crate::window::tree_root(surface).as_ref() != role.wl_surface() {
+            return None;
+        }
+        Some(&role.get_parent()?.surface)
+    }
+
+    pub(crate) fn input_surface_private(&self, surface: &WlSurface) -> bool {
+        // Focus restoration can lag unmap until the end of dispatch. An
+        // orphaned editor is not evidence of a public replacement frame.
+        let root = crate::window::tree_root(surface);
+        if let Some(id) = self.windows.id_for_surface(&root) {
+            return !self.windows.mapped(id);
+        }
+        self.layers
+            .mapped()
+            .find(|panel| panel.root() == root.as_ref())
+            .is_none_or(|panel| panel.policy().block_out_from_capture)
+    }
+
     pub(crate) fn input_popup_private(&self) -> bool {
         let Some(parent) = self.input_popup_role().and_then(PopupSurface::get_parent) else {
             return false;
         };
-        let root = crate::window::tree_root(&parent.surface);
-        self.layers
-            .mapped()
-            .any(|panel| panel.root() == root.as_ref() && panel.policy().block_out_from_capture)
+        self.input_surface_private(&parent.surface)
     }
 
     pub(crate) fn input_popup_tree(&self) -> Option<(&WlSurface, Pixel)> {

@@ -632,8 +632,12 @@ impl Nagi {
                     *owner == focus
                         || self.popup_grab.as_ref().is_some_and(|grab| {
                             let root = grab.keyboard_grab_start_data().focus.as_ref().unwrap();
-                            crate::window::tree_root(owner).as_ref() == root
-                                && crate::window::tree_root(&focus).as_ref() == root
+                            let owner = crate::window::tree_root(owner);
+                            owner == crate::window::tree_root(&focus)
+                                && (owner.as_ref() == root
+                                    || self.scene.input_popup_parent(&owner).is_some_and(
+                                        |parent| Some(parent) == grab.current_grab().as_ref(),
+                                    ))
                         })
                 })
         });

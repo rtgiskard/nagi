@@ -1,4 +1,6 @@
 //! Drive both ends of the Wayland connection without a desktop or a GPU.
+mod candidate;
+
 use crate::{config::Config, protocol::ClientState, state::Nagi};
 use smithay::{
     backend::{

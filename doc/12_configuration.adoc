@@ -115,8 +115,9 @@ client such as foot. Omit `input-method` to run without an input method.
 The trusted input method can also send independent virtual keys to the
 current focus. When returning unhandled keys, preserve the original key
 code, press or release state and millisecond timestamp. Nagi uses this
-combination to reject late replies after a focus change, tracking up to 64
-unmatched events per keyboard grab. The virtual keyboard protocol carries
+combination to reject late presses after a focus change or suspension,
+tracking up to 64 unmatched events per keyboard grab. A matching release
+can still end a press inherited by the new focus. The virtual keyboard protocol carries
 no focus serial. A reply with a new timestamp or one no longer tracked
 cannot reliably be distinguished from new input.
 
@@ -273,8 +274,11 @@ popup with an opaque black rectangle at its stacking position in both WLR
 screencopy and EXT image-copy captures. Its shadows and effects are omitted.
 The input method's candidate window is masked while editing a protected
 layer. Switching to another application does not reveal old candidates.
-Each surface that submitted private content stays masked until the input
-method attaches a buffer with full damage for an unprotected target.
+Candidate buffers attached or committed while editing a protected layer
+stay private across focus changes, even if the input method assigns the
+candidate role later. To reveal a candidate surface again, attach and commit
+a new image for an unprotected target with one damage rectangle covering
+the entire buffer or its uncropped surface.
 Xray also samples private backgrounds as black. Higher surfaces remain visible.
 This does not affect local display or input.
 

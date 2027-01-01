@@ -1,7 +1,6 @@
 //! Filter releases at the grab boundary, after Smithay has updated the seat.
 use crate::state::Nagi;
 use smithay::{
-    desktop::PopupPointerGrab,
     input::pointer::{self, GrabStartData, MotionEvent, PointerGrab, PointerInnerHandle},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
@@ -18,7 +17,7 @@ pub(crate) enum ButtonGrab {
         epoch: u64,
     },
     Window(GrabStartData<Nagi>),
-    Popup(PopupPointerGrab<Nagi>),
+    Popup(GrabStartData<Nagi>),
     Discard(GrabStartData<Nagi>),
 }
 
@@ -50,7 +49,10 @@ impl PointerGrab<Nagi> for ButtonGrab {
                 handle.unset_grab(self, data, event.serial, event.time, false);
                 return;
             }
-            Self::Popup(grab) => return grab.motion(data, handle, focus, event),
+            Self::Popup(_) => {
+                let focus = focus.filter(|(surface, _)| data.popup_accepts(surface));
+                return handle.motion(data, focus, event);
+            }
             Self::Discard(_) => unreachable!("synchronous release only"),
             Self::Press {
                 start,
@@ -95,9 +97,10 @@ impl PointerGrab<Nagi> for ButtonGrab {
                     return;
                 }
             }
-            Self::Popup(grab) => {
+            Self::Popup(_) => {
+                // Outside presses were consumed before entering the grab.
                 if forward {
-                    grab.button(data, handle, event);
+                    handle.button(data, event);
                 }
                 return;
             }
@@ -137,8 +140,10 @@ impl PointerGrab<Nagi> for ButtonGrab {
 
     fn start_data(&self) -> &GrabStartData<Nagi> {
         match self {
-            Self::Press { start, .. } | Self::Window(start) | Self::Discard(start) => start,
-            Self::Popup(grab) => grab.start_data(),
+            Self::Press { start, .. }
+            | Self::Window(start)
+            | Self::Popup(start)
+            | Self::Discard(start) => start,
         }
     }
 
@@ -149,8 +154,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
                 data.finish_window_drag();
                 data.reroute_pointer();
             }
-            Self::Popup(grab) => grab.unset(data),
-            Self::Discard(_) => {}
+            Self::Popup(_) | Self::Discard(_) => {}
         }
     }
 }

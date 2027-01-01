@@ -99,7 +99,7 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
         if let Some(req) = (&request as &dyn Any).downcast_ref::<wl_surface::Request>()
             && let Some(surface) = (resource as &dyn Any).downcast_ref::<WlSurface>()
         {
-            super::ime::track_popup_request(&state.scene, client, surface, req);
+            super::ime::track_popup_request(state, client, surface, req);
             let opaque = matches!(
                 req,
                 wl_surface::Request::SetOpaqueRegion { region: Some(_) }

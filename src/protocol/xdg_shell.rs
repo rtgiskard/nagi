@@ -3,8 +3,8 @@ use std::cell::Cell;
 use smithay::{
     backend::input::InputTime,
     desktop::{
-        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
-        find_popup_root_surface, get_popup_toplevel_coords,
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupUngrabStrategy, find_popup_root_surface,
+        get_popup_toplevel_coords,
     },
     input::pointer::{Focus, MotionEvent},
     reexports::wayland_server::{
@@ -165,15 +165,14 @@ impl XdgShellHandler for Nagi {
                 self.settle_overview_swipe();
                 self.cancel_overview_input();
             }
-            // Retire the old keyboard grab before its pointer counterpart can
-            // restore root focus or unset a submenu using the same serial.
+            // A submenu can reuse the same serial as its parent.
             let keyboard = self.seat.get_keyboard().expect("keyboard device");
             let ime = keyboard.with_grab(|_, g| g.is::<InputMethodKeyboardGrab>()) == Some(true);
             if !ime && self.popup_grab.is_some() {
                 keyboard.unset_grab(self);
             }
             if let Some(pointer) = self.seat.get_pointer() {
-                let popup = ButtonGrab::Popup(PopupPointerGrab::new(&grab));
+                let popup = ButtonGrab::Popup(grab.pointer_grab_start_data().clone());
                 pointer.set_grab(self, popup, serial, Focus::Keep);
             }
             // An IME grab forwards focus changes. Do not replace it: it can
@@ -320,19 +319,25 @@ impl Nagi {
         }
     }
 
+    // Keep owner events for the menu client. The only foreign surfaces it
+    // can interact with are candidates for the current topmost editor.
+    pub(crate) fn popup_accepts(&self, hit: &WlSurface) -> bool {
+        self.popup_grab
+            .as_ref()
+            .and_then(|grab| grab.current_grab())
+            .is_some_and(|popup| {
+                popup.id().same_client_as(&hit.id())
+                    || self.scene.input_popup_parent(hit) == Some(&popup)
+            })
+    }
+
     pub(crate) fn dismiss_outside_popup(
         &mut self,
         hit: Option<&WlSurface>,
         serial: Serial,
         time: InputTime,
     ) -> bool {
-        let Some(grab) = &self.popup_grab else {
-            return false;
-        };
-        if let Some(hit) = hit
-            && let Some(popup) = grab.current_grab()
-            && popup.id().same_client_as(&hit.id())
-        {
+        if self.popup_grab.is_none() || hit.is_some_and(|surface| self.popup_accepts(surface)) {
             return false;
         }
         self.dismiss_grab(serial, time);
