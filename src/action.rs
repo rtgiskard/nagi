@@ -265,14 +265,31 @@ impl Nagi {
         ) {
             self.finish_window_drag();
         }
-        let before = match action {
-            Action::Move(_)
-            | Action::ConsumeOrExpel { .. }
-            | Action::Resize(_)
-            | Action::SetFloating(_)
-            | Action::SetColumnDisplay(_)
-            | Action::ExpandColumn => self.scene.before_reflow(),
-            _ => None,
+        let before = if self.scene.covering().is_some()
+            || (self.scene.layout.floating_active()
+                && matches!(
+                    &action,
+                    Action::SetColumnDisplay(_)
+                        | Action::ConsumeOrExpel { .. }
+                        | Action::ExpandColumn
+                ))
+            || matches!(
+                &action,
+                Action::SetFloating(enable)
+                    if *enable == Some(self.scene.layout.floating_active())
+                        || self.scene.layout.focused_window().is_none()
+            ) {
+            None
+        } else {
+            match action {
+                Action::Move(_)
+                | Action::ConsumeOrExpel { .. }
+                | Action::Resize(_)
+                | Action::SetFloating(_)
+                | Action::SetColumnDisplay(_)
+                | Action::ExpandColumn => self.scene.before_reflow(),
+                _ => None,
+            }
         };
         match action {
             Action::Tag(change) => return self.change_tags(change),
@@ -423,8 +440,8 @@ impl Nagi {
                 if self.scene.exclusive_layer().is_some() {
                     return false;
                 }
-                return self.change_workspace(SERIAL_COUNTER.next_serial(), |layout| {
-                    layout.switch_workspace(target, transfer)
+                return self.navigate_workspace(SERIAL_COUNTER.next_serial(), transfer, |layout| {
+                    layout.navigate_workspace(target, transfer)
                 });
             }
             Action::CenterColumn => {

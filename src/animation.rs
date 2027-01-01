@@ -31,6 +31,25 @@ impl Motion {
         }
     }
 
+    pub(crate) fn workspace(
+        options: &crate::config::layout::LayoutConfig,
+        offset: f64,
+        velocity: f64,
+    ) -> Self {
+        let mut duration = Duration::from_millis(options.animation_duration_ms.into());
+        if options.animation_curve == AnimationCurve::Spring {
+            duration = duration.mul_f64(0.8_f64.sqrt());
+        }
+        Self::new(
+            Instant::now(),
+            duration,
+            options.animation_curve,
+            offset,
+            0.,
+            velocity,
+        )
+    }
+
     // None means the owner must install the exact destination and stop ticking.
     pub(crate) fn sample(self, at: Instant) -> Option<(f64, f64)> {
         let elapsed = at.saturating_duration_since(self.start);

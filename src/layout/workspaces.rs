@@ -154,6 +154,15 @@ impl LayoutState {
     }
 
     pub(crate) fn switch_workspace(&mut self, target: WorkspaceTarget, transfer: Transfer) -> bool {
+        self.navigate_workspace(target, transfer).is_some()
+    }
+
+    // Measure before extraction: moving the last tile removes the source row.
+    pub(crate) fn navigate_workspace(
+        &mut self,
+        target: WorkspaceTarget,
+        transfer: Transfer,
+    ) -> Option<isize> {
         let (down, end) = match target {
             WorkspaceTarget::Up => (false, self.above().len()),
             WorkspaceTarget::Down => (true, self.below().len()),
@@ -162,7 +171,7 @@ impl LayoutState {
                 let tail = current + self.below().len() + 1;
                 let destination = index.get();
                 if destination == current || destination > tail {
-                    return false;
+                    return None;
                 }
                 if destination < current {
                     (false, destination - usize::from(self.leading_empty()))
@@ -185,16 +194,18 @@ impl LayoutState {
                     && !(self.empty_above_first && self.above().is_empty()))
                 || (adjacent && !self.workspace().can_split(transfer))
             {
-                return false;
+                return None;
             }
         }
+        let distance = match target {
+            WorkspaceTarget::Up => -1,
+            WorkspaceTarget::Down => 1,
+            WorkspaceTarget::Index(index) => index.get() as isize - self.workspace_index() as isize,
+        };
         let moved = if transfer == Transfer::Focus {
             None
         } else {
-            let Some(item) = self.workspace_mut().extract(transfer) else {
-                return false;
-            };
-            Some(item)
+            Some(self.workspace_mut().extract(transfer)?)
         };
         self.enter_workspace(down, end, moved.is_some());
         match moved {
@@ -202,7 +213,7 @@ impl LayoutState {
             Some(Moved::Floating(item)) => self.workspace_mut().raise_float(item),
             None => {}
         }
-        true
+        Some(distance)
     }
 
     fn enter_workspace(&mut self, down: bool, end: usize, transferring: bool) {
@@ -298,6 +309,19 @@ mod tests {
         layout::{Limits, Resize},
         window::WindowId,
     };
+
+    #[test]
+    fn transferring_the_last_window_preserves_navigation_direction() {
+        let mut layout = LayoutState::centered_fixture();
+        layout.set_viewport((1000., 800.).into());
+        layout.insert_window(WindowId::from_raw(1), Default::default());
+        assert!(layout.switch_workspace(Down, Focus));
+        layout.insert_window(WindowId::from_raw(2), Default::default());
+        assert!(layout.switch_workspace(Up, Focus));
+        let before = layout.workspace_index();
+        assert_eq!(layout.navigate_workspace(Down, Window), Some(1));
+        assert_eq!(layout.workspace_index(), before);
+    }
 
     #[test]
     fn empty_tail_is_unique_and_hidden_windows_can_exit_or_change_limits() {

@@ -1,105 +1,126 @@
-use super::{Duration, Instant, Logical, Motion, Point, Scene, WindowId};
-use crate::{config::layout::AnimationCurve, layout::WorkspaceId};
+use super::{Instant, Logical, Motion, Point, Scene, WindowId};
+use crate::layout::{Transfer, WorkspaceId};
 
-// Keep only visible roots, not surfaces or buffers. An outgoing workspace
-// can be removed from the stack as soon as the selection changes.
-pub(crate) struct Departure {
+// A slide owns projected anchors, never surfaces or buffers. Keep the row ID
+// so a reversal can reclaim its windows without searching the destination.
+struct Root {
     workspace: WorkspaceId,
-    index: usize,
-    roots: Vec<(WindowId, Point<f64, Logical>)>,
+    id: WindowId,
+    anchor: Point<f64, Logical>,
+}
+
+pub(crate) struct Departure {
+    roots: Vec<Root>,
     offset: f64,
     velocity: f64,
 }
 
 pub(super) struct Slide {
-    departure: Departure,
+    roots: Vec<Root>,
     motion: Motion,
     start_offset: f64,
+    offset: f64,
+    velocity: f64,
 }
 
 impl Scene {
-    pub(crate) fn departure(&self) -> Option<Departure> {
+    pub(crate) fn departure(&self, transfer: Transfer) -> Option<Departure> {
         if self.overview.visible() || self.layout.options.animation_duration_ms == 0 {
             return None;
         }
         let state = self.active_state()?;
+        let workspace = self.layout.active_workspace_id();
         let mut roots = Vec::new();
-        self.for_each_projection(state, |item| {
-            roots.push((item.id, item.visual.loc.to_f64().to_logical(state.scale)));
+        self.desktop_projection(state, |item| {
+            roots.push(Root {
+                workspace,
+                id: item.id,
+                anchor: item.visual.loc.to_f64().to_logical(state.scale),
+            });
         });
-        let (offset, velocity) = self
-            .slide
-            .as_ref()
-            .map_or((0., 0.), |s| (s.departure.offset, s.departure.velocity));
+        match transfer {
+            Transfer::Focus => {}
+            Transfer::Window => roots.retain(|r| Some(r.id) != self.layout.focused_window()),
+            Transfer::Column => {
+                let col = self.layout.active_column();
+                let moved: std::collections::HashSet<_> = self
+                    .layout
+                    .stack()
+                    .placements_in_columns(col, col + 1)
+                    .map(|(id, _)| id)
+                    .collect();
+                roots.retain(|r| !moved.contains(&r.id));
+            }
+        }
+        let (offset, velocity) = if let Some(slide) = &self.slide {
+            slide.project(self, state, |row, item| {
+                roots.push(Root {
+                    workspace: row,
+                    id: item.id,
+                    anchor: item.visual.loc.to_f64().to_logical(state.scale),
+                });
+            });
+            (slide.offset, slide.velocity)
+        } else {
+            (0., 0.)
+        };
         Some(Departure {
-            workspace: self.layout.active_workspace_id(),
-            index: self.layout.active_workspace_index(),
             roots,
             offset,
             velocity,
         })
     }
 
-    pub(crate) fn begin_slide(&mut self, departure: Option<Departure>) {
-        let Some(mut departure) = departure else {
+    pub(crate) fn begin_slide(&mut self, departure: Option<Departure>, distance: isize) {
+        let Some(Departure {
+            mut roots,
+            offset,
+            velocity,
+        }) = departure
+        else {
             return;
         };
-        if self.layout.active_workspace_id() == departure.workspace {
+        // A new destination follows the visible composite, not a queue of
+        // intervening rows that may never have reached the screen.
+        let offset = (offset + distance.signum() as f64).clamp(-1., 1.);
+        if offset == 0. || distance == 0 {
             return;
         }
-        let direction = if self.layout.active_workspace_index() > departure.index {
-            1.
-        } else {
-            -1.
-        };
-        // A transferred window belongs exclusively to its new workspace.
-        departure.roots.retain(|(id, _)| {
-            self.layout
-                .stack()
-                .projected_anchor(*id, self.view_x())
-                .is_none()
-        });
-        departure.offset += direction;
-        if departure.offset == 0. {
-            return;
-        }
-        let opts = &self.layout.options;
-        let mut duration = Duration::from_millis(opts.animation_duration_ms.into());
-        if opts.animation_curve == AnimationCurve::Spring {
-            duration = duration.mul_f64(0.8_f64.sqrt());
-        }
-        let motion = Motion::new(
-            Instant::now(),
-            duration,
-            opts.animation_curve,
-            departure.offset,
-            0.,
-            departure.velocity,
-        );
+        let destination = self.layout.active_workspace_id();
+        roots.retain(|r| r.workspace != destination);
         self.slide = Some(Slide {
-            start_offset: departure.offset,
-            departure,
-            motion,
+            roots,
+            motion: Motion::workspace(&self.layout.options, offset, velocity),
+            start_offset: offset,
+            offset,
+            velocity,
         });
     }
 
     pub(super) fn advance_slide(&mut self, at: Instant) {
         if let Some(slide) = &mut self.slide {
             if let Some((offset, velocity)) = slide.motion.sample(at) {
-                slide.departure.offset = offset;
-                slide.departure.velocity = velocity;
+                slide.offset = offset;
+                slide.velocity = velocity;
             } else {
                 self.slide = None;
             }
         }
     }
 
-    pub(super) fn displacement(&self, id: WindowId) -> Point<f64, Logical> {
+    pub(crate) fn handoff_slide(&mut self) {
+        if let Some(slide) = self.slide.take() {
+            self.overview
+                .resume_switch(slide.motion, slide.offset, slide.velocity);
+        }
+    }
+
+    pub(crate) fn displacement(&self, id: WindowId) -> Point<f64, Logical> {
         let mut offset = self.reflow.offset(id);
         if let Some(slide) = &self.slide
             && let Some(state) = self.active_state()
         {
-            offset.y += slide.departure.offset * f64::from(state.bounds.size.h) / state.scale;
+            offset.y += slide.offset * f64::from(state.bounds.size.h) / state.scale;
         }
         offset
     }
@@ -107,23 +128,25 @@ impl Scene {
 
 impl Slide {
     pub(super) fn forget(&mut self, id: WindowId) {
-        self.departure.roots.retain(|(old, _)| *old != id);
+        self.roots.retain(|root| root.id != id);
     }
 
-    pub(super) fn outgoing(
+    pub(super) fn project(
         &self,
         scene: &Scene,
         state: &super::OutputState,
-        mut visit: impl FnMut(super::Projection),
+        mut visit: impl FnMut(WorkspaceId, super::Projection),
     ) {
-        let dy = (self.departure.offset - self.start_offset) * f64::from(state.bounds.size.h)
-            / state.scale;
-        for &(id, mut anchor) in &self.departure.roots {
+        let dy = (self.offset - self.start_offset) * f64::from(state.bounds.size.h) / state.scale;
+        for root in &self.roots {
+            let mut anchor = root.anchor;
             anchor.y += dy;
-            let geometry = scene.windows.projected_window(id).geometry;
-            if let Some(mut item) = geometry.candidate(id, anchor, 0., state.scale, state.bounds) {
+            let geometry = scene.windows.projected_window(root.id).geometry;
+            if let Some(mut item) =
+                geometry.candidate(root.id, anchor, 0., state.scale, state.bounds)
+            {
                 item.departing = true;
-                visit(item);
+                visit(root.workspace, item);
             }
         }
     }

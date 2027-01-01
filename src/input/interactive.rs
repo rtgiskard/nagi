@@ -8,7 +8,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::wl_seat::WlSeat,
     },
-    utils::{Logical, Point, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
     wayland::shell::xdg::ToplevelSurface,
 };
 
@@ -68,13 +68,10 @@ impl Nagi {
         self.focus_input_target(Some(crate::scene::Target::Window(id)), event.serial);
         let location = pointer.current_location();
         let edges = if event.button == RIGHT {
-            let mut point = location;
-            // Click-to-focus may have just started a scroll. Pick the corner
-            // under the pointer, not the one at the end of the animation.
-            if !self.scene.layout.floating_active() {
-                point.x += self.scene.view_x() - self.scene.layout.view_x();
-            }
-            let Some(corner) = self.scene.layout.resize_corner(point) else {
+            let Some(rect) = self.visible_window_rect(id) else {
+                return false;
+            };
+            let Some(corner) = self.scene.layout.resize_corner_at(location, rect) else {
                 return false;
             };
             Some(corner)
@@ -143,6 +140,15 @@ impl Nagi {
         }
     }
 
+    fn visible_window_rect(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
+        let mut rect = self.scene.layout.geometry(id)?;
+        rect.loc += self.scene.displacement(id);
+        if !self.scene.layout.floating_active() {
+            rect.loc.x -= self.scene.view_x();
+        }
+        Some(rect)
+    }
+
     fn begin_window_drag(
         &mut self,
         pointer: &PointerHandle<Self>,
@@ -154,7 +160,8 @@ impl Nagi {
         if self.focused_window() != Some(id) || self.scene.covering().is_some() {
             return false;
         }
-        let Some(drag) = self.scene.layout.begin_drag(edges) else {
+        let visible = self.visible_window_rect(id);
+        let Some(drag) = self.scene.layout.begin_drag_at(edges, visible) else {
             return false;
         };
         self.input_trigger = None;

@@ -29,8 +29,16 @@ impl LayoutState {
         Some(rect)
     }
 
+    #[cfg(test)]
     pub(crate) fn resize_corner(&self, point: Point<f64, Logical>) -> Option<Edges> {
-        let rect = self.focused_rect()?;
+        self.resize_corner_at(point, self.focused_rect()?)
+    }
+
+    pub(crate) fn resize_corner_at(
+        &self,
+        point: Point<f64, Logical>,
+        rect: Rectangle<f64, Logical>,
+    ) -> Option<Edges> {
         let left = point.x < rect.loc.x + rect.size.w / 2.;
         let top = point.y < rect.loc.y + rect.size.h / 2.;
         Some(Edges {
@@ -41,7 +49,16 @@ impl LayoutState {
         })
     }
 
-    pub(crate) fn begin_drag(&self, mut edges: Option<Edges>) -> Option<Drag> {
+    #[cfg(test)]
+    pub(crate) fn begin_drag(&self, edges: Option<Edges>) -> Option<Drag> {
+        self.begin_drag_at(edges, None)
+    }
+
+    pub(crate) fn begin_drag_at(
+        &self,
+        mut edges: Option<Edges>,
+        visible: Option<Rectangle<f64, Logical>>,
+    ) -> Option<Drag> {
         let id = self.focused_window()?;
         let floating = self.floating_active();
         if let Some(e) = &mut edges {
@@ -74,7 +91,7 @@ impl LayoutState {
         Some(Drag {
             id,
             floating,
-            start: self.focused_rect()?,
+            start: visible.or_else(|| self.focused_rect())?,
             edges,
         })
     }
@@ -269,6 +286,21 @@ mod tests {
         let old = l.geometry(id);
         assert!(!l.update_drag(&drag, (60., 0.).into()));
         assert_eq!(l.geometry(id), old);
+    }
+
+    #[test]
+    fn drag_takeover_starts_at_visible_floating_geometry() {
+        let mut l = layout();
+        let id = WindowId::from_raw(1);
+        l.toggle_floating();
+        let target = l.geometry(id).unwrap();
+        let visible = Rectangle::new(
+            target.loc + Point::<f64, Logical>::from((37.5, -12.25)),
+            target.size,
+        );
+        let drag = l.begin_drag_at(None, Some(visible)).unwrap();
+        assert!(l.update_drag(&drag, (0., 0.).into()));
+        assert_eq!(l.geometry(id), Some(visible));
     }
 
     #[test]

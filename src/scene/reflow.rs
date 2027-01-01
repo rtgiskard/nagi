@@ -11,6 +11,7 @@ pub(crate) struct Anchors {
 #[derive(Default)]
 pub(super) struct Reflow {
     offsets: HashMap<WindowId, Position>,
+    snapshot: HashMap<WindowId, Position>,
     motion: Option<Motion>,
     remaining: f64,
     reach: f64,
@@ -48,6 +49,20 @@ impl Reflow {
         }
         Position::default()
     }
+
+    fn target_reach(&self, offsets: &HashMap<WindowId, Position>) -> (bool, f64) {
+        let mut reach = 0.0_f64;
+        let same_offsets = offsets.iter().all(|(id, offset)| {
+            reach = reach.max(offset.x.abs());
+            self.offsets
+                .get(id)
+                .is_some_and(|old| old.upscale(self.remaining) == *offset)
+        });
+        (
+            self.active() && offsets.len() == self.offsets.len() && same_offsets,
+            reach,
+        )
+    }
 }
 
 impl Scene {
@@ -70,7 +85,7 @@ impl Scene {
             .map(move |(id, rect)| (id, rect.loc - Position::from((view, 0.))))
     }
 
-    pub(crate) fn before_reflow(&self) -> Option<Anchors> {
+    pub(crate) fn before_reflow(&mut self) -> Option<Anchors> {
         if self.layout.options.animation_duration_ms == 0
             || self.overview.visible()
             || self.active_state().is_none()
@@ -78,18 +93,22 @@ impl Scene {
         {
             return None;
         }
+        let mut positions = std::mem::take(&mut self.reflow.snapshot);
+        positions.clear();
+        positions.extend(
+            self.anchors()
+                .map(|(id, p)| (id, p + self.reflow.offset(id))),
+        );
         Some(Anchors {
             workspace: self.layout.active_workspace_id(),
-            positions: self
-                .anchors()
-                .map(|(id, p)| (id, p + self.reflow.offset(id)))
-                .collect(),
+            positions,
         })
     }
 
     pub(crate) fn after_reflow(&mut self, before: Option<Anchors>) {
         let Some(mut before) = before else { return };
         if before.workspace != self.layout.active_workspace_id() || self.covering().is_some() {
+            self.reflow.snapshot = before.positions;
             self.reflow.clear();
             return;
         }
@@ -102,7 +121,12 @@ impl Scene {
                 offsets.insert(id, old - target);
             }
         }
-        self.reflow.reach = offsets.values().map(|p| p.x.abs()).fold(0., f64::max);
+        let (same_target, reach) = self.reflow.target_reach(&offsets);
+        self.reflow.snapshot = before.positions;
+        if same_target {
+            return;
+        }
+        self.reflow.reach = reach;
         self.reflow.offsets = offsets;
         self.reflow.remaining = 1.;
         let options = &self.layout.options;
@@ -116,5 +140,33 @@ impl Scene {
                 0.,
             )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflow_keeps_motion_for_the_same_target() {
+        let id = WindowId::from_raw(1);
+        let mut reflow = Reflow {
+            offsets: [(id, Position::from((10., 0.)))].into_iter().collect(),
+            snapshot: HashMap::default(),
+            motion: Some(Motion::new(
+                Instant::now(),
+                Duration::from_millis(100),
+                crate::config::layout::AnimationCurve::Linear,
+                1.,
+                0.,
+                0.,
+            )),
+            remaining: 0.5,
+            reach: 10.,
+        };
+        let offsets = [(id, Position::from((5., 0.)))].into_iter().collect();
+        assert_eq!(reflow.target_reach(&offsets), (true, 5.));
+        reflow.remaining = 0.25;
+        assert!(!reflow.target_reach(&offsets).0);
     }
 }

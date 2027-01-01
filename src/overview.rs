@@ -3,12 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    animation::Motion,
-    config::layout::{AnimationCurve, LayoutConfig},
-    layout::WorkspaceId,
-    state::Nagi,
-};
+use crate::{animation::Motion, config::layout::LayoutConfig, layout::WorkspaceId, state::Nagi};
 use smithay::utils::SERIAL_COUNTER;
 
 type Position = smithay::utils::Point<f64, smithay::utils::Logical>;
@@ -91,26 +86,27 @@ impl Overview {
         }
     }
 
-    pub fn switch(&mut self, before: usize, after: usize, options: &LayoutConfig) {
-        if before == after || options.animation_duration_ms == 0 {
+    pub(crate) fn resume_switch(&mut self, motion: Motion, offset: f64, velocity: f64) {
+        self.offset_y = offset;
+        self.switch_velocity = velocity;
+        self.switching = Some(motion);
+    }
+
+    pub fn switch(&mut self, distance: isize, options: &LayoutConfig) {
+        if distance == 0 || options.animation_duration_ms == 0 {
             return;
         }
-        self.offset_y += after as f64 - before as f64;
-        let mut duration = Duration::from_millis(options.animation_duration_ms.into());
-        if options.animation_curve == AnimationCurve::Spring {
-            // Workspace motion uses stiffness 1000 instead of 800.
-            duration = duration.mul_f64(0.8_f64.sqrt());
+        self.offset_y += distance as f64;
+        if self.offset_y == 0. {
+            self.switch_velocity = 0.;
+            self.switching = None;
+        } else {
+            self.switching = Some(Motion::workspace(
+                options,
+                self.offset_y,
+                self.switch_velocity,
+            ));
         }
-        let now = Instant::now();
-        let velocity = self.switch_velocity;
-        self.switching = Some(Motion::new(
-            now,
-            duration,
-            options.animation_curve,
-            self.offset_y,
-            0.,
-            velocity,
-        ));
     }
 
     pub fn advance(&mut self, at: Instant) {
@@ -161,7 +157,9 @@ impl Nagi {
         }
         self.cancel_key_repeat();
         self.input_trigger = None;
-        if !open {
+        if open {
+            self.scene.handoff_slide();
+        } else {
             self.cancel_overview_input();
         }
         self.scene
@@ -261,6 +259,7 @@ impl Nagi {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config::layout::AnimationCurve;
 
     pub(crate) fn with_output(test: impl FnOnce(&mut Nagi)) {
         use smithay::{
@@ -360,7 +359,7 @@ pub(crate) mod tests {
         overview.advance(start + Duration::from_millis(100));
         let progress = 100. / f64::from(opts.animation_duration_ms);
         assert!((overview.scale() - (1. - progress * (1. - overview.options.zoom))).abs() < 1e-12);
-        overview.switch(0, 1, &opts);
+        overview.switch(1, &opts);
         overview.transition(false, &opts);
         assert!((overview.scale() - (1. - progress * (1. - overview.options.zoom))).abs() < 1e-12);
         assert!(!overview.open() && overview.visible());

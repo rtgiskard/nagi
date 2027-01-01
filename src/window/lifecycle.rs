@@ -660,14 +660,21 @@ impl Nagi {
         serial: Serial,
         select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
     ) -> bool {
+        self.navigate_workspace(serial, crate::layout::Transfer::Focus, |layout| {
+            let before = layout.active_workspace_index();
+            select(layout).then(|| layout.active_workspace_index() as isize - before as isize)
+        })
+    }
+
+    pub(crate) fn navigate_workspace(
+        &mut self,
+        serial: Serial,
+        transfer: crate::layout::Transfer,
+        select: impl FnOnce(&mut crate::layout::LayoutState) -> Option<isize>,
+    ) -> bool {
         let previous = self.scene.layout.focused_window();
-        let before = self
-            .scene
-            .overview
-            .open()
-            .then(|| self.scene.layout.active_workspace_index());
-        let departure = self.scene.departure();
-        if !select(&mut self.scene.layout) {
+        let departure = self.scene.departure(transfer);
+        let Some(distance) = select(&mut self.scene.layout) else {
             return false;
         }
         if let Some(before) = before {
@@ -683,7 +690,7 @@ impl Nagi {
         self.resize_layout(None);
         self.active_layout_changed();
         self.apply_focus(previous, serial);
-        self.scene.begin_slide(departure);
+        self.scene.begin_slide(departure, distance);
         true
     }
 

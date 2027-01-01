@@ -188,7 +188,7 @@ impl Nagi {
         let now = Instant::now();
         let period = self.scene.period_for(output);
         let active = self.scene.is_active_output(output);
-        let scrolling = active && self.scene.moving();
+        let moving = active && self.scene.moving();
         let animating = active && self.scene.animating();
         let flip = frame.submitted && self.direct_session();
         let mut frame = frame;
@@ -197,13 +197,13 @@ impl Nagi {
         }
         let (clock, events) = self.output_clock_mut(output);
         let grant = clock.finish_callbacks(frame, now, period);
-        clock.sample_animation(started, period, animating, scrolling, flip);
+        clock.sample_animation(started, period, animating, moving, flip);
         let scheduled = clock.schedule(events, output);
         if grant {
             self.send_callbacks(output);
         }
         if animating && flip {
-            self.request_output_redraw(output);
+            self.request_output_frame(output);
         }
         scheduled
     }
@@ -238,7 +238,7 @@ impl Nagi {
             self.send_callbacks(output);
         }
         if redraw && self.scene.animating() && self.scene.is_active_output(output) {
-            self.request_output_redraw(output);
+            self.request_output_frame(output);
         }
         action
     }
@@ -265,6 +265,18 @@ mod tests {
         assert_eq!(clock.deadline(), Some(submitted + period));
         assert!(clock.finish_callbacks(frame(true), submitted + period, period));
         assert_eq!(clock.deadline(), None);
+    }
+
+    #[test]
+    fn paint_only_flip_keeps_the_static_callback_deadline() {
+        let now = Instant::now();
+        let period = Duration::from_millis(16);
+        let mut clock = FrameClock::default();
+        clock.wait_for_callback(now, period);
+        clock.sample_animation(now, period, true, false, true);
+        assert!(clock.settled);
+        assert_eq!(clock.deadline(), Some(now + period));
+        assert_eq!(clock.redraw_due, None);
     }
 
     #[test]

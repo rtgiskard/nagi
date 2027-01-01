@@ -562,6 +562,7 @@ impl Scene {
             || self.slide.is_some()
     }
 
+    /// Advance all effects; return whether the seat needs a new hit test.
     pub fn advance(&mut self, at: Instant) -> bool {
         self.effects.advance(at);
         if !self.moving() {
@@ -1131,7 +1132,7 @@ impl Scene {
         if self.outputs.is_active(&state.output)
             && let Some(slide) = &self.slide
         {
-            slide.outgoing(self, state, visit);
+            slide.project(self, state, |_, item| visit(item));
         }
     }
 
