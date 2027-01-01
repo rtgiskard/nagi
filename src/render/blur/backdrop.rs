@@ -275,18 +275,41 @@ mod tests {
     #[test]
     fn feedback_excludes_covered_masks_and_occluded_backgrounds() {
         use super::super::{BackgroundEffect, Blur, Id, Mask};
-        use smithay::backend::renderer::{
-            damage::OutputDamageTracker,
-            element::{Kind, solid::SolidColorRenderElement},
+        use smithay::{
+            backend::renderer::{
+                damage::OutputDamageTracker,
+                element::{Kind, solid::SolidColorRenderElement},
+            },
+            output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
         };
 
         let output = Area::from_size((200, 80).into());
+        let output_handle = Output::new(
+            "test".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: "test".into(),
+            },
+        );
+        output_handle.change_current_state(
+            Some(Mode {
+                size: output.size,
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Integer(1)),
+            None,
+        );
         let mask = Area::new((20, 20).into(), (40, 30).into());
         let blur = Blur::new(
             &Id::new(),
             Mask::Rect(mask),
             mask,
             output,
+            &output_handle,
             1.,
             BackgroundEffect::default(),
         );

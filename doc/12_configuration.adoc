@@ -254,11 +254,12 @@ client margins count toward the shadow bounds.
 In `background-effect`, omit `blur` to follow the
 link:10_desktop.adoc#background-blur[client's blur request]. `blur #false`
 suppresses it. `blur #true` also blurs surfaces without a requested region,
-using the whole surface in that case. Effects are subject to renderer support
-and the output blur budget. The following options modify an active blur:
+using the whole surface in that case. Effects are subject to renderer support and the output blur budget. Excess xray effects are skipped when the xray replay budget is exhausted. The following options modify an active blur:
 
 * `xray #true` samples background-layer surfaces behind the target instead of
-  intervening application windows and panels.
+  intervening application windows and panels. Use it for launcher, dock, or
+  other overlays that intentionally need to see through application windows;
+  ordinary translucent panels should use blur without xray.
 * `saturation` sets color intensity (0 for grayscale, 1 for normal color).
 * `noise` adds stable grain (0–1, default 0).
 

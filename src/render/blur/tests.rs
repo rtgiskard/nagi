@@ -1,7 +1,10 @@
 use super::*;
-use smithay::backend::renderer::{
-    damage::OutputDamageTracker,
-    element::{Kind, render_elements, solid::SolidColorRenderElement},
+use smithay::{
+    backend::renderer::{
+        damage::OutputDamageTracker,
+        element::{Kind, render_elements, solid::SolidColorRenderElement},
+    },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
 };
 
 render_elements! {
@@ -10,13 +13,38 @@ render_elements! {
     Block=SolidColorRenderElement,
 }
 
+fn test_output(size: Size<i32, Physical>) -> Output {
+    let output = Output::new(
+        "test".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "test".into(),
+            model: "test".into(),
+            serial_number: "test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size,
+            refresh: 60_000,
+        }),
+        Some(Transform::Normal),
+        Some(Scale::Fractional(1.0)),
+        None,
+    );
+    output
+}
+
 fn effect(id: &Id, mask: Mask, output: Area) -> Item {
     let bounds = mask.bounds();
+    let output_handle = test_output(output.size);
     Item::Layer(FrameElement::Blur(Blur::new(
         id,
         mask,
         bounds,
         output,
+        &output_handle,
         1.,
         BackgroundEffect::default(),
     )))
@@ -72,11 +100,13 @@ fn unrelated_window_commits_only_refresh_framebuffer_blur() {
         let mut passes = 0;
         for frame in 0..60 {
             let rect = Area::new((20, 10).into(), (60, 40).into());
+            let output_handle = test_output(output.size);
             let mut blur = Blur::new(
                 &panel,
                 Mask::Rect(rect),
                 rect,
                 output,
+                &output_handle,
                 1.,
                 BackgroundEffect {
                     xray,

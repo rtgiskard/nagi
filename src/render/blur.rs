@@ -30,6 +30,9 @@ mod backdrop;
 mod region;
 #[cfg(test)]
 mod tests;
+mod xray;
+
+pub(super) use xray::{Key as XrayKey, refresh};
 
 type Area = Rectangle<i32, Physical>;
 type Source = Rectangle<f64, Buffer>;
@@ -58,6 +61,8 @@ pub(super) struct Layers<'a> {
     scale: f64,
     count: usize,
     pixels: i64,
+    xray_pixels: i64,
+    xray_count: usize,
     xray: bool,
 }
 
@@ -68,6 +73,8 @@ impl<'a> Layers<'a> {
             scale,
             count: 0,
             pixels: 0,
+            xray_pixels: 0,
+            xray_count: 0,
             xray: false,
         }
     }
@@ -122,6 +129,11 @@ impl<'a> Layers<'a> {
             return;
         }
         let background = Backdrop::new(elements, start, self.scale, color);
+        let output_area = self
+            .output
+            .current_mode()
+            .map(|mode| Area::from_size(self.output.current_transform().transform_size(mode.size)));
+        let shared_xray = self.xray_count > 1;
         for (index, element) in elements.iter_mut().enumerate() {
             if let FrameElement::Blur(blur) | FrameElement::Private(PrivateElement::Blur(blur)) =
                 element
@@ -129,6 +141,8 @@ impl<'a> Layers<'a> {
             {
                 let below = background.below(index);
                 blur.commit = below.commit(blur.commit, blur.bounds);
+                blur.xray_commit = output_area.map(|area| below.commit(0.into(), area));
+                blur.shared_xray = shared_xray;
                 blur.background = Some(below);
             }
         }
@@ -172,13 +186,35 @@ impl<'a> Layers<'a> {
         {
             return None;
         }
-        let effect = Blur::new(element.id(), mask, bounds, output, self.scale, *policy);
         let pixels = |size: Size<i32, Physical>| i64::from(size.w) * i64::from(size.h);
+        let effect_pixels = pixels(
+            footprint(bounds, self.scale)
+                .intersection(output)
+                .unwrap()
+                .size,
+        );
+        if policy.xray && !xray::budget_allows(self.xray_pixels, effect_pixels, pixels(output.size))
+        {
+            return None;
+        }
+        let effect = Blur::new(
+            element.id(),
+            mask,
+            bounds,
+            output,
+            self.output,
+            self.scale,
+            *policy,
+        );
         let total = self.pixels + pixels(effect.bounds.size);
         if total > 4 * pixels(output.size) {
             return None;
         }
         self.pixels = total;
+        if policy.xray {
+            self.xray_pixels += effect_pixels;
+            self.xray_count += 1;
+        }
         self.count += 1;
         self.xray |= policy.xray;
         Some(effect)
@@ -221,12 +257,27 @@ pub(crate) struct Blur {
     scale: f64,
     policy: BackgroundEffect,
     background: Option<Backdrop>,
+    output: Output,
+    xray_commit: Option<CommitCounter>,
+    shared_xray: bool,
 }
 
 impl Blur {
+    fn xray_key(&self, dst: Area, transform: Transform) -> Option<XrayKey> {
+        self.background.as_ref().map(|_| XrayKey {
+            commit: self.commit,
+            dst,
+            transform,
+        })
+    }
+
     pub(crate) fn for_capture(&self) -> Option<Self> {
         let background = self.background.as_ref()?.for_capture(self.bounds)?;
         let mask = self.mask.commit(self.scale, self.policy);
+        let xray_commit = self.output.current_mode().map(|mode| {
+            let area = Area::from_size(self.output.current_transform().transform_size(mode.size));
+            background.commit(0.into(), area)
+        });
         Some(Self {
             id: self.id.clone(),
             commit: background.commit(mask, self.bounds),
@@ -235,6 +286,9 @@ impl Blur {
             scale: self.scale,
             policy: self.policy,
             background: Some(background),
+            output: self.output.clone(),
+            xray_commit,
+            shared_xray: self.shared_xray,
         })
     }
 
@@ -243,6 +297,7 @@ impl Blur {
         mask: Mask,
         bounds: Area,
         output: Area,
+        output_handle: &Output,
         scale: f64,
         policy: BackgroundEffect,
     ) -> Self {
@@ -258,6 +313,9 @@ impl Blur {
             bounds,
             mask,
             scale,
+            output: output_handle.clone(),
+            xray_commit: None,
+            shared_xray: false,
         }
     }
 }
@@ -296,9 +354,9 @@ impl Element for Blur {
     }
 }
 
-// Smithay keeps a separate cache per output damage tracker and effect ID.
-// Removing the element (including on lock) retires both textures. Screencopy
-// renders with its own tracker and can never seed the display's cache.
+// Smithay keeps a separate cache per output damage tracker and effect ID for
+// the local crop and filter. The output-owned shared backdrop is content-keyed
+// and privacy-keyed, so display and screencopy can reuse only identical pixels.
 struct Textures {
     context: Id,
     xray: Option<XrayKey>,
@@ -307,39 +365,6 @@ struct Textures {
 }
 
 type Cache = RefCell<Option<Textures>>;
-
-#[derive(Clone, Copy, PartialEq)]
-struct XrayKey {
-    commit: CommitCounter,
-    dst: Area,
-    transform: Transform,
-}
-
-impl Blur {
-    fn xray_key(&self, dst: Area, transform: Transform) -> Option<XrayKey> {
-        self.background.as_ref().map(|_| XrayKey {
-            commit: self.commit,
-            dst,
-            transform,
-        })
-    }
-}
-
-// Smithay also requests capture for unrelated damage behind the effect.
-// Never reuse framebuffer samples, or publish a partially overwritten pass.
-fn refresh<E>(
-    stored: &mut Option<XrayKey>,
-    next: Option<XrayKey>,
-    render: impl FnOnce() -> Result<(), E>,
-) -> Result<(), E> {
-    if next.is_some() && *stored == next {
-        return Ok(());
-    }
-    *stored = None;
-    render()?;
-    *stored = next;
-    Ok(())
-}
 
 fn filter(
     frame: &mut GlesFrame<'_, '_>,
@@ -407,7 +432,19 @@ impl RenderElement<GlesRenderer> for Blur {
         let textures = cache.as_mut().unwrap();
         let key = self.xray_key(dst, frame.transformation());
         refresh(&mut textures.xray, key, || {
-            if let Some(background) = &self.background {
+            if self.shared_xray
+                && let Some(background) = &self.background
+            {
+                xray::copy_shared(
+                    frame,
+                    &self.output,
+                    background,
+                    self.xray_commit,
+                    src,
+                    half,
+                    &mut textures.backdrop,
+                )?;
+            } else if let Some(background) = &self.background {
                 background.draw(frame, &mut textures.backdrop, half, dst)?;
             } else {
                 let mut target = frame.renderer().as_mut().bind(&mut textures.backdrop)?;

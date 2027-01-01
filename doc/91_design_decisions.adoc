@@ -320,9 +320,12 @@ link:12_configuration.adoc#_appearance[appearance settings].
 link:10_desktop.adoc#background-blur[Layer Shell blur] samples the scene behind
 one surface, not the previous frame. A GPU blit downsamples the affected area;
 a horizontal filter runs when the backdrop changes and the vertical filter
-runs while compositing the requested region. The output damage tracker owns
-these textures only while the effect remains visible. Region complexity and
-per-output capture area are bounded. No pixels travel through the CPU for blur.
+runs while compositing the requested region. Ordinary blur textures belong to
+the output damage tracker while the effect remains visible. Multiple xray
+layers share one bounded, output-owned background texture keyed by the
+background commit, renderer context, transform and capture privacy mode.
+Region complexity and per-output capture area are bounded. No pixels travel
+through the CPU for blur.
 
 Nagi should start with built-in, maintainable effects rather than making
 user-supplied GLSL part of the configuration contract. A general render graph
