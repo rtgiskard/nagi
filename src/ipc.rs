@@ -13,7 +13,7 @@ const HELP: &str = "Usage: nagi msg action NAME [ARGUMENTS...] [--wrap] [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 
 Actions:
-  close-window | center-column | expand-column
+  close-window | quit | center-column | expand-column
   tag add|remove|toggle NAME | tag clear
   focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down [--wrap] or ID|previous|urgent

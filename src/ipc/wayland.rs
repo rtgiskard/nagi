@@ -168,7 +168,8 @@ impl<T: 'static> Dispatch<wl_registry::WlRegistry, ()> for Client<T> {
             && interface == NagiShellV1::interface().name
             && client.shell.is_none()
         {
-            client.shell = Some(registry.bind(name, version.min(2), handle, ()));
+            let version = version.min(NagiShellV1::interface().version);
+            client.shell = Some(registry.bind(name, version, handle, ()));
         }
     }
 }

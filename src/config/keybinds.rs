@@ -184,6 +184,21 @@ mod tests {
     }
 
     #[test]
+    fn quit_binding_runs_once_per_press() {
+        let keys = Config::parse("keybinds { Super+x quit; }".into())
+            .unwrap()
+            .keybinds;
+        let mods = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            keys.lookup(&mods, KEY_x),
+            Some(Some(Binding::once(Action::Quit)))
+        );
+    }
+
+    #[test]
     fn cooldowns_belong_to_chords_and_do_not_slide_on_suppression() {
         let mut keys = Config::parse(
             "keybinds {

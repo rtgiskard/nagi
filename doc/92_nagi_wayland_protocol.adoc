@@ -25,7 +25,7 @@ stream. Both kinds of root accept requests for advertised extensions.
 |`nagi_workspace_v1` |`workspace_activate` |Track workspace order, state and selection. Request activation on the workspace itself.
 |`nagi_toplevel_v1` |`workspace_toplevel_link`, `toplevel_activate`, `toplevel_close` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
 |`nagi_overview_v1` |`overview` |Observe and control overview mode.
-|`nagi_control_v1` |`control` |Send typed actions and receive a result for each request. Setting overview mode also requires `overview`.
+|`nagi_control_v1` |`control` |Send typed actions and receive a result for each request. Setting overview mode also requires `overview`; `quit` requires interface version 3.
 |`nagi_inspect_v1` |`inspection` |Request one detailed workspace and window snapshot with `inspect`.
 |`nagi_diagnostics_v1` |`diagnostics` |Query DRM outputs and presentation state or sample frame statistics. Direct sessions only.
 |===
@@ -131,6 +131,10 @@ confirms the window is gone. `not_applied` covers a no-op or a policy block,
 are distinct from a Wayland protocol error or a lost connection. Do not replay
 an action on timeout: it may already have taken effect.
 
+Version 3 adds `quit`. Check the control object's version before sending it.
+Nagi reports `applied` before exiting. A locked session, an active popup grab
+or a shutdown already in progress returns `not_applied`.
+
 == Detailed snapshots
 
 An `inspect` request creates a one-shot `nagi_inspect_v1` object. Each workspace
@@ -219,8 +223,8 @@ normal serial-correlated `result` event. The CLI spells these operations
 
 Older clients may bind version 1 and continue to receive the original events
 and requests. They do not receive output events or advertise the `outputs`
-capability; clients that need multi-output state should bind version 2 and
-check that capability before using these members.
+capability; clients that need multi-output state should bind version 2 or
+later and check that capability before using these members.
 
 == Versioning and compatibility
 

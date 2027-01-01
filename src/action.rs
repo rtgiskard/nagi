@@ -25,6 +25,7 @@ pub(crate) enum OutputTransfer {
 pub enum Action {
     Tag(TagAction),
     CloseFocused,
+    Quit,
     Spawn(crate::input::Program),
     SetMode(Mode, Option<bool>),
     SetFloating(Option<bool>),
@@ -91,6 +92,7 @@ impl Action {
         let Some(arg) = arg else {
             return Some(match name {
                 "close-window" => Self::CloseFocused,
+                "quit" => Self::Quit,
                 "center-column" => Self::CenterColumn,
                 "expand-column" => Self::ExpandColumn,
                 _ => return None,
@@ -229,7 +231,7 @@ fn size(arg: &str, width: bool) -> Option<Resize> {
 
 impl Nagi {
     pub fn execute_action(&mut self, action: Action) -> bool {
-        if self.session_lock_active() {
+        if self.stopping || self.session_lock_active() {
             return false;
         }
         // A layer holding keyboard focus is not permission to close or edit
@@ -238,6 +240,7 @@ impl Nagi {
             && !matches!(
                 action,
                 Action::Spawn(_)
+                    | Action::Quit
                     | Action::Focus { .. }
                     | Action::FocusWindow(_)
                     | Action::SwitchLayer
@@ -299,6 +302,10 @@ impl Nagi {
                     eprintln!("nagi: launching {:?}: {error}", command.get_program());
                     return false;
                 }
+                return true;
+            }
+            Action::Quit => {
+                self.request_exit();
                 return true;
             }
             Action::SetMode(mode, enable) => {
@@ -482,5 +489,17 @@ impl Nagi {
         self.scene.after_reflow(before);
         self.active_layout_changed();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Action;
+
+    #[test]
+    fn quit_requires_no_arguments() {
+        assert_eq!(Action::parse("quit", None, None, None), Some(Action::Quit));
+        assert_eq!(Action::parse("quit", Some("now"), None, None), None);
+        assert_eq!(Action::parse("quit", None, Some("now"), None), None);
     }
 }

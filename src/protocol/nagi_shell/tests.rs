@@ -1010,6 +1010,25 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
 }
 
 #[test]
+fn version_three_quit_reports_applied_before_exit() {
+    let (mut nagi, mut session) = setup_version(3);
+    session.sync(&mut nagi);
+    let queue = session.queue.handle();
+    let shell = session.peer.shell.as_ref().unwrap().clone();
+    let control = shell.control(&queue, ());
+    control.quit(7);
+    control.quit(8);
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Result(7, Status::Applied),
+            Event::Result(8, Status::NotApplied),
+        ]
+    );
+    assert!(!nagi.execute_action(crate::action::Action::Quit));
+}
+
+#[test]
 fn shell_control_reports_each_request_and_ends_with_subscription() {
     use Status::{NotApplied, NotFound, Rejected};
     let (mut nagi, mut session) = setup();

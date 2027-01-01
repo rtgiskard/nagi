@@ -35,6 +35,7 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
     };
     Some(match action {
         Action::CloseFocused => Request::CloseFocused { serial },
+        Action::Quit => Request::Quit { serial },
         Action::FocusWindow(WindowTarget::Id(id)) => Request::ActivateToplevel {
             serial,
             identifier: id.to_string(),
@@ -178,6 +179,9 @@ pub(super) fn send(request: Request<'_>) -> Result<bool> {
     }
     let (mut client, mut queue) = Client::connect(required, None)?;
     let control = client.shell().control(&queue.handle(), ());
+    if matches!(&request, Request::Quit { .. }) && control.version() < 3 {
+        return Err("nagi_control_v1 quit requires protocol version 3".into());
+    }
     // Never retry an unacknowledged action: it may already have taken effect.
     control.send_request(request)?;
     client.wait(&mut queue, |client| client.data.is_some())?;
@@ -242,6 +246,14 @@ mod tests {
         assert!(matches!(
             request(Action::parse("focus-window", Some("00042"), None, None).unwrap()),
             Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
+        ));
+    }
+
+    #[test]
+    fn quit_maps_to_the_version_three_control_request() {
+        assert!(matches!(
+            request(Action::Quit),
+            Some(Request::Quit { serial: SERIAL })
         ));
     }
 

@@ -17,6 +17,9 @@ use wayland_server::{
     protocol::wl_output,
 };
 
+// The scanner reads the XML inside its proc macros, outside rustc's dep-info.
+const _: &[u8] = include_bytes!("../../protocol/nagi-shell-v1.xml");
+
 mod __interfaces {
     wayland_scanner::generate_interfaces!("protocol/nagi-shell-v1.xml");
 }
@@ -40,7 +43,7 @@ pub fn register<D>(display: &DisplayHandle) -> GlobalId
 where
     D: GlobalDispatch<NagiShellV1, ()> + 'static,
 {
-    display.create_global::<D, NagiShellV1, _>(2, ())
+    display.create_global::<D, NagiShellV1, _>(NagiShellV1::interface().version, ())
 }
 
 mod diagnostics;
@@ -915,7 +918,8 @@ fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> O
 
 impl Nagi {
     fn control_blocked(&self) -> bool {
-        self.session_lock_active()
+        self.stopping
+            || self.session_lock_active()
             || self
                 .popup_grab
                 .as_ref()
@@ -1054,6 +1058,7 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                 transfer,
             } => (serial, control_output(target, transfer)),
             Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
+            Request::Quit { serial } => (serial, Some(Action::Quit)),
             Request::ActivateWorkspace { serial, index } => {
                 let action = (index as usize)
                     .try_into()

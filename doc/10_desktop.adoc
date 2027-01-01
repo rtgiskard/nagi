@@ -37,8 +37,9 @@ Run `nagi --command foot` as the logged-in user, not as root.
 Outputs refresh independently. See <<multiple-outputs,using several outputs>>
 for navigation and window placement.
 
-Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
-to exit Nagi. Closing the client does not end the session.
+Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs. To end the session,
+run `nagi msg action quit` or press `Ctrl+Alt+Backspace` on a direct VT.
+Closing the client does not end the session.
 
 [[desktop-login]]
 === Desktop login and portals
@@ -314,6 +315,7 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 |`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
 |`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window. Only `tag toggle transparent` has a default shortcut.
 |`tag clear` |Remove all its labels.
+|`quit` |End the session. IPC requests are blocked while locked or during a popup grab.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces and outputs.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="nagi_shell_v1">
-  <interface name="nagi_shell_v1" version="2">
+  <interface name="nagi_shell_v1" version="3">
     <description summary="batched desktop state and actions">
       On bind, the compositor sends capabilities once, creates objects before
       referencing them, and sends properties, memberships and focus followed
@@ -163,12 +163,13 @@
     <request name="destroy" type="destructor"/>
   </interface>
 
-  <interface name="nagi_control_v1" version="2">
+  <interface name="nagi_control_v1" version="3">
     <description summary="typed compositor actions with correlated results">
       Each action gets one result with the supplied serial, independent of
       shell done serials. Applied reports action dispatch, not a subsequent
       client response or state change. For instance, a close sends a request
-      to the application; only a toplevel removal confirms it closed.
+      to the application; only a toplevel removal confirms it closed. The
+      version-3 quit request reports applied before the compositor exits.
     </description>
     <enum name="status">
       <entry name="applied" value="0" summary="the compositor applied the action"/>
@@ -345,6 +346,14 @@
       <arg name="serial" type="uint"/>
       <arg name="target" type="string"/>
       <arg name="transfer" type="uint" enum="output_transfer"/>
+    </request>
+    <request name="quit" since="3">
+      <description summary="request an orderly compositor exit">
+        The result is sent before the compositor stops. The request is not
+        applied while the session is locked, a popup grab is active or the
+        compositor is already shutting down.
+      </description>
+      <arg name="serial" type="uint"/>
     </request>
   </interface>
 
