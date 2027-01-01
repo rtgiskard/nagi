@@ -295,6 +295,76 @@ impl Fill {
         }
     }
 
+    fn interpolated(
+        from: Paint,
+        to: Paint,
+        amount: f32,
+        opacity: f32,
+        rect: Area,
+        viewport: Area,
+        visible: Area,
+    ) -> Option<Self> {
+        let (from, to, gradient) = match (from, to) {
+            (Paint::Solid(from), Paint::Solid(to)) => (
+                (super::premultiplied(from, 1.), super::premultiplied(to, 1.)),
+                (super::premultiplied(from, 1.), super::premultiplied(to, 1.)),
+                [0.; 3],
+            ),
+            (
+                Paint::Linear {
+                    from: from_a,
+                    to: from_b,
+                    axis,
+                    relative_to,
+                },
+                Paint::Linear {
+                    from: to_a,
+                    to: to_b,
+                    axis: other_axis,
+                    relative_to: other_relative,
+                },
+            ) if axis == other_axis && relative_to == other_relative => {
+                let reference = match relative_to {
+                    RelativeTo::Window => rect,
+                    RelativeTo::WorkspaceView => viewport,
+                };
+                let w = reference.size.w as f32;
+                let h = reference.size.h as f32;
+                let span = (axis[0].abs() * w + axis[1].abs() * h).max(1.);
+                let offset = visible.loc - reference.loc;
+                let bias = 0.5
+                    + (axis[0] * (offset.x as f32 - w * 0.5)
+                        + axis[1] * (offset.y as f32 - h * 0.5))
+                        / span;
+                (
+                    (
+                        super::premultiplied(from_a, 1.),
+                        super::premultiplied(from_b, 1.),
+                    ),
+                    (
+                        super::premultiplied(to_a, 1.),
+                        super::premultiplied(to_b, 1.),
+                    ),
+                    [axis[0] / span, axis[1] / span, bias],
+                )
+            }
+            _ => return None,
+        };
+        let lerp = |a: Color32F, b: Color32F| {
+            Color32F::new(
+                (a.r() + (b.r() - a.r()) * amount) * opacity,
+                (a.g() + (b.g() - a.g()) * amount) * opacity,
+                (a.b() + (b.b() - a.b()) * amount) * opacity,
+                (a.a() + (b.a() - a.a()) * amount) * opacity,
+            )
+        };
+        Some(Self {
+            from: lerp(from.0, to.0),
+            to: lerp(from.1, to.1),
+            gradient,
+        })
+    }
+
     fn new(paint: Paint, opacity: f32, rect: Area, viewport: Area, visible: Area) -> Option<Self> {
         use super::premultiplied;
         if opacity == 0. {
@@ -371,6 +441,42 @@ impl Border {
             outer,
             shape,
             width: stroke.width,
+            fill,
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn interpolated(
+        id: &Id,
+        rect: Area,
+        viewport: Area,
+        band: Option<Area>,
+        radius: f32,
+        from: super::Stroke,
+        to: super::Stroke,
+        amount: f32,
+        opacity: f32,
+    ) -> Option<Self> {
+        if from.width != to.width {
+            return None;
+        }
+        let outer = match band {
+            Some(band) => rect.intersection(band)?,
+            None => rect,
+        };
+        let shape = Shape::new(Area::new(rect.loc - outer.loc, rect.size), radius);
+        let fill =
+            Fill::interpolated(from.paint, to.paint, amount, opacity, rect, viewport, outer)?;
+        let mut key = DefaultHasher::new();
+        shape.bounds().map(f32::to_bits).hash(&mut key);
+        [shape.radius, from.width].map(f32::to_bits).hash(&mut key);
+        fill.gradient.map(f32::to_bits).hash(&mut key);
+        fill.from.components().map(f32::to_bits).hash(&mut key);
+        fill.to.components().map(f32::to_bits).hash(&mut key);
+        Some(Self {
+            id: id.namespaced(key.finish() as usize),
+            outer,
+            shape,
+            width: from.width,
             fill,
         })
     }
@@ -488,6 +594,23 @@ mod tests {
             assert!(damaged(10));
             assert!(!damaged(10));
         }
+    }
+
+    #[test]
+    fn interpolated_solid_colors_remain_premultiplied() {
+        use crate::config::windows::WindowColor;
+        let fill = Fill::interpolated(
+            Paint::Solid(WindowColor([1., 0., 0., 0.5])),
+            Paint::Solid(WindowColor([0., 0., 1., 1.])),
+            0.5,
+            0.5,
+            Area::from_size((10, 10).into()),
+            Area::from_size((10, 10).into()),
+            Area::from_size((10, 10).into()),
+        )
+        .unwrap();
+        assert_eq!(fill.from.components(), [0.125, 0., 0.25, 0.375]);
+        assert_eq!(fill.to, fill.from);
     }
 
     #[test]

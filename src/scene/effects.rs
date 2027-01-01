@@ -69,6 +69,11 @@ impl Scene {
             && self
                 .window_redraw_output(id)
                 .is_some_and(|o| self.is_active_output(o))
+            && self
+                .layout
+                .stack()
+                .projected_anchor(id, self.view_x())
+                .is_some()
         {
             // Start legible. The strip may already be moving beneath the new window.
             self.effects
@@ -95,6 +100,8 @@ impl Scene {
             let (_, policy, urgent) = self.windows.render_window(id);
             if urgent
                 || !(policy.focus_ring.enabled || policy.border.enabled)
+                || crate::render::stroke(policy, true, false, None, 1.)
+                    == crate::render::stroke(policy, false, false, None, 1.)
                 || self
                     .layout
                     .stack()

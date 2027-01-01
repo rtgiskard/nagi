@@ -34,12 +34,12 @@ fn premultiplied(color: crate::config::windows::WindowColor, opacity: f32) -> Co
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
-struct Stroke {
+pub(crate) struct Stroke {
     width: f32,
     paint: Paint,
 }
 
-fn stroke(
+pub(crate) fn stroke(
     policy: &crate::config::windows::WindowPolicy,
     focused: bool,
     urgent: bool,
@@ -338,16 +338,15 @@ pub(crate) fn append_scene(
             (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
         let decoration =
             |focused| stroke(item.policy, focused, item.urgent, selected, scale as f32);
-        let strokes = if let Some(t) = item.emphasis.filter(|_| !overview && !item.urgent) {
+        let emphasis = item.emphasis.filter(|_| !overview && !item.urgent);
+        let strokes = emphasis.map_or([(decoration(item.focused), opacity), (None, 0.)], |t| {
             let (active, inactive) = (decoration(true), decoration(false));
             if active == inactive {
                 [(active, opacity), (None, 0.)]
             } else {
                 [(active, opacity * t), (inactive, opacity * (1. - t))]
             }
-        } else {
-            [(decoration(item.focused), opacity), (None, 0.)]
-        };
+        });
         crate::scene::trees(item.window, item.origin, scale, |root, origin| {
             if root != item.window.toplevel()?.wl_surface() {
                 if !overview {
@@ -355,18 +354,39 @@ pub(crate) fn append_scene(
                 }
                 return None::<()>;
             }
-            for (stroke, opacity) in strokes {
-                let Some(stroke) = stroke else { continue };
-                let border = round::Border::new(
-                    &Id::from(root),
-                    clip,
-                    item.viewport,
-                    item.clip,
-                    radius,
-                    stroke,
-                    opacity,
-                );
-                elements.extend(border.map(FrameElement::Border));
+            let blended = emphasis.and_then(|t| {
+                let active = decoration(true)?;
+                let inactive = decoration(false)?;
+                (active.width == inactive.width).then(|| {
+                    round::Border::interpolated(
+                        &Id::from(root),
+                        clip,
+                        item.viewport,
+                        item.clip,
+                        radius,
+                        inactive,
+                        active,
+                        t,
+                        opacity,
+                    )
+                })?
+            });
+            if let Some(border) = blended {
+                elements.push(FrameElement::Border(border));
+            } else {
+                for (stroke, opacity) in strokes {
+                    let Some(stroke) = stroke else { continue };
+                    let border = round::Border::new(
+                        &Id::from(root),
+                        clip,
+                        item.viewport,
+                        item.clip,
+                        radius,
+                        stroke,
+                        opacity,
+                    );
+                    elements.extend(border.map(FrameElement::Border));
+                }
             }
             if overview || radius > 0. || item.policy.clip_to_geometry {
                 import_tree(
