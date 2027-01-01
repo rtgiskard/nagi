@@ -239,6 +239,7 @@ impl ImeKeys {
         state: KeyState,
         time: InputTime,
     ) -> bool {
+        let rejected = self.take_rejected(source, code);
         // Prefer the latest transition on a timestamp collision. A recognized
         // release may only retire its own press, even across focus changes.
         let echo = self
@@ -251,6 +252,9 @@ impl ImeKeys {
         let press = match echo {
             Some(event) if event.revoked || event.press.is_none() => return false,
             Some(event) => event.press,
+            // A rejected down rules out the device-only fallback, not a
+            // physical release paired with a key inherited on enter.
+            None if rejected && state == KeyState::Released => return false,
             None => None,
         };
         if state == KeyState::Released {
@@ -297,6 +301,14 @@ impl ImeKeys {
             enters,
         });
         forward
+    }
+
+    fn take_rejected(&mut self, source: KeyboardSource, code: Keycode) -> bool {
+        let Some(i) = self.rejected.iter().position(|key| *key == (source, code)) else {
+            return false;
+        };
+        self.rejected.swap_remove(i);
+        true
     }
 
     fn invalidate_returns(&mut self) {
@@ -467,20 +479,14 @@ impl VirtualKeyboardHandler for Nagi {
                 let device = event.device();
                 let pressed = event.state() == KeyState::Pressed;
                 let code = event.key_code();
-                let id = (device.source(), code);
                 let allowed = !locked
                     && returning(&device)
                     && (!pressed || (keyboard.is_focused() && self.ime_focus_current()));
                 let keys = self.ime_keys.as_mut().unwrap();
-                if let Some(i) = keys.rejected.iter().position(|key| *key == id) {
-                    keys.rejected.swap_remove(i);
-                    if !pressed {
-                        return;
-                    }
-                }
                 if !allowed {
+                    keys.take_rejected(device.source(), code);
                     if pressed {
-                        keys.rejected.push(id);
+                        keys.rejected.push((device.source(), code));
                     }
                     return;
                 }

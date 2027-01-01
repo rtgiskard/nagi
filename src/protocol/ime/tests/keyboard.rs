@@ -567,6 +567,26 @@ fn physical_and_returned_keys_release_once_in_either_teardown_order() {
 }
 
 #[test]
+fn a_rejected_echo_can_still_close_its_inherited_physical_press() {
+    use smithay::backend::input::KeyState::{Pressed, Released};
+    let (mut server, mut app, mut ime) = Server::new();
+    let (_, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
+    physical(&mut server, 1, 30, Pressed);
+    assert!(server.nagi.set_overview(Some(true)));
+    keyboard.key(1, 30, 1);
+    ime.sync(&mut server);
+    assert!(server.nagi.set_overview(Some(false)));
+    app.sync(&mut server);
+    assert_eq!(app.events.entered_keys, Some(30u32.to_ne_bytes().to_vec()));
+    physical(&mut server, 2, 30, Released);
+    keyboard.key(2, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.key_states, [wl_keyboard::KeyState::Released]);
+    assert!(bind_snapshot(&mut server, &mut app).0.is_empty());
+}
+
+#[test]
 fn a_rejected_press_cannot_release_a_later_inherited_hold() {
     use smithay::backend::input::KeyState::{Pressed, Released};
     for destroy in [false, true] {
