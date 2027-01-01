@@ -45,7 +45,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 
 [dependencies.smithay]
 git = "https://github.com/rtgiskard/smithay.git"
-rev = "4e44b2ed4380006ba2ee547e9cc993248a2d1ba7"
+rev = "c700c1cc337cea176f29e9808279de6786ef3c27"
 default-features = false
 features = [
     "backend_drm",

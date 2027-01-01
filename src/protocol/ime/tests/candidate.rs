@@ -8,6 +8,61 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 use wayland_server::Resource as _;
 
+#[test]
+fn caret_updates_are_distinct_per_role_and_activation() {
+    let (mut server, mut app, mut ime) = Server::new();
+    let (method, _) = ime.input_method();
+    let q = ime.queue.handle();
+    let compositor = ime.bind::<wl_compositor::WlCompositor>();
+    let old = method.get_input_popup_surface(&compositor.create_surface(&q, ()), &q, ());
+    ime.sync(&mut server);
+    app.editor(&mut server);
+    let text = app.text_input();
+    enable(&text, &mut app, &mut server);
+    ime.sync(&mut server);
+    let before = ime.events.im_done;
+    for width in [0, 0, 3, 3] {
+        text.set_cursor_rectangle(8, 8, width, 16);
+        text.commit();
+    }
+    app.sync(&mut server);
+    ime.sync(&mut server);
+    assert_eq!(ime.events.im_done, before + 4);
+    assert_eq!(ime.events.rectangles, [(8, 8, 0, 16), (8, 8, 3, 16)]);
+    let next = method.get_input_popup_surface(&compositor.create_surface(&q, ()), &q, ());
+    old.destroy();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_role().is_some());
+    text.enable();
+    text.set_cursor_rectangle(8, 8, 3, 16);
+    text.commit();
+    app.sync(&mut server);
+    ime.sync(&mut server);
+    assert_eq!(&ime.events.rectangles[2..], &[(8, 8, 3, 16); 2]);
+    next.destroy();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_role().is_none());
+}
+
+#[test]
+fn assigning_two_candidate_roles_to_one_surface_is_a_protocol_error() {
+    let (mut server, _, ime) = Server::new();
+    let (method, _) = ime.input_method();
+    let q = ime.queue.handle();
+    let popup = ime
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    method.get_input_popup_surface(&popup, &q, ());
+    method.get_input_popup_surface(&popup, &q, ());
+    ime.connection.flush().unwrap();
+    server.display.dispatch_clients(&mut server.nagi).unwrap();
+    server.display.flush_clients().unwrap();
+    let _ = ime.queue.prepare_read().unwrap().read();
+    let error = ime.connection.protocol_error().unwrap();
+    assert_eq!(error.object_id, method.id().protocol_id());
+    assert_eq!(error.code, 0);
+}
+
 fn candidate(ime: &mut Peer, server: &mut Server) -> [wl_surface::WlSurface; 2] {
     let q = ime.queue.handle();
     let (method, _) = ime.input_method();

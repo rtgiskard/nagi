@@ -111,6 +111,35 @@ mod tests {
     use smithay::backend::input::{InputTime, KeyState, Keycode};
 
     #[test]
+    fn repeat_reload_reaches_only_the_current_input_method_grab() {
+        use wayland_client::Proxy;
+        let (mut server, _, mut ime) = Server::new();
+        let (method, _) = ime.input_method();
+        let first = method.grab_keyboard(&ime.queue.handle(), ());
+        ime.sync(&mut server);
+        ime.events.grab_repeats.clear();
+        let mut config = config::Config::default();
+        config.input.keyboard.repeat_rate = 23;
+        config.input.keyboard.repeat_delay = 425;
+        apply_config(&mut server.nagi, config).unwrap();
+        let second = method.grab_keyboard(&ime.queue.handle(), ());
+        ime.sync(&mut server);
+        let mut config = config::Config::default();
+        config.input.keyboard.repeat_rate = 0;
+        config.input.keyboard.repeat_delay = 410;
+        apply_config(&mut server.nagi, config).unwrap();
+        ime.sync(&mut server);
+        assert_eq!(
+            ime.events.grab_repeats,
+            [
+                (first.id().protocol_id(), 23, 425),
+                (second.id().protocol_id(), 23, 425),
+                (second.id().protocol_id(), 0, 410)
+            ]
+        );
+    }
+
+    #[test]
     fn updating_repeat_settings_keeps_locked_modifiers() {
         let (mut server, _, _) = Server::new();
         let state = &mut server.nagi;

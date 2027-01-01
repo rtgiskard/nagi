@@ -20,10 +20,7 @@ use smithay::{
             SubsurfaceUserData, SurfaceAttributes, add_destruction_hook, get_parent, get_role,
             is_sync_subsurface, with_states,
         },
-        input_method::{
-            INPUT_POPUP_SURFACE_ROLE, InputMethodPopupSurfaceUserData, InputMethodSeat,
-            InputMethodUserData,
-        },
+        input_method::INPUT_POPUP_SURFACE_ROLE,
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
         session_lock::ExtLockSurfaceUserData,
@@ -136,16 +133,6 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
         }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
             state.selection_source_destroyed(source.id());
-        }
-        if ((data as &dyn Any).is::<InputMethodPopupSurfaceUserData>()
-            && state
-                .scene
-                .input_popup_role()
-                .is_some_and(|role| !role.alive()))
-            || ((data as &dyn Any).is::<InputMethodUserData<Self>>()
-                && !state.seat.input_method().has_instance())
-        {
-            state.dismiss_input_popup();
         }
         if let Some((child, parent)) = removed {
             state.leave_surface_tree(child);

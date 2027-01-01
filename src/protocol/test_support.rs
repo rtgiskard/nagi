@@ -66,6 +66,8 @@ pub(crate) struct Events {
     pub(crate) edits: Vec<Edit>,
     pub(crate) im_done: u32,
     pub(crate) grab_modifiers: Option<u32>,
+    pub(crate) grab_repeats: Vec<(u32, i32, i32)>,
+    pub(super) rectangles: Vec<(i32, i32, i32, i32)>,
     pub(super) grab_keys: Vec<(u32, u32, u32)>,
     pub(crate) surrounding: Option<String>,
     pub(crate) touch: Vec<TouchNotice>,
@@ -101,13 +103,34 @@ ignore!(
     XdgWmBase,
     ZwpTextInputManagerV3,
     ZwpInputMethodManagerV2,
-    ZwpInputPopupSurfaceV2,
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1,
 );
 
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::Event as Edit;
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::Event as MethodEvent;
+
+impl Dispatch<ZwpInputPopupSurfaceV2, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &ZwpInputPopupSurfaceV2,
+        event: wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::Event;
+        if let Event::TextInputRectangle {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            s.rectangles.push((x, y, width, height));
+        }
+    }
+}
 
 impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for Events {
     fn event(
@@ -124,6 +147,9 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for Events {
                 s.grab_keys.push((grab.id().protocol_id(), key, serial))
             }
             Event::Modifiers { mods_depressed, .. } => s.grab_modifiers = Some(mods_depressed),
+            Event::RepeatInfo { rate, delay } => {
+                s.grab_repeats.push((grab.id().protocol_id(), rate, delay))
+            }
             _ => (),
         }
     }
