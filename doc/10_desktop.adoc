@@ -40,6 +40,55 @@ for navigation and window placement.
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs and `Ctrl+Alt+Backspace`
 to exit Nagi. Closing the client does not end the session.
 
+[[desktop-login]]
+=== Desktop login and portals
+
+Install `nagi` on `PATH`, `nagi.desktop` under `share/wayland-sessions/`
+and `nagi-portals.conf` under `share/xdg-desktop-portal/`. These paths are
+relative to the installation prefix. From a source checkout, `make install
+PREFIX=/usr` builds and installs all three; the installation step requires
+write access to the prefix. For packaging, set `DESTDIR` to a staging root.
+Configure a terminal or launcher in link:12_configuration.adoc#_session_startup[startup]
+before logging in.
+
+Select *Nagi* in the display manager or run `nagi --session` on a fresh
+local VT. A display manager can pass `XDG_VTNR` instead of attaching the VT
+to standard input. An existing Wayland or X11 display is rejected. For an
+ad-hoc or nested session use plain `nagi`; it does not import variables into
+the session bus or change the host's portal selection.
+
+The desktop entry sets up a Wayland session with `XDG_CURRENT_DESKTOP=nagi`
+and `XDG_SESSION_DESKTOP=nagi`. After the display is ready, Nagi runs
+`dbus-update-activation-environment --systemd` before starting configured
+programs. It publishes the desktop identity, `WAYLAND_DISPLAY` and, when
+available, the Xwayland `DISPLAY` to the session bus and user service manager.
+An import failure is reported but does not prevent application startup.
+Use a fresh graphical login: activation variables are shared by services on
+that bus and do not reconfigure an already running portal.
+
+For desktop applications install `xdg-desktop-portal`,
+`xdg-desktop-portal-gtk` for general interfaces such as file selection,
+`xdg-desktop-portal-wlr` for screenshots and screen sharing, `grim`, PipeWire
+and a session manager such as WirePlumber. The installed preferences apply
+only to Nagi. User portal configuration can override them.
+
+For window sharing use a wlr backend with foreign-toplevel support and a
+chooser that lists windows. A monitor-only chooser such as `slurp` cannot
+select a window. For example, with `fuzzel` installed, put the following in
+`~/.config/xdg-desktop-portal-wlr/nagi` before login:
+
+[source,ini]
+----
+[screencast]
+chooser_type=dmenu
+chooser_cmd=fuzzel --dmenu
+----
+
+The backend selects the source and supplies a PipeWire stream to the
+application. Check the portal user service logs and `pw-cli ls Node` if
+sharing fails. A chooser is not guaranteed: some backend configurations
+select an output without prompting.
+
 [[xwayland]]
 === Running X11 applications
 
@@ -461,7 +510,7 @@ can force or suppress blur. Nagi can skip excessively complex
 regions or additional effects when an output's blur budget is exhausted.
 
 [[screencopy]]
-== Capturing the output
+== Capturing outputs and windows
 
 Both backends expose `wlr-screencopy` to any connected Wayland client without
 a permission prompt. Only give trusted clients access to the display.
@@ -471,31 +520,36 @@ capture the output. Regions use output-local logical coordinates and are
 clipped to the output. Adjacent regions share a pixel boundary even at
 fractional scales. `grim -c` requests cursor composition. Each live output can
 be selected by a client; powered-off outputs and outputs that are no longer present are
-rejected. Captures use shared memory and show the composed scene, not proof of
+rejected. Captures show the composed scene, not proof of
 a hardware page flip.
 
 For repeated `wlr-screencopy` requests on the same output and region,
 `copy_with_damage` waits for changes since the last successful copy on that
 manager, including a plain `copy`. Use separate managers for independent streams.
 
-Nagi also advertises `ext-image-capture-source-v1` for outputs and
-`ext-image-copy-capture-v1` for shared-memory streams. The first frame is
-immediate; later requests wait for damage. Use the most recently advertised
-buffer size, including after a mode change. Destroying the capture session
-does not cancel a frame already created from it. To discard the frame,
-destroy the frame itself.
+`ext-image-capture-source-v1` and `ext-image-copy-capture-v1` support both
+outputs and mapped windows. With recent versions of `lswt` and `grim`,
+find the window's foreign-toplevel identifier with `lswt` and run
+`grim -T IDENTIFIER window.png`. This is not the numeric `nagi msg` ID.
 
-A nested session cannot include the host window system's cursor. Only output
-sources are available, not individual windows.
+Window capture follows the mapped window, even behind another window or on a
+hidden workspace. It includes its subsurfaces and popups within the window
+geometry, not other windows, desktop effects or panels. The image is upright
+at the owning output's scale. Unmapping ends the stream; remapping requires
+a new selection. A nested session cannot capture the host cursor.
 
-For desktop applications, install `xdg-desktop-portal` and
-`xdg-desktop-portal-wlr`, select the wlr backend in the portal configuration,
-and start the application with `XDG_CURRENT_DESKTOP` matching that setup. The
-portal presents the user-selection dialog and forwards the accepted stream to
-PipeWire; applications consume the resulting PipeWire stream rather than
-connecting to Nagi directly. Check the portal user service logs and
-`pw-cli ls Node` when diagnosing setup; a portal that cannot see the Nagi
-Wayland socket or a missing PipeWire session manager cannot produce a stream.
+The first EXT frame is immediate. If a stream starts with two different
+buffers, Nagi fills both even for a static image so a PipeWire reader can
+start receiving frames. Further requests wait for damage. Use the latest
+advertised buffer size after a resize, scale change or output move.
+Destroying the session does not cancel an existing frame; destroy the frame
+itself to discard it. Shared memory is always available. On GLES 3 renderers
+with a render node and compatible formats, EXT and `wlr-screencopy` v3 also
+accept negotiated XRGB8888 DMA-BUF targets. The capture pass uses a GPU blit
+rather than CPU readback for these buffers.
+
+See <<desktop-login>> for application sharing through PipeWire. Direct
+Wayland capture bypasses portal selection and permission prompts.
 
 Captures are rejected while an `ext-session-lock-v1` session is pending or
 active, including frames queued by a session created before locking.
@@ -569,5 +623,6 @@ b2sum --check --ignore-missing BLAKE2SUMS &&
     nagi-linux-x86_64-v3/bin/nagi --version
 ----
 
-Run the extracted `bin/nagi` in place. `build-info.txt` records the compiler
-version and build flags.
+Run the extracted `bin/nagi` in place for an ad-hoc session. For
+<<desktop-login>>, install `bin/` and `share/` under the same prefix.
+`build-info.txt` records the compiler version and build flags.

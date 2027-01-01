@@ -33,14 +33,15 @@ fn main() -> ExitCode {
     args.next();
     let first = args.next();
     let result = match first.as_deref().and_then(|s| s.to_str()) {
-        None if first.is_none() => run(None),
+        None if first.is_none() => run(None, false),
+        Some("--session") if args.next().is_none() => run(None, true),
         Some("-V" | "--version") if args.next().is_none() => {
             println!("nagi {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("-h" | "--help") if args.next().is_none() => {
             println!(
-                "{}\n\nUsage: nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help{}\n\n  -h, --help     Show help\n  -V, --version  Show version",
+                "{}\n\nUsage: nagi [--session]\n       nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help{}\n\n  --session      Start a display-manager desktop session\n  -h, --help     Show help\n  -V, --version  Show version",
                 env!("CARGO_PKG_DESCRIPTION"),
                 if cfg!(feature = "benchmark") {
                     "\n       nagi benchmark --help"
@@ -56,7 +57,7 @@ fn main() -> ExitCode {
             };
             let mut command = Command::new(program);
             command.args(args);
-            run(Some(command))
+            run(Some(command), false)
         }
         Some("validate") => {
             let path = args.next();
@@ -101,9 +102,9 @@ fn invalid(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(command: Option<Command>) -> Result<()> {
+fn run(command: Option<Command>, desktop_session: bool) -> Result<()> {
     let (mut events, mut state, config) = init()?;
-    session::run(&mut events, &mut state, config, command)
+    session::run(&mut events, &mut state, config, command, desktop_session)
 }
 
 fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {

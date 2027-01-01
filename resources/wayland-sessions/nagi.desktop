@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Nagi
+Comment=A Wayland desktop session
+Exec=nagi --session
+TryExec=nagi
+Type=Application

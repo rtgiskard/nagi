@@ -119,7 +119,19 @@ pub fn init(
     let display = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    match select(display, benchmark, virtual_terminal)? {
+    let desktop = state.desktop_session == crate::session::DesktopSession::Starting;
+    if desktop && display {
+        return Err("--session requires a fresh login without a parent display".into());
+    }
+    // Display managers can detach stdin from the VT assigned by PAM.
+    match select(display, benchmark, || {
+        virtual_terminal()
+            || (desktop
+                && env::var("XDG_VTNR")
+                    .ok()
+                    .and_then(|n| n.parse::<u8>().ok())
+                    .is_some_and(|n| (1..=63).contains(&n)))
+    })? {
         Platform::Winit => init_nested(event_loop, state),
         Platform::Drm => drm::init(event_loop, state, config),
     }

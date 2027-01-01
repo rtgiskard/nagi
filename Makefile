@@ -2,8 +2,10 @@ export CARGO_TARGET_DIR ?= .cache/target
 PACKAGE_ARCH ?= $(shell uname -m)
 PACKAGE_NAME := nagi-linux-$(PACKAGE_ARCH)
 DIST_DIR ?= .cache/dist
+PREFIX ?= /usr/local
+DESTDIR ?=
 
-.PHONY: build release benchmark package lint clean
+.PHONY: build release benchmark package install install-files lint clean
 
 build:
 	cargo build --locked
@@ -19,14 +21,24 @@ package: release
 	set -eu; \
 	stage=$$(mktemp -d .cache/package.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	install -Dm755 "$(CARGO_TARGET_DIR)/release/nagi" \
-		"$$stage/$(PACKAGE_NAME)/bin/nagi"; \
+	$(MAKE) install-files DESTDIR="$$stage" PREFIX="/$(PACKAGE_NAME)"; \
 	{ \
 		printf 'Package: %s\n' "$(PACKAGE_NAME)"; \
 		printf 'RUSTFLAGS: %s\n' "$${RUSTFLAGS:-<unset>}"; \
 		rustc --version; \
 	} > "$$stage/$(PACKAGE_NAME)/build-info.txt"; \
 	tar -C "$$stage" --zstd -cf "$(DIST_DIR)/$(PACKAGE_NAME).tar.zst" "$(PACKAGE_NAME)"
+
+install: release
+	$(MAKE) install-files
+
+install-files:
+	install -Dm755 "$(CARGO_TARGET_DIR)/release/nagi" \
+		"$(DESTDIR)$(PREFIX)/bin/nagi"
+	install -Dm644 resources/wayland-sessions/nagi.desktop \
+		"$(DESTDIR)$(PREFIX)/share/wayland-sessions/nagi.desktop"
+	install -Dm644 resources/xdg-desktop-portal/nagi-portals.conf \
+		"$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/nagi-portals.conf"
 
 clean:
 	cargo clean

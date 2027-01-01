@@ -22,7 +22,7 @@ swap or a completed DRM page flip. See <<DEC-017>> for the distinction.
 Both sessions support link:10_desktop.adoc#window-actions[window actions],
 link:10_desktop.adoc#_inspecting_the_desktop[desktop queries and subscriptions],
 link:10_desktop.adoc#desktop-layers[Layer Shell clients] and
-link:10_desktop.adoc#screencopy[output capture]. Direct sessions
+link:10_desktop.adoc#screencopy[output and window capture]. Direct sessions
 also expose link:28_development.adoc#drm-diagnostics[DRM diagnostics and statistics].
 User-supplied shaders are not supported.
 
@@ -223,6 +223,15 @@ actually needs a submission.
 A capture request needs a draw on its source output, but does not change
 which surfaces were visible. It neither invalidates that result nor makes
 it reusable after a scene change.
+A pending window copy can grant its otherwise hidden application frame
+callbacks on that output's clock. It does not count as presentation. Bind
+the capture source to one mapping, not to an application name or a reusable
+window ID. Render only that mapping's trees, never a crop of the desktop.
+
+Both shared-memory readback and DMA-BUF blits use the same filtered image.
+The intermediate texture keeps a client target separate from surfaces being
+sampled and allows multiple output requests to share composition. Use only
+importable, renderable modifiers and implicit DMA-BUF synchronization.
 
 * A frame callback grants the client another drawing opportunity. Limit it
   to once per eligible surface per output refresh cycle, including client
@@ -500,8 +509,11 @@ not activate intermediate applications or clear their attention requests.
 Layer Shell, session startup, session lock and <<DEC-018,desktop IPC>> let
 clients integrate with Nagi without guaranteeing compatibility with any
 particular shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
-lets a Wayland client copy the output; it does not provide a permission
-portal or a complete screen-sharing service.
+provides pixels over standard Wayland protocols. The
+link:10_desktop.adoc#desktop-login[desktop login] selects existing wlr and
+GTK portal backends. Source selection, permission UI and PipeWire sessions
+stay outside the compositor. This is not an access-control boundary for
+clients already connected to the display.
 
 For link:10_desktop.adoc#xwayland[X11 compatibility], Nagi owns the display
 and listening sockets for the session, so a new connection can restart the

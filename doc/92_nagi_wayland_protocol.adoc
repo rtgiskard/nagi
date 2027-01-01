@@ -47,7 +47,8 @@ membership event.
 
 Create panels and launchers with link:10_desktop.adoc#desktop-layers[Layer Shell],
 lock surfaces with `ext-session-lock-v1` and captures with
-link:10_desktop.adoc#screencopy[wlr-screencopy]. Application roles and activation
+link:10_desktop.adoc#screencopy[wlr-screencopy or EXT image copy]. Use
+`ext-foreign-toplevel-list-v1` handles for window capture. Application roles and activation
 tokens remain with XDG Shell and XDG Activation. Discover these protocols
 through the Wayland registry, not the Nagi capability flags. Idle notification,
 background blur and output power management are not provided by this interface.

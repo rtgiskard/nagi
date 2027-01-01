@@ -32,15 +32,52 @@ pub(crate) fn configured_command(args: &[String]) -> Command {
     command
 }
 
-fn application_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
-    session_env(command, state).envs(&state.environment);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DesktopSession {
+    AdHoc,
+    Starting,
+    Importing,
+    Ready,
+}
+
+fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
+    session_env(command, state);
+    if state.desktop_session != DesktopSession::AdHoc {
+        command
+            .env("XDG_CURRENT_DESKTOP", "nagi")
+            .env("XDG_SESSION_DESKTOP", "nagi")
+            .env("XDG_SESSION_TYPE", "wayland");
+    }
     #[cfg(feature = "xwayland")]
     if let Some(satellite) = &state.xwayland {
         command.env("DISPLAY", &satellite.display);
     }
+    command
+}
+
+fn application_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
+    display_env(command.envs(&state.environment), state);
     command.env("XCURSOR_SIZE", state.cursor_config.size.to_string());
     if let Some(theme) = &state.cursor_config.theme {
         command.env("XCURSOR_THEME", theme);
+    }
+    command
+}
+
+fn activation_command(state: &Nagi) -> Command {
+    // Import only display identity, never user-configured application secrets.
+    // --systemd also updates a user manager when present on this bus.
+    let mut command = Command::new("dbus-update-activation-environment");
+    display_env(&mut command, state).stdin(Stdio::null()).args([
+        "--systemd",
+        "WAYLAND_DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ]);
+    #[cfg(feature = "xwayland")]
+    if state.xwayland.is_some() {
+        command.arg("DISPLAY");
     }
     command
 }
@@ -50,10 +87,14 @@ pub(crate) fn run(
     state: &mut Nagi,
     config: config::RuntimeConfig,
     command: Option<Command>,
+    desktop_session: bool,
 ) -> Result<()> {
     let startup = config.startup;
     #[cfg(feature = "xwayland")]
     let xwayland = xwayland::available(state, config.xwayland);
+    if desktop_session {
+        state.desktop_session = DesktopSession::Starting;
+    }
     backend::init(events, state, false, config.backend)?;
     let mut session = Session::new(state, startup, command)?;
     #[cfg(feature = "xwayland")]
@@ -143,6 +184,36 @@ impl Session {
             || matches!(&state.backend, Some(crate::backend::Backend::Drm(d)) if !d.has_scanout())
         {
             return Ok(());
+        }
+        // A slow session bus must not stall input, rendering or VT changes.
+        // The pidfd completion wakes dispatch before the first app is started.
+        match state.desktop_session {
+            DesktopSession::Importing => return Ok(()),
+            DesktopSession::Starting => {
+                match SessionChild::managed(
+                    state,
+                    &mut activation_command(state),
+                    |state, status| {
+                        state.desktop_session = DesktopSession::Ready;
+                        let status = status?;
+                        if !status.success() {
+                            eprintln!("nagi: importing desktop environment failed ({status})");
+                        }
+                        Ok(())
+                    },
+                ) {
+                    Ok(fd) => {
+                        self.children.push(fd);
+                        state.desktop_session = DesktopSession::Importing;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        eprintln!("nagi: cannot import desktop environment: {error}");
+                        state.desktop_session = DesktopSession::Ready;
+                    }
+                }
+            }
+            DesktopSession::AdHoc | DesktopSession::Ready => {}
         }
         let (
             config::Startup {

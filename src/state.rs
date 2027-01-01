@@ -68,6 +68,7 @@ pub struct Nagi {
     pub(crate) key_repeat: Option<crate::input::KeyRepeat>,
     pub(crate) ime_keys: Option<crate::input::ImeKeys>,
     pub(crate) environment: std::collections::BTreeMap<String, String>,
+    pub(crate) desktop_session: crate::session::DesktopSession,
     pub keybinds: crate::input::Keybinds,
     pub cursor_config: crate::config::CursorConfig,
 }
@@ -186,6 +187,7 @@ impl Nagi {
             key_repeat: None,
             ime_keys: has_input_method.then(Default::default),
             environment: std::mem::take(&mut config.environment),
+            desktop_session: crate::session::DesktopSession::AdHoc,
             keybinds: std::mem::take(&mut config.keybinds).with_navigation(),
             cursor_config: std::mem::take(&mut config.cursor),
         })
