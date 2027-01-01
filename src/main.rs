@@ -1,4 +1,3 @@
-mod action;
 mod animation;
 mod backend;
 #[cfg(feature = "benchmark")]
@@ -8,6 +7,7 @@ mod config;
 mod input;
 mod ipc;
 mod layout;
+mod operation;
 mod output;
 mod overview;
 mod protocol;

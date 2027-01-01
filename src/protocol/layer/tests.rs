@@ -195,7 +195,9 @@ fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
     let (_surface, _panel) = launcher(&mut server, &mut peer);
     server.nagi.keybinds.insert(
         Chord::new(&Default::default(), Key::Symbol(keysyms::KEY_x)),
-        Some(crate::action::Action::SetOverview(Some(false))),
+        Some(crate::input::BindingAction::Operation(
+            crate::operation::Operation::SetOverview(crate::operation::DesiredState::Off),
+        )),
         false,
         std::time::Duration::ZERO,
     );
@@ -286,10 +288,15 @@ fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
     app.bind::<wl_seat::WlSeat>()
         .get_touch(&app.queue.handle(), ());
     app.editor(&mut server);
-    assert!(server.nagi.execute_action(crate::action::Action::SetMode(
-        crate::window::Mode::Fullscreen,
-        Some(true)
-    )));
+    assert!(
+        server
+            .nagi
+            .execute_operation(&crate::operation::Operation::SetWindowMode {
+                mode: crate::operation::WindowMode::Cover(crate::window::Mode::Fullscreen),
+                state: crate::operation::DesiredState::On
+            })
+            .applied()
+    );
     assert!(server.nagi.scene.fullscreen_for(&server.output));
     let _launcher = launcher(&mut server, &mut app);
     tap(&mut server, 30);
@@ -477,9 +484,20 @@ fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
                 Some((800, 0).into()),
             );
             server.nagi.attach_secondary_output(&other);
-            assert!(server.nagi.execute_action(
-                crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
-            ));
+            assert!(
+                server
+                    .nagi
+                    .execute_operation(
+                        &crate::operation::Operation::parse(
+                            "focus-output",
+                            Some("right"),
+                            None,
+                            None
+                        )
+                        .unwrap()
+                    )
+                    .applied()
+            );
         }
         let (surface, _panel) = launcher(&mut server, &mut app);
         let activation = app.bind::<XdgActivationV1>();
@@ -560,10 +578,15 @@ fn background_panel_content_only_wakes_its_output_when_shown() {
     check(&mut server, &mut peer, true);
     server.nagi.scene.sync_outputs();
     peer.editor(&mut server);
-    assert!(server.nagi.execute_action(crate::action::Action::SetMode(
-        crate::window::Mode::Fullscreen,
-        Some(true)
-    )));
+    assert!(
+        server
+            .nagi
+            .execute_operation(&crate::operation::Operation::SetWindowMode {
+                mode: crate::operation::WindowMode::Cover(crate::window::Mode::Fullscreen),
+                state: crate::operation::DesiredState::On
+            })
+            .applied()
+    );
     assert!(server.nagi.switch_output(&target));
     // Current policy wins even before the panel has received leave.
     check(&mut server, &mut peer, false);

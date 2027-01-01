@@ -1,8 +1,12 @@
 use super::{
-    LayoutState, Logical, OutputId, Rectangle, Size, Transfer, WindowId, Workspace, WorkspaceStack,
-    workspaces::Moved,
+    LayoutState, Logical, OutputId, Rectangle, Selection, Size, WindowId, Workspace,
+    WorkspaceStack, workspaces::Moved,
 };
-use crate::action::OutputTransfer;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OutputItem {
+    Selection(Selection),
+    Workspace,
+}
 
 impl WorkspaceStack {
     pub(super) fn leading_empty(&self, enabled: bool) -> bool {
@@ -158,15 +162,18 @@ impl LayoutState {
 
     // Move before changing the seat. A rejected transfer leaves both stacks
     // intact; the caller can then resize the source and follow the selection.
-    pub(crate) fn transfer_output(&mut self, target: &OutputId, transfer: OutputTransfer) -> bool {
+    pub(crate) fn transfer_output(
+        &mut self,
+        target: &OutputId,
+        transfer: Option<OutputItem>,
+    ) -> bool {
         if self.active_output() == Some(target) || !self.stacks.contains_key(target) {
             return false;
         }
         let unit = match transfer {
-            OutputTransfer::Focus => return true,
-            OutputTransfer::Window => Transfer::Window,
-            OutputTransfer::Column => Transfer::Column,
-            OutputTransfer::Workspace => {
+            None => return true,
+            Some(OutputItem::Selection(selection)) => selection,
+            Some(OutputItem::Workspace) => {
                 if self.workspace().empty() {
                     return false;
                 }
@@ -220,7 +227,7 @@ mod tests {
         }
         layout.consume_or_expel(false);
         layout.set_column_display(Some(ColumnDisplay::Tabbed));
-        assert!(layout.transfer_output(&b, OutputTransfer::Column));
+        assert!(layout.transfer_output(&b, Some(OutputItem::Selection(Selection::Column))));
         assert_eq!(layout.focused_window(), Some(id(1)));
         assert_eq!(layout.output_for_window(id(2)), Some(&b));
         let mut windows = layout
@@ -234,13 +241,13 @@ mod tests {
         assert_eq!(selected.target.unwrap().size.h, 352.);
         assert_eq!(windows[0].target, None);
         layout.bind_output(b.clone());
-        assert!(layout.transfer_output(&a, OutputTransfer::Window));
+        assert!(layout.transfer_output(&a, Some(OutputItem::Selection(Selection::Window))));
         assert_eq!(layout.focused_window(), Some(id(2)));
         layout.bind_output(a);
         assert_eq!(layout.geometry(id(3)).unwrap().size.h, 752.);
         layout.toggle_floating();
-        assert!(!layout.transfer_output(&b, OutputTransfer::Column));
-        assert!(layout.transfer_output(&b, OutputTransfer::Window));
+        assert!(!layout.transfer_output(&b, Some(OutputItem::Selection(Selection::Column))));
+        assert!(layout.transfer_output(&b, Some(OutputItem::Selection(Selection::Window))));
         layout.bind_output(b);
         assert!(layout.floating_active());
         assert!(layout.geometry(id(3)).unwrap().size.h <= 400.);
@@ -254,11 +261,11 @@ mod tests {
         for n in 1..=3 {
             layout.insert_window(id(n), Default::default());
             if n < 3 {
-                layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus);
+                layout.switch_workspace(WorkspaceTarget::Down, None);
             }
         }
         let moved = layout.active_workspace_id();
-        assert!(layout.transfer_output(&b, OutputTransfer::Workspace));
+        assert!(layout.transfer_output(&b, Some(OutputItem::Workspace)));
         assert_eq!(layout.focused_window(), Some(id(2)));
         layout.bind_output(b.clone());
         assert_eq!(layout.active_workspace_id(), moved);
@@ -280,11 +287,11 @@ mod tests {
         let id = WindowId::from_raw;
         // Source is displayed as 1 (above), 2 (active), 3 (below).
         layout.insert_window(id(1), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        assert!(layout.switch_workspace(WorkspaceTarget::Down, None));
         layout.insert_window(id(2), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        assert!(layout.switch_workspace(WorkspaceTarget::Down, None));
         layout.insert_window(id(3), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Up, Transfer::Focus));
+        assert!(layout.switch_workspace(WorkspaceTarget::Up, None));
         assert!(
             layout
                 .workspaces()

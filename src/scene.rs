@@ -1620,11 +1620,19 @@ mod tests {
         );
         scene.set_output(&left);
         scene.attach_output(&right, false);
-        let next = scene.resolve_output("right").unwrap();
+        let next = scene
+            .resolve_output(&crate::operation::OutputTarget::parse("right").unwrap())
+            .unwrap();
         assert_eq!(scene.connector_id("dp-2"), Some(next.clone()));
         assert_eq!(scene.connector_id("right"), None);
-        assert_eq!(scene.resolve_output("next"), Some(next.clone()));
-        assert_eq!(scene.resolve_output("left"), None);
+        assert_eq!(
+            scene.resolve_output(&crate::operation::OutputTarget::parse("next").unwrap()),
+            Some(next.clone())
+        );
+        assert_eq!(
+            scene.resolve_output(&crate::operation::OutputTarget::parse("left").unwrap()),
+            None
+        );
         let width = 1500. / 1.75;
         let (id, local) = scene.pointer_destination((width + 0.25, 150.).into());
         assert_eq!(id.as_ref(), Some(&next));
@@ -1632,7 +1640,10 @@ mod tests {
         scene.activate_output(&next);
         assert_eq!(
             scene.pointer_destination((-0.25, 190.).into()),
-            (scene.resolve_output("DP-1"), (width - 0.25, 150.).into())
+            (
+                scene.resolve_output(&crate::operation::OutputTarget::parse("DP-1").unwrap()),
+                (width - 0.25, 150.).into()
+            )
         );
         assert_eq!(
             scene.pointer_destination((-0.25, 10.).into()),

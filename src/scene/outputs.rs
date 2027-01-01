@@ -1,6 +1,7 @@
 use smithay::utils::{Logical, Point, Rectangle};
 
 use super::{OutputId, OutputState, Scene};
+use crate::operation::OutputTarget;
 
 impl OutputState {
     fn viewport(&self) -> Rectangle<f64, Logical> {
@@ -83,19 +84,22 @@ impl Scene {
             .map(|state| state.id.clone())
     }
 
-    pub(crate) fn resolve_output(&self, name: &str) -> Option<OutputId> {
+    pub(crate) fn resolve_output(&self, target: &OutputTarget) -> Option<OutputId> {
+        use crate::layout::FocusDirection::*;
         let current = self.active_state()?;
         let others = self
             .outputs
             .states
             .iter()
             .filter(|state| state.id != current.id);
-        let destination = match name {
-            "next" => others.min_by_key(|s| (s.order() <= current.order(), s.order())),
-            "previous" => others.max_by_key(|s| (s.order() < current.order(), s.order())),
-            "left" | "right" | "up" | "down" => {
-                let horizontal = matches!(name, "left" | "right");
-                let forward = matches!(name, "right" | "down");
+        let destination = match target {
+            OutputTarget::Next => others.min_by_key(|s| (s.order() <= current.order(), s.order())),
+            OutputTarget::Previous => {
+                others.max_by_key(|s| (s.order() < current.order(), s.order()))
+            }
+            OutputTarget::Direction(direction) => {
+                let horizontal = matches!(direction, Left | Right);
+                let forward = matches!(direction, Right | Down);
                 let center = current.center();
                 let source = current.viewport().size;
                 others
@@ -125,7 +129,7 @@ impl Scene {
                     })
                     .map(|(state, _, _)| state)
             }
-            _ => return self.connector_id(name),
+            OutputTarget::Connector(name) => return self.connector_id(name),
         }?;
         Some(destination.id.clone())
     }

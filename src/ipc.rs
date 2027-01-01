@@ -3,7 +3,7 @@ mod diagnostics;
 mod inspect;
 mod wayland;
 
-use crate::{Result, action::Action, cli};
+use crate::{Result, cli, operation::Operation};
 use serde_json::json;
 use std::{env, ffi::OsStr};
 
@@ -114,22 +114,20 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 .as_deref()
                 .map(|s| s.to_str().ok_or_else(invalid))
                 .transpose()?;
-            let action = Action::parse(name, arg, second, wrap).ok_or_else(invalid)?;
-            let request = control::request(action).ok_or("action is not supported by Wayland")?;
-            let applied = control::send(request)?;
+            let action = Operation::parse(name, arg, second, wrap).ok_or_else(invalid)?;
+            let applied = control::send(action)?;
             print_response(&json!({"applied": applied}), json_out)
         }
-        Some("reload") => {
+        Some(name @ ("reload" | "quit")) => {
             if args.next().is_some() {
                 return Err(invalid());
             }
-            print_response(&json!({"applied": control::reload()?}), false)
-        }
-        Some("quit") => {
-            if args.next().is_some() {
-                return Err(invalid());
-            }
-            print_response(&json!({"applied": control::quit()?}), false)
+            let action = if name == "reload" {
+                Operation::ReloadConfig
+            } else {
+                Operation::Quit
+            };
+            print_response(&json!({"applied": control::send(action)?}), false)
         }
         Some("event-stream") => {
             for arg in args {

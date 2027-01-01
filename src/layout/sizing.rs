@@ -1,25 +1,54 @@
-use super::{Area, Column, LayoutState, Tile, Width, bounded};
+use super::{
+    Area, Column, LayoutState, MAX_HEIGHT_PERCENT, MAX_PIXELS, MAX_WIDTH_PERCENT, Tile, Width,
+    bounded,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResizeChange {
+    Pixels(i32),
+    Percent(i32),
+    PixelsDelta(i32),
+    PercentDelta(i32),
+    Preset(bool),
+    Reset,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Resize {
-    PresetWidth(bool),
-    PresetHeight(bool),
-    WidthDelta(i32),
-    HeightDelta(i32),
-    WidthPercent(i32),
-    HeightPercent(i32),
-    SetWidth(i32),
-    SetHeight(i32),
-    WidthPixels(i32),
-    HeightPixels(i32),
-    ResetWidth,
-    ResetHeight,
-    FullWidth(Option<bool>),
+    ColumnWidth(ResizeChange),
+    WindowHeight(ResizeChange),
+    FullWidth(crate::operation::DesiredState),
+}
+
+impl Resize {
+    pub(crate) fn valid(&self) -> bool {
+        use ResizeChange::*;
+        let valid = |change: &ResizeChange, percent: i32| match change {
+            Pixels(v) => (1..=MAX_PIXELS).contains(v),
+            PixelsDelta(v) => *v != 0 && v.checked_abs().is_some_and(|v| v <= MAX_PIXELS),
+            Percent(v) => (1..=percent).contains(v),
+            PercentDelta(v) => *v != 0 && v.checked_abs().is_some_and(|v| v <= percent),
+            Preset(_) | Reset => true,
+        };
+        match self {
+            Self::ColumnWidth(c) => valid(c, MAX_WIDTH_PERCENT),
+            Self::WindowHeight(c) => valid(c, MAX_HEIGHT_PERCENT),
+            Self::FullWidth(_) => true,
+        }
+    }
+
+    pub(crate) fn width_px(px: i32) -> Self {
+        Self::ColumnWidth(ResizeChange::Pixels(px))
+    }
+
+    pub(crate) fn height_px(px: i32) -> Self {
+        Self::WindowHeight(ResizeChange::Pixels(px))
+    }
 }
 
 impl Width {
     pub(super) fn fixed(px: i32) -> Self {
-        Self::Fixed(px.clamp(1, 100_000).into())
+        Self::Fixed(px.clamp(1, MAX_PIXELS).into())
     }
 
     pub(super) fn adjusted_width(current: f64, delta: i32) -> Self {
@@ -72,54 +101,68 @@ impl Width {
 
 impl LayoutState {
     pub(crate) fn resize_focused(&mut self, change: Resize) -> bool {
-        let index = self.workspace().focused_column;
-        let area = self.area();
-        let preset_column_widths = self.options.preset_column_widths.clone();
-        let preset_window_heights = self.options.preset_window_heights.clone();
-        let Some(col) = self.workspace_mut().columns.get_mut(index) else {
+        let (stack, options) = self.stack_and_options();
+        let index = stack.workspace.focused_column;
+        let area = stack.area;
+        let Some(col) = stack.workspace.columns.get_mut(index) else {
             return false;
         };
         let width = col.width_intent();
+        use ResizeChange::*;
         let next = match change {
-            Resize::WidthDelta(0) | Resize::HeightDelta(0) => return false,
+            Resize::ColumnWidth(PercentDelta(0)) | Resize::WindowHeight(PercentDelta(0)) => {
+                return false;
+            }
             Resize::FullWidth(enable) => {
-                if enable == Some(col.full_width) {
+                if enable.enabled() == Some(col.full_width) {
                     return false;
                 }
                 col.full_width = !col.full_width;
                 None
             }
-            Resize::ResetWidth => Some(Width::initial(col.tiles[col.focused].limits)),
-            Resize::WidthPixels(delta) => Some(Width::adjusted_width(col.resolved, delta)),
-            Resize::HeightPixels(delta) => {
+            Resize::ColumnWidth(Reset) => Some(Width::initial(col.tiles[col.focused].limits)),
+            Resize::ColumnWidth(PixelsDelta(delta)) => {
+                Some(Width::adjusted_width(col.resolved, delta))
+            }
+            Resize::WindowHeight(PixelsDelta(delta)) => {
                 let size = Width::adjusted_height(col.tiles[col.focused].height, delta);
                 return col.set_height(area, Some(size));
             }
-            Resize::SetWidth(px) => Some(Width::fixed(px)),
-            Resize::WidthPercent(p) => Some(Width::percent(p.into(), 1000.)),
-            Resize::WidthDelta(delta) => {
+            Resize::ColumnWidth(Pixels(px)) => Some(Width::fixed(px)),
+            Resize::ColumnWidth(Percent(p)) => {
+                Some(Width::percent(p.into(), f64::from(MAX_WIDTH_PERCENT)))
+            }
+            Resize::ColumnWidth(PercentDelta(delta)) => {
                 let points = width.fraction(area.width, area.gap) * 100.;
-                if points >= 1000. && delta > 0 {
+                if points >= f64::from(MAX_WIDTH_PERCENT) && delta > 0 {
                     return false;
                 }
-                Some(Width::percent(points + f64::from(delta), 1000.))
+                Some(Width::percent(
+                    points + f64::from(delta),
+                    f64::from(MAX_WIDTH_PERCENT),
+                ))
             }
-            Resize::PresetWidth(forward) => {
-                Some(width.preset(&preset_column_widths, area.width, area.gap, forward))
+            Resize::ColumnWidth(Preset(forward)) => {
+                Some(width.preset(&options.preset_column_widths, area.width, area.gap, forward))
             }
-            Resize::ResetHeight => return col.set_height(area, None),
-            Resize::SetHeight(px) => return col.set_height(area, Some(Width::fixed(px))),
-            Resize::HeightPercent(p) => {
-                return col.set_height(area, Some(Width::percent(p.into(), 100.)));
+            Resize::WindowHeight(Reset) => return col.set_height(area, None),
+            Resize::WindowHeight(Pixels(px)) => {
+                return col.set_height(area, Some(Width::fixed(px)));
             }
-            Resize::HeightDelta(delta) => {
+            Resize::WindowHeight(Percent(p)) => {
+                return col.set_height(
+                    area,
+                    Some(Width::percent(p.into(), f64::from(MAX_HEIGHT_PERCENT))),
+                );
+            }
+            Resize::WindowHeight(PercentDelta(delta)) => {
                 let points = col.height_intent().fraction(area.height, col.row_gap(area)) * 100.;
-                let size = Width::percent(points + f64::from(delta), 100.);
+                let size = Width::percent(points + f64::from(delta), f64::from(MAX_HEIGHT_PERCENT));
                 return col.set_height(area, Some(size));
             }
-            Resize::PresetHeight(forward) => {
+            Resize::WindowHeight(Preset(forward)) => {
                 let size = col.height_intent().preset(
-                    &preset_window_heights,
+                    &options.preset_window_heights,
                     area.height,
                     col.row_gap(area),
                     forward,
@@ -373,7 +416,7 @@ impl Tile {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutState, Resize::*};
+    use super::{LayoutState, Resize::*, ResizeChange::*};
     use crate::layout::Limits;
     use crate::window::WindowId;
 
@@ -400,11 +443,11 @@ mod tests {
     #[test]
     fn integral_percentages_and_oversized_fixed_widths_keep_their_direction() {
         let mut l = stack(1);
-        l.resize_focused(SetWidth(13000));
-        assert!(!l.resize_focused(WidthDelta(10)));
+        l.resize_focused(ColumnWidth(Pixels(13000)));
+        assert!(!l.resize_focused(ColumnWidth(PercentDelta(10))));
         assert_eq!(l.active_width(), Some(13000.));
         l.set_viewport((1632., 800.).into());
-        l.resize_focused(WidthPercent(29));
+        l.resize_focused(ColumnWidth(Percent(29)));
         assert_eq!(l.sizes(None).next().unwrap().1.unwrap().w, 448);
     }
 
@@ -439,15 +482,15 @@ mod tests {
             super::Width::Fixed(300.),
         ]
         .into();
-        assert!(l.resize_focused(PresetWidth(false)));
+        assert!(l.resize_focused(ColumnWidth(Preset(false))));
         assert_eq!(l.active_width(), Some(584.));
         l.set_viewport((1632., 800.).into());
         assert_eq!(l.active_width(), Some(584.));
-        assert!(l.resize_focused(PresetWidth(true)));
+        assert!(l.resize_focused(ColumnWidth(Preset(true))));
         assert_eq!(l.active_width(), Some(784.));
-        assert!(l.resize_focused(PresetWidth(true)));
+        assert!(l.resize_focused(ColumnWidth(Preset(true))));
         assert_eq!(l.active_width(), Some(300.));
-        assert!(l.resize_focused(PresetWidth(true)));
+        assert!(l.resize_focused(ColumnWidth(Preset(true))));
         assert_eq!(l.active_width(), Some(584.));
     }
 
@@ -464,12 +507,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(l.resize_focused(PresetWidth(true)));
-        assert!(l.resize_focused(PresetWidth(true)));
+        assert!(l.resize_focused(ColumnWidth(Preset(true))));
+        assert!(l.resize_focused(ColumnWidth(Preset(true))));
         assert_eq!(l.geometry(id(2)).unwrap().loc.x, 316.);
         l.update_limits(id(1), Limits::default());
         assert_eq!(l.geometry(id(2)).unwrap().loc.x, 400.);
-        l.resize_focused(PresetWidth(false));
+        l.resize_focused(ColumnWidth(Preset(false)));
         assert_eq!(l.geometry(id(2)).unwrap().loc.x, 800.);
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 584.);
     }
@@ -478,17 +521,17 @@ mod tests {
     fn full_width_restores_the_fixed_size_and_deltas_keep_proportion() {
         let mut l = stack(1);
         let id = l.focused_window().unwrap();
-        l.resize_focused(SetWidth(284));
-        l.resize_focused(FullWidth(None));
+        l.resize_focused(ColumnWidth(Pixels(284)));
+        l.resize_focused(FullWidth(crate::operation::DesiredState::Toggle));
         l.set_viewport((1632., 800.).into());
         assert_eq!(l.geometry(id).unwrap().size.w, 1584.);
-        l.resize_focused(FullWidth(None));
+        l.resize_focused(FullWidth(crate::operation::DesiredState::Toggle));
         assert_eq!(l.geometry(id).unwrap().size.w, 284.);
-        l.resize_focused(WidthDelta(10));
+        l.resize_focused(ColumnWidth(PercentDelta(10)));
         l.set_viewport((1232., 800.).into());
         assert_eq!(l.geometry(id).unwrap().size.w, 329.);
-        l.resize_focused(FullWidth(None));
-        l.resize_focused(WidthDelta(-10));
+        l.resize_focused(FullWidth(crate::operation::DesiredState::Toggle));
+        l.resize_focused(ColumnWidth(PercentDelta(-10)));
         assert_eq!(l.geometry(id).unwrap().size.w, 1064.);
     }
 
@@ -496,18 +539,18 @@ mod tests {
     fn changing_the_manual_row_preserves_the_other_rows_ratio() {
         let mut l = stack(3);
         l.focus_window(WindowId::from_raw(2));
-        l.resize_focused(SetHeight(360));
+        l.resize_focused(WindowHeight(Pixels(360)));
         assert_eq!(heights(&l), [180., 360., 180.]);
         l.focus_window(WindowId::from_raw(3));
-        l.resize_focused(SetHeight(120));
+        l.resize_focused(WindowHeight(Pixels(120)));
         assert_eq!(heights(&l), [200., 400., 120.]);
-        l.resize_focused(SetHeight(718));
+        l.resize_focused(WindowHeight(Pixels(718)));
         assert_eq!(heights(&l), [1., 1., 718.]);
-        l.resize_focused(SetHeight(120));
+        l.resize_focused(WindowHeight(Pixels(120)));
         assert_eq!(heights(&l), [200., 400., 120.]);
-        assert!(l.resize_focused(ResetHeight));
+        assert!(l.resize_focused(WindowHeight(Reset)));
         assert_eq!(heights(&l), [160., 320., 240.]);
-        assert!(!l.resize_focused(ResetHeight));
+        assert!(!l.resize_focused(WindowHeight(Reset)));
     }
 
     #[test]
@@ -515,7 +558,7 @@ mod tests {
         let mut l = stack(3);
         l.set_viewport((1200., 801.5).into());
         assert_eq!(heights(&l), [241., 240., 241.]);
-        l.resize_focused(PresetHeight(false));
+        l.resize_focused(WindowHeight(Preset(false)));
         assert_eq!(heights(&l), [113., 112., 497.]);
         l.update_limits(
             WindowId::from_raw(1),
@@ -525,11 +568,11 @@ mod tests {
             },
         );
         assert_eq!(heights(&l), [400., 1., 321.]);
-        l.resize_focused(PresetHeight(false));
+        l.resize_focused(WindowHeight(Preset(false)));
         l.update_limits(WindowId::from_raw(1), Limits::default());
         l.set_viewport((1200., 1032.).into());
         assert_eq!(heights(&l), [234., 234., 484.]);
-        l.resize_focused(HeightDelta(10));
+        l.resize_focused(WindowHeight(PercentDelta(10)));
         assert_eq!(heights(&l), [184., 184., 584.]);
     }
 
@@ -562,14 +605,17 @@ mod tests {
             for floating in [false, true] {
                 let mut l = stack(1);
                 l.set_viewport((1233., 801.).into());
-                l.resize_focused(HeightPercent(50));
+                l.resize_focused(WindowHeight(Percent(50)));
                 let id = l.focused_window().unwrap();
                 if floating {
                     l.toggle_floating();
                 }
                 assert_eq!(l.geometry(id).unwrap().size, (584.5, 368.5).into());
                 assert_eq!(l.target_size(id), Some((584, 369).into()));
-                for change in [WidthPixels(delta), HeightPixels(delta)] {
+                for change in [
+                    ColumnWidth(PixelsDelta(delta)),
+                    WindowHeight(PixelsDelta(delta)),
+                ] {
                     if floating {
                         assert!(l.resize_float(change));
                     } else {
@@ -586,37 +632,37 @@ mod tests {
         let mut l = stack(2);
         let id = l.focused_window().unwrap();
         let initial = l.geometry(id).unwrap().size;
-        assert!(l.resize_focused(HeightPixels(-64)));
-        assert!(l.resize_focused(WidthPixels(64)));
+        assert!(l.resize_focused(WindowHeight(PixelsDelta(-64))));
+        assert!(l.resize_focused(ColumnWidth(PixelsDelta(64))));
         assert_eq!(
             l.geometry(id).unwrap().size,
             (initial.w + 64., initial.h - 64.).into()
         );
-        assert!(l.resize_focused(ResetHeight));
-        assert!(l.resize_focused(ResetWidth));
+        assert!(l.resize_focused(WindowHeight(Reset)));
+        assert!(l.resize_focused(ColumnWidth(Reset)));
         assert_eq!(l.geometry(id).unwrap().size, initial);
-        assert!(l.resize_focused(FullWidth(Some(true))));
-        assert!(!l.resize_focused(FullWidth(Some(true))));
-        assert!(l.resize_focused(FullWidth(Some(false))));
+        assert!(l.resize_focused(FullWidth(crate::operation::DesiredState::On)));
+        assert!(!l.resize_focused(FullWidth(crate::operation::DesiredState::On)));
+        assert!(l.resize_focused(FullWidth(crate::operation::DesiredState::Off)));
         assert_eq!(l.geometry(id).unwrap().size.w, initial.w);
     }
 
     #[test]
     fn empty_zero_and_saturated_changes_are_noops() {
         let mut l = stack(0);
-        assert!(!l.resize_focused(FullWidth(None)));
+        assert!(!l.resize_focused(FullWidth(crate::operation::DesiredState::Toggle)));
         let id = WindowId::from_raw(1);
         l.insert_window(id, Limits::default());
-        assert!(!l.resize_focused(HeightDelta(0)));
-        assert!(!l.resize_focused(ResetHeight));
-        assert!(l.resize_focused(WidthPercent(i32::MAX)));
-        assert!(!l.resize_focused(WidthDelta(1)));
-        assert!(l.resize_focused(HeightPercent(50)));
+        assert!(!l.resize_focused(WindowHeight(PercentDelta(0))));
+        assert!(!l.resize_focused(WindowHeight(Reset)));
+        assert!(l.resize_focused(ColumnWidth(Percent(i32::MAX))));
+        assert!(!l.resize_focused(ColumnWidth(PercentDelta(1))));
+        assert!(l.resize_focused(WindowHeight(Percent(50))));
         assert_eq!(l.geometry(id).unwrap().size, (11984., 368.).into());
-        assert!(l.resize_focused(SetHeight(i32::MIN)));
-        assert!(!l.resize_focused(SetHeight(1)));
+        assert!(l.resize_focused(WindowHeight(Pixels(i32::MIN))));
+        assert!(!l.resize_focused(WindowHeight(Pixels(1))));
         assert_eq!(l.geometry(id).unwrap().size.h, 1.);
-        l.resize_focused(ResetHeight);
+        l.resize_focused(WindowHeight(Reset));
         assert_eq!(l.geometry(id).unwrap().size.h, 752.);
     }
 }

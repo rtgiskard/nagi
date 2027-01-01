@@ -4,8 +4,8 @@ use smithay::input::keyboard::{ModifiersState, xkb};
 
 use super::decode::{Decoder, Group, Setting, error, string};
 use crate::{
-    action::Action,
-    input::{Chord, Key, Keybinds},
+    input::{BindingAction, Chord, Key, Keybinds},
+    operation::Operation,
 };
 
 impl Chord {
@@ -88,7 +88,7 @@ impl Group for Keybinds {
         let action = match (name, args) {
             ("spawn", args) if wrap.is_none() => {
                 let args = setting.command(args.iter().map(string))?;
-                Some(Action::Spawn(self.add_program(args)))
+                Some(BindingAction::Spawn(self.add_program(args)))
             }
             ("unbind", []) if wrap.is_none() && cooldown.is_none() && repeat.is_none() => None,
             (_, [_, _, extra, ..]) => {
@@ -97,12 +97,14 @@ impl Group for Keybinds {
             _ => {
                 let arg = args.first().map(argument).transpose()?;
                 let second = args.get(1).map(string).transpose()?;
-                Some(Action::parse(name, arg, second, wrap).ok_or_else(|| {
-                    error(
-                        args.first().map_or(setting.span(), kdl::KdlEntry::span),
-                        format!("unknown action or invalid argument for `{name}`"),
-                    )
-                })?)
+                Some(BindingAction::Operation(
+                    Operation::parse(name, arg, second, wrap).ok_or_else(|| {
+                        error(
+                            args.first().map_or(setting.span(), kdl::KdlEntry::span),
+                            format!("unknown action or invalid argument for `{name}`"),
+                        )
+                    })?,
+                ))
             }
         };
         self.insert(
@@ -119,7 +121,11 @@ impl Group for Keybinds {
 mod tests {
     use super::*;
     use crate::input::Binding;
-    use crate::{config::Config, layout::Resize};
+    use crate::{
+        config::Config,
+        layout::{Resize, ResizeChange},
+        operation::{OutputTarget, Transfer},
+    };
     use smithay::input::keyboard::keysyms::*;
     use std::time::Instant;
 
@@ -143,22 +149,26 @@ mod tests {
         };
         assert_eq!(
             keys.lookup(&mods, KEY_h),
-            Some(Some(Binding::once(Action::Resize(Resize::WidthDelta(15)))))
+            Some(Some(&Binding::once(Operation::Resize(
+                Resize::ColumnWidth(ResizeChange::PercentDelta(15))
+            ))))
         );
         mods.shift = false;
         assert_eq!(keys.lookup(&mods, KEY_f), Some(None));
         assert_eq!(
             keys.lookup(&mods, KEY_w),
-            Some(Some(Binding::once(Action::Resize(Resize::SetWidth(640)))))
+            Some(Some(&Binding::once(Operation::Resize(
+                Resize::ColumnWidth(ResizeChange::Pixels(640))
+            ))))
         );
         let Some(Some(Binding {
-            action: Action::Spawn(index),
+            action: BindingAction::Spawn(index),
             ..
         })) = keys.lookup(&mods, KEY_Return)
         else {
             panic!()
         };
-        let cmd = keys.command(index);
+        let cmd = keys.command(*index);
         assert_eq!(cmd.get_program(), "foot");
         assert!(cmd.get_args().eq(["--title", "Hello $USER"]));
     }
@@ -175,10 +185,11 @@ mod tests {
         };
         assert_eq!(
             keys.lookup(&mods, KEY_o),
-            Some(Some(Binding::once(Action::Output {
-                target: "HDMI-A-2".into(),
-                transfer: crate::action::OutputTransfer::Workspace,
-            })))
+            Some(Some(&Binding::once(Operation::Transfer(
+                Transfer::Workspace {
+                    output: OutputTarget::Connector("HDMI-A-2".into())
+                }
+            ))))
         );
         assert!(Config::parse(r#"keybinds { Super+o focus-output " "; }"#.into()).is_err());
     }
@@ -194,7 +205,7 @@ mod tests {
         };
         assert_eq!(
             keys.lookup(&mods, KEY_x),
-            Some(Some(Binding::once(Action::Quit)))
+            Some(Some(&Binding::once(Operation::Quit)))
         );
     }
 
@@ -213,7 +224,7 @@ mod tests {
             alt: true,
             ..Default::default()
         };
-        let tab = keys.lookup(&mods, KEY_Tab).unwrap().unwrap();
+        let tab = keys.lookup(&mods, KEY_Tab).unwrap().unwrap().clone();
         let (_, wheel) = keys.wheel(&mods, true).unwrap();
         assert_eq!(tab.action, wheel.action);
         let start = Instant::now();

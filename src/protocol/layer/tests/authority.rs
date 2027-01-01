@@ -48,10 +48,19 @@ fn click(server: &mut Server, app: &mut Peer, point: (f64, f64)) {
 }
 
 fn fullscreen(server: &mut Server, on: bool) {
-    assert!(server.nagi.execute_action(crate::action::Action::SetMode(
-        crate::window::Mode::Fullscreen,
-        Some(on)
-    )));
+    assert!(
+        server
+            .nagi
+            .execute_operation(&crate::operation::Operation::SetWindowMode {
+                mode: crate::operation::WindowMode::Cover(crate::window::Mode::Fullscreen),
+                state: if on {
+                    crate::operation::DesiredState::On
+                } else {
+                    crate::operation::DesiredState::Off
+                }
+            })
+            .applied()
+    );
 }
 
 #[test]

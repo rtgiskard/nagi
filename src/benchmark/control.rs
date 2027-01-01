@@ -4,7 +4,9 @@ use super::{
     Builtin, Timing, client,
     runner::{Measurement, dispatch},
 };
-use crate::{Result, action::Action, layout::FocusDirection, protocol::ClientState, state::Nagi};
+use crate::{
+    Result, layout::FocusDirection, operation::Operation, protocol::ClientState, state::Nagi,
+};
 use serde_json::Value;
 use smithay::reexports::calloop::{
     EventLoop,
@@ -146,10 +148,15 @@ pub(super) fn run(
 fn scroll(state: &mut Nagi, direction: &mut FocusDirection) -> bool {
     let start = state.scene.layout.view_x();
     for _ in 0..2 {
-        while state.execute_action(Action::Focus {
-            direction: *direction,
-            wrap: false,
-        }) {
+        while state
+            .execute_operation(&Operation::Focus(
+                crate::operation::FocusTarget::Direction {
+                    direction: *direction,
+                    wrap: false,
+                },
+            ))
+            .applied()
+        {
             if state.scene.layout.view_x() != start {
                 return true;
             }

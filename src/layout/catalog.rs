@@ -157,10 +157,7 @@ impl WorkspaceView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{
-        Transfer,
-        WorkspaceTarget::{Down, Up},
-    };
+    use crate::layout::WorkspaceTarget::{Down, Up};
 
     #[test]
     fn snapshots_keep_workspace_order_and_omit_parked_geometry() {
@@ -169,11 +166,11 @@ mod tests {
         l.set_viewport((1200., 800.).into());
         for n in 1..=3 {
             l.insert_window(id(n), Default::default());
-            l.switch_workspace(Down, Transfer::Focus);
+            l.switch_workspace(Down, None);
         }
         assert!(l.focused_view().is_none());
         for _ in 0..2 {
-            l.switch_workspace(Up, Transfer::Focus);
+            l.switch_workspace(Up, None);
         }
         l.toggle_floating();
         let focus = l.focused_view().unwrap();

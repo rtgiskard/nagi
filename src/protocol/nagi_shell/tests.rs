@@ -1,9 +1,6 @@
 use crate::{
-    config::Config,
-    layout::{Transfer, WorkspaceTarget},
-    protocol::ClientState,
-    state::Nagi,
-    window::TagAction,
+    config::Config, layout::WorkspaceTarget, operation::Operation, protocol::ClientState,
+    state::Nagi, window::TagAction,
 };
 use smithay::reexports::{
     calloop::EventLoop,
@@ -616,14 +613,16 @@ fn shell_workspace_object_survives_reorder() {
     nagi.desktop_changed();
     assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
 
-    use crate::action::Action;
+    use crate::operation::{Destination, FocusTarget, Transfer};
     nagi.scene.layout.set_viewport((800., 600.).into());
     for i in 0..2 {
         if i == 1 {
-            assert!(nagi.execute_action(Action::Workspace {
-                target: WorkspaceTarget::Down,
-                transfer: Transfer::Focus
-            }));
+            assert!(
+                nagi.execute_operation(&Operation::Focus(FocusTarget::Workspace(
+                    WorkspaceTarget::Down
+                )))
+                .applied()
+            );
             session.sync(&mut nagi);
         }
         let (surface, buffer, _) = xdg_window(&mut nagi, &mut session);
@@ -631,7 +630,10 @@ fn shell_workspace_object_survives_reorder() {
         surface.commit();
         assert!(session.sync(&mut nagi).contains(&Event::Enter(i, i)));
     }
-    assert!(nagi.execute_action(Action::MoveWorkspace { down: false }));
+    assert!(
+        nagi.execute_operation(&Operation::ReorderWorkspace { down: false })
+            .applied()
+    );
     let reordered = session.sync(&mut nagi);
     assert!(reordered.contains(&Event::Name(0, "2".into())));
     assert!(reordered.contains(&Event::Index(0, 2)));
@@ -643,10 +645,13 @@ fn shell_workspace_object_survives_reorder() {
     );
 
     // Moving the only window out retires its source in the same batch.
-    assert!(nagi.execute_action(Action::Workspace {
-        target: WorkspaceTarget::Down,
-        transfer: Transfer::Window
-    }));
+    assert!(
+        nagi.execute_operation(&Operation::Transfer(Transfer::Selection {
+            selection: crate::layout::Selection::Window,
+            destination: Destination::Workspace(WorkspaceTarget::Down)
+        }))
+        .applied()
+    );
     let moved = session.sync(&mut nagi);
     let links = moved.iter().filter(|e| {
         matches!(
@@ -999,7 +1004,10 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     surface.commit();
     session.sync(&mut nagi);
     for name in ["alpha", "beta"] {
-        assert!(nagi.change_tags(TagAction::Add(name.parse().unwrap())));
+        assert!(
+            nagi.execute_operation(&Operation::Tag(TagAction::Add(name.parse().unwrap())))
+                .applied()
+        );
     }
     assert!(session.peer.inspection.is_empty());
     initial.destroy();
@@ -1085,7 +1093,7 @@ fn quit_reports_applied_before_exit() {
             Event::Result(8, Status::NotApplied),
         ]
     );
-    assert!(!nagi.execute_action(crate::action::Action::Quit));
+    assert!(!nagi.execute_operation(&Operation::Quit).applied());
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::{FocusDirection, Logical, Rectangle, Resize, Size, Tile, Width, bounded};
+use super::{FocusDirection, Logical, Rectangle, Resize, ResizeChange, Size, Tile, Width, bounded};
 
 #[derive(Clone, Debug)]
 pub(super) struct Floating {
@@ -95,37 +95,46 @@ impl Floating {
         bounds: Rectangle<f64, Logical>,
         options: &crate::config::layout::LayoutConfig,
     ) -> bool {
-        let old = (self.width, self.height);
-        let available = bounds.size;
-        let delta = |size: f64, length: f64, n: i32| {
-            Width::percent((size / length.max(1.)).min(1.) * 100. + f64::from(n), 100.)
-        };
-        match change {
-            Resize::SetWidth(px) => self.width = Width::fixed(px),
-            Resize::SetHeight(px) => self.height = Width::fixed(px),
-            Resize::WidthPercent(p) => self.width = Width::percent(p.into(), 100.),
-            Resize::HeightPercent(p) => self.height = Width::percent(p.into(), 100.),
-            Resize::WidthDelta(n) => self.width = delta(self.rect.size.w, available.w, n),
-            Resize::HeightDelta(n) => self.height = delta(self.rect.size.h, available.h, n),
-            Resize::PresetWidth(forward) => {
-                self.width =
-                    self.width
-                        .preset(&options.preset_column_widths, available.w, 0., forward)
-            }
-            Resize::PresetHeight(forward) => {
-                self.height =
-                    self.height
-                        .preset(&options.preset_window_heights, available.h, 0., forward)
-            }
-            Resize::WidthPixels(n) => self.width = Width::adjusted_width(self.rect.size.w, n),
-            Resize::HeightPixels(n) => self.height = Width::adjusted_height(self.rect.size.h, n),
-            Resize::ResetWidth => self.width = Width::Fixed(self.initial_size.w),
-            Resize::ResetHeight => self.height = Width::Fixed(self.initial_size.h),
+        let (axis, amount, visible, available, initial, presets) = match change {
+            Resize::ColumnWidth(change) => (
+                &mut self.width,
+                change,
+                self.rect.size.w,
+                bounds.size.w,
+                self.initial_size.w,
+                &options.preset_column_widths,
+            ),
+            Resize::WindowHeight(change) => (
+                &mut self.height,
+                change,
+                self.rect.size.h,
+                bounds.size.h,
+                self.initial_size.h,
+                &options.preset_window_heights,
+            ),
             Resize::FullWidth(_) => return false,
-        }
-        if old == (self.width, self.height) {
+        };
+        let next = match amount {
+            ResizeChange::Pixels(px) => Width::fixed(px),
+            ResizeChange::Percent(p) => Width::percent(p.into(), 100.),
+            ResizeChange::PercentDelta(n) => Width::percent(
+                (visible / available.max(1.)).min(1.) * 100. + f64::from(n),
+                100.,
+            ),
+            ResizeChange::Preset(forward) => axis.preset(presets, available, 0., forward),
+            ResizeChange::PixelsDelta(n) => {
+                if matches!(change, Resize::ColumnWidth(_)) {
+                    Width::adjusted_width(visible, n)
+                } else {
+                    Width::adjusted_height(visible, n)
+                }
+            }
+            ResizeChange::Reset => Width::Fixed(initial),
+        };
+        if *axis == next {
             return false;
         }
+        *axis = next;
         self.reflow(bounds);
         true
     }
@@ -142,10 +151,18 @@ mod tests {
         let output = Rectangle::from_size((500., 400.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         let options = Default::default();
-        f.resize(Resize::WidthPixels(-30), output, &options);
-        f.resize(Resize::HeightPixels(-50), output, &options);
+        f.resize(
+            Resize::ColumnWidth(ResizeChange::PixelsDelta(-30)),
+            output,
+            &options,
+        );
+        f.resize(
+            Resize::WindowHeight(ResizeChange::PixelsDelta(-50)),
+            output,
+            &options,
+        );
         assert_eq!(f.rect.size, (470., 350.).into());
-        f.resize(Resize::ResetWidth, output, &options);
+        f.resize(Resize::ColumnWidth(ResizeChange::Reset), output, &options);
         f.reflow(Rectangle::from_size((900., 700.).into()));
         assert_eq!(f.rect.size, (650., 350.).into());
     }
@@ -160,10 +177,22 @@ mod tests {
             preset_window_heights: vec![Width::Fixed(280.)].into(),
             ..Default::default()
         };
-        assert!(f.resize(Resize::PresetWidth(true), output, &options));
-        assert!(f.resize(Resize::PresetHeight(false), output, &options));
+        assert!(f.resize(
+            Resize::ColumnWidth(ResizeChange::Preset(true)),
+            output,
+            &options
+        ));
+        assert!(f.resize(
+            Resize::WindowHeight(ResizeChange::Preset(false)),
+            output,
+            &options
+        ));
         assert_eq!(f.rect.size, (700., 280.).into());
-        assert!(!f.resize(Resize::PresetWidth(false), output, &options));
+        assert!(!f.resize(
+            Resize::ColumnWidth(ResizeChange::Preset(false)),
+            output,
+            &options
+        ));
     }
     #[test]
     fn smaller_outputs_and_temporary_limits_do_not_destroy_size_intent() {
@@ -171,7 +200,11 @@ mod tests {
         let output = Rectangle::from_size((1000., 800.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         let options = Default::default();
-        f.resize(Resize::HeightPercent(50), output, &options);
+        f.resize(
+            Resize::WindowHeight(ResizeChange::Percent(50)),
+            output,
+            &options,
+        );
         f.reflow(Rectangle::from_size((500., 500.).into()));
         assert_eq!(f.rect.size, (500., 250.).into());
         assert_eq!(f.rect.loc.x, 0.);
@@ -184,7 +217,7 @@ mod tests {
         assert_eq!(f.rect.size, (650., 400.).into());
         assert!(f.move_by(FocusDirection::Right, output));
         assert_eq!(f.rect.loc.x, 48.);
-        f.resize(Resize::ResetHeight, output, &options);
+        f.resize(Resize::WindowHeight(ResizeChange::Reset), output, &options);
         assert_eq!(f.rect.size.h, 440.);
     }
 }

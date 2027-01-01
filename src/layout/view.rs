@@ -91,7 +91,7 @@ impl LayoutState {
             return false;
         }
         if self.centered(self.workspace()) {
-            return self.resize_focused(Resize::FullWidth(Some(true)));
+            return self.resize_focused(Resize::FullWidth(crate::operation::DesiredState::On));
         }
 
         // Only fully visible neighbors reserve space. Use the destination,
@@ -104,7 +104,7 @@ impl LayoutState {
             return false;
         }
         if last == start + 1 {
-            return self.resize_focused(Resize::FullWidth(Some(true)));
+            return self.resize_focused(Resize::FullWidth(crate::operation::DesiredState::On));
         }
         let used = cols[last - 1].x + cols[last - 1].resolved - cols[start].x;
         let target = (active.resolved + self.area().width - used).floor();
@@ -112,7 +112,7 @@ impl LayoutState {
             return false;
         }
         let x = active.x - cols[start].x + self.area().left;
-        if !self.resize_focused(Resize::SetWidth(target as i32)) {
+        if !self.resize_focused(Resize::width_px(target as i32)) {
             return false;
         }
         self.workspace_mut().screen_x = x;
@@ -162,12 +162,12 @@ mod tests {
         assert_eq!(l.view_x(), -104.);
         l.focus_direction(FocusDirection::Right, false);
         assert_eq!(l.view_x(), -104.);
-        l.resize_focused(Resize::SetWidth(300));
+        l.resize_focused(Resize::width_px(300));
         assert!(l.expand_column());
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc.x, 628.);
         assert_eq!(target.size.w, 508.);
-        l.resize_focused(Resize::SetWidth(1500));
+        l.resize_focused(Resize::width_px(1500));
         assert_eq!(l.focused_view().unwrap().target.unwrap().loc.x, 80.);
     }
 
@@ -175,19 +175,19 @@ mod tests {
     fn overflow_centers_only_when_the_incoming_pair_does_not_fit() {
         let mut l = pair(CenterFocusedColumn::OnOverflow);
         assert_eq!(l.view_x(), -24.);
-        l.resize_focused(Resize::SetWidth(600));
+        l.resize_focused(Resize::width_px(600));
         l.focus_direction(FocusDirection::Left, false);
         assert_eq!(l.view_x(), -316.);
         l.focus_direction(FocusDirection::Right, false);
         assert_eq!(l.view_x(), 284.);
-        l.resize_focused(Resize::SetWidth(1500));
+        l.resize_focused(Resize::width_px(1500));
         assert_eq!(l.view_x(), 584.);
     }
 
     #[test]
     fn expansion_preserves_visible_neighbors_and_is_reversible_when_alone() {
         let mut l = pair(CenterFocusedColumn::Never);
-        l.resize_focused(Resize::SetWidth(300));
+        l.resize_focused(Resize::width_px(300));
         assert!(l.expand_column());
         assert_eq!(l.geometry(WindowId::from_raw(2)).unwrap().size.w, 568.);
         assert!(!l.expand_column());
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(l.view_x(), -316.);
         assert!(l.expand_column());
         assert_eq!(l.view_x(), -24.);
-        l.resize_focused(Resize::FullWidth(None));
+        l.resize_focused(Resize::FullWidth(crate::operation::DesiredState::Toggle));
         assert_eq!(l.view_x(), -316.);
     }
 }

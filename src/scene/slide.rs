@@ -1,5 +1,5 @@
 use super::{Instant, Logical, Motion, Point, Scene, WindowId};
-use crate::layout::{Transfer, WorkspaceId};
+use crate::layout::{Selection, WorkspaceId};
 
 // A slide owns projected anchors, never surfaces or buffers. Keep the row ID
 // so a reversal can reclaim its windows without searching the destination.
@@ -24,7 +24,7 @@ pub(super) struct Slide {
 }
 
 impl Scene {
-    pub(crate) fn departure(&self, transfer: Transfer) -> Option<Departure> {
+    pub(crate) fn departure(&self, transfer: Option<Selection>) -> Option<Departure> {
         if self.overview.visible() || self.layout.options.animation_duration_ms == 0 {
             return None;
         }
@@ -39,9 +39,9 @@ impl Scene {
             });
         });
         match transfer {
-            Transfer::Focus => {}
-            Transfer::Window => roots.retain(|r| Some(r.id) != self.layout.focused_window()),
-            Transfer::Column => {
+            None => {}
+            Some(Selection::Window) => roots.retain(|r| Some(r.id) != self.layout.focused_window()),
+            Some(Selection::Column) => {
                 let col = self.layout.active_column();
                 let moved: std::collections::HashSet<_> = self
                     .layout

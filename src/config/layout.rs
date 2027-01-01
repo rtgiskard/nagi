@@ -5,7 +5,7 @@ use miette::Result;
 
 use super::decode::{Decoder, Group, Setting, duplicate, error};
 use super::paint::Paint;
-use crate::layout::{ColumnDisplay, Width};
+use crate::layout::{ColumnDisplay, MAX_HEIGHT_PERCENT, MAX_PIXELS, MAX_WIDTH_PERCENT, Width};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutConfig {
@@ -105,7 +105,9 @@ fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
     let mut sizes = Vec::with_capacity(entries.len());
     for entry in entries {
         let preset = match entry.value() {
-            KdlValue::Integer(n @ 1..=100_000) => Preset::Pixels(*n as u32),
+            KdlValue::Integer(n) if (1..=i128::from(MAX_PIXELS)).contains(n) => {
+                Preset::Pixels(*n as u32)
+            }
             KdlValue::String(text) => {
                 let percent = text
                     .strip_suffix('%')
@@ -123,7 +125,9 @@ fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
             _ => {
                 return Err(error(
                     entry.span(),
-                    "expected an integer from 1 to 100000 pixels or a percentage string",
+                    format!(
+                        "expected an integer from 1 to {MAX_PIXELS} pixels or a percentage string"
+                    ),
                 ));
             }
         };
@@ -183,10 +187,11 @@ impl Group for LayoutConfig {
             "gaps" => self.gaps = setting.integer(u16::MAX)?,
             "struts" => self.struts = Struts::decode(setting)?,
             "preset-column-widths" => {
-                self.preset_column_widths = Cow::Owned(presets(setting, 1000)?)
+                self.preset_column_widths = Cow::Owned(presets(setting, MAX_WIDTH_PERCENT as u16)?)
             }
             "preset-window-heights" => {
-                self.preset_window_heights = Cow::Owned(presets(setting, 100)?)
+                self.preset_window_heights =
+                    Cow::Owned(presets(setting, MAX_HEIGHT_PERCENT as u16)?)
             }
             "default-column-display" => self.default_column_display = setting.parse()?,
             "center-focused-column" => {

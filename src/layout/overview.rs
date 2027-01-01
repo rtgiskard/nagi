@@ -3,8 +3,8 @@ use std::num::NonZeroUsize;
 use smithay::utils::Point;
 
 use super::{
-    Area, LayoutState, Logical, Rectangle, Slot, Transfer, WindowId, Workspace, WorkspaceId,
-    WorkspaceTarget, WorkspaceView, workspaces::Moved,
+    Area, LayoutState, Logical, Rectangle, Slot, WindowId, Workspace, WorkspaceId, WorkspaceTarget,
+    WorkspaceView, workspaces::Moved,
 };
 
 pub(crate) struct WorkspacePreview<'a> {
@@ -184,7 +184,7 @@ impl LayoutState {
         index == self.workspace_index()
             || self.switch_workspace(
                 WorkspaceTarget::Index(NonZeroUsize::new(index).unwrap()),
-                Transfer::Focus,
+                None,
             )
     }
 
@@ -366,7 +366,7 @@ mod tests {
         let mut l = pair();
         let id = WindowId::from_raw;
         let top = l.workspace().id;
-        assert!(l.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        assert!(l.switch_workspace(WorkspaceTarget::Down, None));
         l.insert_window(id(3), Limits::default());
         l.set_viewport((1440., 900.).into());
         let preview = |l: &LayoutState| {
@@ -399,7 +399,10 @@ mod tests {
         let id = WindowId::from_raw;
         let top = l.workspace().id;
         assert!(l.consume_or_expel(false));
-        assert!(l.switch_workspace(WorkspaceTarget::Down, Transfer::Window));
+        assert!(l.switch_workspace(
+            WorkspaceTarget::Down,
+            Some(crate::layout::Selection::Window)
+        ));
         let front = |l: &LayoutState| {
             let preview = l.workspaces().next().unwrap().preview();
             preview.placements(0., 1200.).next().unwrap()
@@ -446,7 +449,7 @@ mod tests {
         let mut l = pair();
         let id = WindowId::from_raw;
         let top = l.workspace().id;
-        assert!(l.switch_workspace(WorkspaceTarget::Down, Transfer::Focus));
+        assert!(l.switch_workspace(WorkspaceTarget::Down, None));
         l.insert_window(id(3), Limits::default());
         let bottom = l.workspace().id;
         let gap = DropTarget::Between(top, bottom);

@@ -262,7 +262,11 @@ mod tests {
         let drag = l.begin_drag(l.resize_corner((700., 500.).into())).unwrap();
         assert!(l.update_drag(&drag, (1000., 1000.).into()));
         assert_eq!(l.geometry(id), Some(area));
-        assert!(l.resize_float(Resize::HeightPercent(50)));
+        assert!(
+            l.resize_float(Resize::WindowHeight(crate::layout::ResizeChange::Percent(
+                50
+            )))
+        );
         assert_eq!(l.geometry(id).unwrap().size.h, 360.);
     }
 
@@ -273,7 +277,9 @@ mod tests {
         let tiled_move = l.begin_drag(None).unwrap();
         assert!(LayoutState::is_tiled_move(&tiled_move));
         l.toggle_floating();
-        l.resize_float(Resize::HeightPercent(50));
+        l.resize_float(Resize::WindowHeight(crate::layout::ResizeChange::Percent(
+            50,
+        )));
         let start = l.geometry(id).unwrap();
         let drag = l.begin_drag(None).unwrap();
         assert!(l.update_drag(&drag, (-1000., 1000.).into()));

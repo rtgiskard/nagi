@@ -3,8 +3,8 @@ use super::{
     RegistrationToken, TimeoutAction, Timer, keysyms,
 };
 use crate::{
-    action::Action,
-    layout::{FocusDirection, Transfer, WorkspaceId, WorkspaceTarget},
+    layout::{FocusDirection, WorkspaceId, WorkspaceTarget},
+    operation::{FocusTarget, Operation},
     window::WindowId,
 };
 use smithay::reexports::input::Device;
@@ -101,21 +101,21 @@ impl Nagi {
     }
 
     fn overview_step(&mut self, down: bool) {
-        self.execute_action(Action::Workspace {
-            target: if down {
-                WorkspaceTarget::Down
-            } else {
-                WorkspaceTarget::Up
-            },
-            transfer: Transfer::Focus,
-        });
+        self.execute_operation(&Operation::Focus(FocusTarget::Workspace(if down {
+            WorkspaceTarget::Down
+        } else {
+            WorkspaceTarget::Up
+        })));
     }
 
     fn overview_direction(&mut self, direction: FocusDirection) {
-        if !self.execute_action(Action::Focus {
-            direction,
-            wrap: false,
-        }) && matches!(direction, FocusDirection::Up | FocusDirection::Down)
+        if !self
+            .execute_operation(&Operation::Focus(FocusTarget::Direction {
+                direction,
+                wrap: false,
+            }))
+            .applied()
+            && matches!(direction, FocusDirection::Up | FocusDirection::Down)
         {
             self.overview_step(direction == FocusDirection::Down);
         }

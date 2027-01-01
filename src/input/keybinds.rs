@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::action::Action;
+use crate::operation::Operation;
 use smithay::input::keyboard::ModifiersState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,16 +47,22 @@ impl Chord {
 pub(crate) struct Program(usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BindingAction {
+    Operation(Operation),
+    Spawn(Program),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Binding {
-    pub action: Action,
+    pub action: BindingAction,
     pub(super) repeat: bool,
     cooldown: Option<usize>,
 }
 
 impl Binding {
-    pub fn once(action: Action) -> Self {
+    pub fn once(action: Operation) -> Self {
         Self {
-            action,
+            action: BindingAction::Operation(action),
             repeat: false,
             cooldown: None,
         }
@@ -95,7 +101,7 @@ impl Keybinds {
     pub(crate) fn insert(
         &mut self,
         chord: Chord,
-        action: Option<Action>,
+        action: Option<BindingAction>,
         repeat: bool,
         cooldown: Duration,
     ) {
@@ -118,10 +124,10 @@ impl Keybinds {
         self.overrides.insert(chord, binding);
     }
 
-    pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<Option<Binding>> {
+    pub(crate) fn lookup(&self, mods: &ModifiersState, key: u32) -> Option<Option<&Binding>> {
         self.overrides
             .get(&Chord::new(mods, Key::Symbol(key)))
-            .cloned()
+            .map(Option::as_ref)
     }
 
     pub fn wheel(&self, mods: &ModifiersState, down: bool) -> Option<(Chord, Binding)> {

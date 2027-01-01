@@ -108,12 +108,13 @@ impl LayoutState {
 
     pub(crate) fn resize_float(&mut self, change: Resize) -> bool {
         let work_area = self.work_area();
-        let options = self.options.clone();
-        self.workspace_mut()
+        let (stack, options) = self.stack_and_options();
+        stack
+            .workspace
             .floating
             .last_mut()
             .unwrap()
-            .resize(change, work_area, &options)
+            .resize(change, work_area, options)
     }
 }
 
@@ -121,7 +122,7 @@ impl LayoutState {
 mod tests {
     use super::*;
     use crate::layout::{
-        Transfer,
+        Selection,
         WorkspaceTarget::{Down, Up},
     };
 
@@ -142,11 +143,11 @@ mod tests {
         assert!(l.switch_layer());
         assert_eq!(l.focused_window(), Some(id(1)));
         assert!(l.focus_window(id(2)));
-        assert!(!l.switch_workspace(Down, Transfer::Column));
-        assert!(l.switch_workspace(Down, Transfer::Window));
+        assert!(!l.switch_workspace(Down, Some(Selection::Column)));
+        assert!(l.switch_workspace(Down, Some(Selection::Window)));
         assert_eq!(l.geometry(id(2)), Some(rect));
-        assert!(!l.switch_workspace(Down, Transfer::Window));
-        assert!(l.switch_workspace(Up, Transfer::Focus));
+        assert!(!l.switch_workspace(Down, Some(Selection::Window)));
+        assert!(l.switch_workspace(Up, None));
         assert_eq!(l.focused_window(), Some(id(1)));
         l.update_limits(
             id(2),
@@ -155,7 +156,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(l.switch_workspace(Down, Transfer::Focus));
+        assert!(l.switch_workspace(Down, None));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 700.);
         l.toggle_floating();
         assert!(!l.floating_active());
@@ -168,7 +169,7 @@ mod tests {
         let mut l = LayoutState::default();
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
-        l.switch_workspace(Down, Transfer::Focus);
+        l.switch_workspace(Down, None);
         l.insert_window(id(2), Limits::default());
         l.insert_floating(id(3), Limits::default(), (320., 240.).into(), id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
@@ -180,7 +181,7 @@ mod tests {
         l.bind_output(crate::output::OutputId("DP-2".into()));
         assert!(l.is_floating(id(3)));
         l.bind_output(first);
-        l.switch_workspace(Up, Transfer::Focus);
+        l.switch_workspace(Up, None);
         assert_eq!(l.focused_window(), Some(id(3)));
         assert_eq!(l.geometry(id(3)).unwrap().loc, (440., 280.).into());
         l.remove_window(id(3));
@@ -209,8 +210,8 @@ mod tests {
         l.switch_layer();
         l.remove_window(id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
-        l.switch_workspace(Down, Transfer::Focus);
+        l.switch_workspace(Down, None);
         l.remove_window(id(2));
-        assert!(!l.switch_workspace(Up, Transfer::Focus));
+        assert!(!l.switch_workspace(Up, None));
     }
 }

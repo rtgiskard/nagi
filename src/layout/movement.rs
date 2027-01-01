@@ -139,7 +139,7 @@ mod tests {
         assert!(l.consume_or_expel(false));
         l.focus_window(id(2));
         assert!(l.consume_or_expel(false));
-        l.resize_focused(Resize::SetWidth(400));
+        l.resize_focused(Resize::width_px(400));
         let original = l.geometry(id(4)).unwrap();
         assert!(l.move_focused(Right));
         assert!(!l.move_focused(Right));
@@ -158,7 +158,7 @@ mod tests {
         let id = WindowId::from_raw;
         let mut l = layout(2);
         assert!(l.consume_or_expel(false));
-        l.resize_focused(Resize::SetHeight(200));
+        l.resize_focused(Resize::height_px(200));
         let original = l.geometry(id(2)).unwrap();
         assert!(l.move_focused(Up));
         assert!(!l.move_focused(Up));
@@ -175,7 +175,7 @@ mod tests {
         let mut l = layout(4);
         l.focus_window(id(3));
         assert!(l.consume_or_expel(false));
-        l.resize_focused(Resize::SetHeight(200));
+        l.resize_focused(Resize::height_px(200));
         l.update_limits(
             id(1),
             Limits {
@@ -203,13 +203,13 @@ mod tests {
         let id = WindowId::from_raw;
         let mut l = layout(2);
         assert!(l.consume_or_expel(false));
-        l.resize_focused(Resize::SetWidth(400));
-        l.resize_focused(Resize::FullWidth(None));
-        l.resize_focused(Resize::SetHeight(200));
+        l.resize_focused(Resize::width_px(400));
+        l.resize_focused(Resize::FullWidth(crate::operation::DesiredState::Toggle));
+        l.resize_focused(Resize::height_px(200));
         assert!(l.consume_or_expel(true));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 1152.);
-        l.resize_focused(Resize::FullWidth(None));
+        l.resize_focused(Resize::FullWidth(crate::operation::DesiredState::Toggle));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 400.);
         assert_eq!(l.geometry(id(1)).unwrap().size.w, 1152.);
         assert!(l.consume_or_expel(false));
@@ -223,9 +223,9 @@ mod tests {
         assert!(l.consume_or_expel(false));
         l.focus_window(id(1));
         assert!(l.consume_or_expel(true));
-        l.resize_focused(Resize::SetHeight(200));
+        l.resize_focused(Resize::height_px(200));
         l.focus_window(id(3));
-        l.resize_focused(Resize::SetHeight(300));
+        l.resize_focused(Resize::height_px(300));
         l.remove_window(id(3));
         assert_eq!(l.focused_window(), Some(id(1)));
         assert_ne!(l.geometry(id(1)).unwrap().size.h, 368.);

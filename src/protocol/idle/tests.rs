@@ -116,9 +116,19 @@ fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
     // workspace immediately, including when we switch back without drawing.
     for direction in ["down", "up"] {
         let state = &mut server.nagi;
-        assert!(state.execute_action(
-            crate::action::Action::parse("focus-workspace", Some(direction), None, None,).unwrap()
-        ));
+        assert!(
+            state
+                .execute_operation(
+                    &crate::operation::Operation::parse(
+                        "focus-workspace",
+                        Some(direction),
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                )
+                .applied()
+        );
         state.scene.sync_outputs();
         state.refresh_idle_inhibition();
         server.dispatch_zero();

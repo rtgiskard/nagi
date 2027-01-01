@@ -1,5 +1,9 @@
 use super::WindowRegistry;
-use crate::{action::OutputTransfer, layout::LayoutState, output::OutputId, state::Nagi};
+use crate::{
+    layout::{LayoutState, OutputItem},
+    output::OutputId,
+    state::Nagi,
+};
 use smithay::{backend::input::InputTime, output::Output, utils::SERIAL_COUNTER};
 
 impl WindowRegistry {
@@ -114,11 +118,15 @@ impl Nagi {
         true
     }
 
-    pub(crate) fn navigate_output(&mut self, output: &OutputId, transfer: OutputTransfer) -> bool {
+    pub(crate) fn navigate_output(
+        &mut self,
+        output: &OutputId,
+        transfer: Option<OutputItem>,
+    ) -> bool {
         if !self.can_switch_output() || !self.scene.layout.transfer_output(output, transfer) {
             return false;
         }
-        if transfer != OutputTransfer::Focus {
+        if transfer.is_some() {
             self.capture_windows_moved(output);
             self.resize_layout(None);
             self.resize_output(output);
@@ -144,7 +152,7 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{action::Action, protocol::test_support::Server};
+    use crate::{operation::Operation, protocol::test_support::Server};
     use smithay::output::{Mode, PhysicalProperties, Scale, Subpixel};
     use wayland_client::protocol::{wl_compositor, wl_output};
     use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
@@ -216,8 +224,8 @@ mod tests {
             state.finish_frame(std::time::Instant::now(), output, &Default::default(), None);
         }
         let transfer =
-            |target| Action::parse("move-window-to-output", Some(target), None, None).unwrap();
-        assert!(state.execute_action(transfer("DP-2")));
+            |target| Operation::parse("move-window-to-output", Some(target), None, None).unwrap();
+        assert!(state.execute_operation(&transfer("DP-2")).applied());
         assert!(!state.scanout_settled(&server.output));
         assert!(!state.scanout_settled(&second));
         assert!(state.scanout_settled(&third));
@@ -228,7 +236,7 @@ mod tests {
             &Default::default(),
             None,
         );
-        assert!(state.execute_action(transfer("DP-3")));
+        assert!(state.execute_operation(&transfer("DP-3")).applied());
         assert!(!state.scanout_settled(&second));
         assert!(!state.scanout_settled(&third));
         assert_eq!(state.scene.render_candidates_for(&third).count(), 1);
@@ -253,9 +261,14 @@ mod tests {
         let other = secondary(&mut server);
         let source = &server.output;
         assert_eq!(server.nagi.scene.render_candidates_for(source).count(), 1);
-        assert!(server.nagi.execute_action(
-            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
-        ));
+        assert!(
+            server
+                .nagi
+                .execute_operation(
+                    &Operation::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+                )
+                .applied()
+        );
         let scene = &mut server.nagi.scene;
         assert_eq!(scene.render_candidates_for(&other).count(), 1);
         assert_eq!(scene.render_candidates_for(source).count(), 0);
@@ -350,7 +363,10 @@ mod tests {
         assert!(
             server
                 .nagi
-                .execute_action(Action::parse("focus-output", Some("right"), None, None).unwrap())
+                .execute_operation(
+                    &Operation::parse("focus-output", Some("right"), None, None).unwrap()
+                )
+                .applied()
         );
         assert_eq!(server.nagi.focused_window(), Some(fullscreen));
         settle(&mut server);
@@ -415,9 +431,14 @@ mod tests {
         app.track_scale(&root);
         app.sync(&mut server);
         assert_eq!(app.events.scales, [(root.clone(), 150)]);
-        assert!(server.nagi.execute_action(
-            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
-        ));
+        assert!(
+            server
+                .nagi
+                .execute_operation(
+                    &Operation::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+                )
+                .applied()
+        );
         server.nagi.scene.layout.options.animation_duration_ms = 0;
         assert!(server.nagi.set_overview(Some(true)));
         server.nagi.scene.sync_outputs();
@@ -465,9 +486,13 @@ mod tests {
         let surface = surface.clone();
         assert_eq!(origin, (840, 670).into());
         let focus = state.seat.get_keyboard().unwrap().current_focus();
-        assert!(state.execute_action(
-            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
-        ));
+        assert!(
+            state
+                .execute_operation(
+                    &Operation::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+                )
+                .applied()
+        );
         state.scene.sync_outputs();
         assert_eq!(state.scene.output(), Some(&other));
         assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), focus);

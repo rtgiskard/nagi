@@ -1,24 +1,24 @@
 use super::wayland::Client;
 use crate::{
     Result,
-    action::{Action, OutputTransfer, WindowTarget},
-    layout::{ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceTarget},
+    layout::{ColumnDisplay, FocusDirection, Resize, ResizeChange, Selection, WorkspaceTarget},
+    operation::{
+        ColumnOperation, DesiredState, Destination, FocusTarget, Operation, OutputTarget, Transfer,
+        WindowMode, WindowTarget,
+    },
     protocol::nagi_shell::client::{
-        nagi_control_v1::{
-            self as control, FocusTarget, Mode, NagiControlV1, Request, ResizeKind, State,
-        },
+        nagi_control_v1::{self as control, Mode, NagiControlV1, Request, ResizeKind, State},
         nagi_shell_v1::Capability,
     },
-    window,
+    window::TagAction,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 // Each invocation owns a fresh control object and sends exactly one request.
 const SERIAL: u32 = 1;
 
-pub(super) fn request(action: Action) -> Option<Request<'static>> {
+fn request(action: Operation) -> Option<Request<'static>> {
     use control::{Direction, TagOperation};
-    use window::TagAction;
     let serial = SERIAL;
     let focus = |target| Request::FocusWindow {
         serial,
@@ -26,9 +26,9 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
     };
     let state = |enabled| {
         WEnum::Value(match enabled {
-            Some(true) => State::On,
-            Some(false) => State::Off,
-            None => State::Toggle,
+            DesiredState::On => State::On,
+            DesiredState::Off => State::Off,
+            DesiredState::Toggle => State::Toggle,
         })
     };
     let set_mode = |mode, enabled| Request::SetMode {
@@ -36,26 +36,57 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
         mode: WEnum::Value(mode),
         state: state(enabled),
     };
+    let workspace = |target, transfer| {
+        let (target, index) = match target {
+            WorkspaceTarget::Up => (control::WorkspaceTarget::Up, 0),
+            WorkspaceTarget::Down => (control::WorkspaceTarget::Down, 0),
+            WorkspaceTarget::Index(index) => (control::WorkspaceTarget::Index, index.get() as u64),
+        };
+        Request::Workspace {
+            serial,
+            target: WEnum::Value(target),
+            index_hi: (index >> 32) as u32,
+            index_lo: index as u32,
+            transfer: WEnum::Value(transfer),
+        }
+    };
+    let output = |target: &OutputTarget, transfer| Request::Output {
+        serial,
+        target: target.as_str().to_owned(),
+        transfer: WEnum::Value(transfer),
+    };
     Some(match action {
-        Action::Focus { direction, wrap } => focus(match (direction, wrap) {
-            (FocusDirection::Up, false) => FocusTarget::Up,
-            (FocusDirection::Down, false) => FocusTarget::Down,
-            (FocusDirection::Up, true) => FocusTarget::UpWrap,
-            (FocusDirection::Down, true) => FocusTarget::DownWrap,
-            (FocusDirection::Left, false) => FocusTarget::Left,
-            (FocusDirection::Right, false) => FocusTarget::Right,
-            _ => return None,
-        }),
-        Action::FocusWindow(WindowTarget::Id(id)) => Request::ActivateToplevel {
+        Operation::Focus(FocusTarget::Direction { direction, wrap }) => {
+            focus(match (direction, wrap) {
+                (FocusDirection::Up, false) => control::FocusTarget::Up,
+                (FocusDirection::Down, false) => control::FocusTarget::Down,
+                (FocusDirection::Up, true) => control::FocusTarget::UpWrap,
+                (FocusDirection::Down, true) => control::FocusTarget::DownWrap,
+                (FocusDirection::Left, false) => control::FocusTarget::Left,
+                (FocusDirection::Right, false) => control::FocusTarget::Right,
+                _ => return None,
+            })
+        }
+        Operation::Focus(FocusTarget::Window(id)) => Request::ActivateToplevel {
             serial,
             identifier: id.to_string(),
         },
-        Action::FocusWindow(WindowTarget::Previous) => focus(FocusTarget::Previous),
-        Action::FocusWindow(WindowTarget::Urgent) => focus(FocusTarget::Urgent),
-        Action::SwitchLayer => Request::SwitchLayer { serial },
-        Action::CycleFloating => Request::CycleFloating { serial },
-        Action::CloseFocused => Request::CloseFocused { serial },
-        Action::Move(direction) => Request::MoveSelection {
+        Operation::Focus(FocusTarget::Previous) => focus(control::FocusTarget::Previous),
+        Operation::Focus(FocusTarget::Urgent) => focus(control::FocusTarget::Urgent),
+        Operation::Focus(FocusTarget::Layer) => Request::SwitchLayer { serial },
+        Operation::Focus(FocusTarget::Floating) => Request::CycleFloating { serial },
+        Operation::Focus(FocusTarget::Workspace(target)) => {
+            workspace(target, control::Transfer::Focus)
+        }
+        Operation::Focus(FocusTarget::Output(target)) => {
+            output(&target, control::OutputTransfer::Focus)
+        }
+        Operation::Close(WindowTarget::Focused) => Request::CloseFocused { serial },
+        Operation::Close(WindowTarget::Id(id)) => Request::CloseToplevel {
+            serial,
+            identifier: id.to_string(),
+        },
+        Operation::Move(direction) => Request::MoveSelection {
             serial,
             direction: WEnum::Value(match direction {
                 FocusDirection::Up => Direction::Up,
@@ -64,7 +95,7 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 FocusDirection::Right => Direction::Right,
             }),
         },
-        Action::ConsumeOrExpel { right } => Request::ConsumeOrExpel {
+        Operation::Column(ColumnOperation::ConsumeOrExpel { right }) => Request::ConsumeOrExpel {
             serial,
             direction: WEnum::Value(if right {
                 Direction::Right
@@ -72,9 +103,9 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 Direction::Left
             }),
         },
-        Action::CenterColumn => Request::CenterColumn { serial },
-        Action::ExpandColumn => Request::ExpandColumn { serial },
-        Action::SetColumnDisplay(display) => Request::SetColumnDisplay {
+        Operation::Column(ColumnOperation::Center) => Request::CenterColumn { serial },
+        Operation::Column(ColumnOperation::Expand) => Request::ExpandColumn { serial },
+        Operation::Column(ColumnOperation::SetDisplay(display)) => Request::SetColumnDisplay {
             serial,
             display: WEnum::Value(match display {
                 Some(ColumnDisplay::Normal) => control::ColumnDisplay::Normal,
@@ -82,24 +113,42 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 None => control::ColumnDisplay::Toggle,
             }),
         },
-        Action::SetMode(window::Mode::Fullscreen, enabled) => set_mode(Mode::Fullscreen, enabled),
-        Action::SetMode(window::Mode::Maximize, enabled) => set_mode(Mode::Maximized, enabled),
-        Action::SetFloating(enabled) => set_mode(Mode::Floating, enabled),
-        Action::Resize(change) => {
-            let (kind, value) = match change {
-                Resize::FullWidth(enabled) => return Some(set_mode(Mode::FullWidth, enabled)),
-                Resize::SetWidth(n) => (ResizeKind::WidthPixels, n),
-                Resize::SetHeight(n) => (ResizeKind::HeightPixels, n),
-                Resize::WidthPercent(n) => (ResizeKind::WidthPercent, n),
-                Resize::HeightPercent(n) => (ResizeKind::HeightPercent, n),
-                Resize::WidthPixels(n) => (ResizeKind::WidthPixelsDelta, n),
-                Resize::HeightPixels(n) => (ResizeKind::HeightPixelsDelta, n),
-                Resize::WidthDelta(n) => (ResizeKind::WidthPercentDelta, n),
-                Resize::HeightDelta(n) => (ResizeKind::HeightPercentDelta, n),
-                Resize::PresetWidth(next) => (ResizeKind::WidthPreset, if next { 1 } else { -1 }),
-                Resize::PresetHeight(next) => (ResizeKind::HeightPreset, if next { 1 } else { -1 }),
-                Resize::ResetWidth => (ResizeKind::ResetWidth, 0),
-                Resize::ResetHeight => (ResizeKind::ResetHeight, 0),
+        Operation::SetWindowMode { mode, state } => set_mode(
+            match mode {
+                WindowMode::Cover(crate::window::Mode::Fullscreen) => Mode::Fullscreen,
+                WindowMode::Cover(crate::window::Mode::Maximize) => Mode::Maximized,
+                WindowMode::Floating => Mode::Floating,
+            },
+            state,
+        ),
+
+        Operation::Resize(resize) => {
+            let (kind, value) = match resize {
+                Resize::FullWidth(state) => return Some(set_mode(Mode::FullWidth, state)),
+                Resize::ColumnWidth(ResizeChange::Pixels(n)) => (ResizeKind::WidthPixels, n),
+                Resize::WindowHeight(ResizeChange::Pixels(n)) => (ResizeKind::HeightPixels, n),
+                Resize::ColumnWidth(ResizeChange::Percent(n)) => (ResizeKind::WidthPercent, n),
+                Resize::WindowHeight(ResizeChange::Percent(n)) => (ResizeKind::HeightPercent, n),
+                Resize::ColumnWidth(ResizeChange::PixelsDelta(n)) => {
+                    (ResizeKind::WidthPixelsDelta, n)
+                }
+                Resize::WindowHeight(ResizeChange::PixelsDelta(n)) => {
+                    (ResizeKind::HeightPixelsDelta, n)
+                }
+                Resize::ColumnWidth(ResizeChange::PercentDelta(n)) => {
+                    (ResizeKind::WidthPercentDelta, n)
+                }
+                Resize::WindowHeight(ResizeChange::PercentDelta(n)) => {
+                    (ResizeKind::HeightPercentDelta, n)
+                }
+                Resize::ColumnWidth(ResizeChange::Preset(next)) => {
+                    (ResizeKind::WidthPreset, if next { 1 } else { -1 })
+                }
+                Resize::WindowHeight(ResizeChange::Preset(next)) => {
+                    (ResizeKind::HeightPreset, if next { 1 } else { -1 })
+                }
+                Resize::ColumnWidth(ResizeChange::Reset) => (ResizeKind::ResetWidth, 0),
+                Resize::WindowHeight(ResizeChange::Reset) => (ResizeKind::ResetHeight, 0),
             };
             Request::Resize {
                 serial,
@@ -107,8 +156,8 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 value,
             }
         }
-        Action::Tag(change) => {
-            let (operation, name) = match change {
+        Operation::Tag(operation) => {
+            let (operation, name) = match operation {
                 TagAction::Add(tag) => (TagOperation::Add, Some(tag.to_string())),
                 TagAction::Remove(tag) => (TagOperation::Remove, Some(tag.to_string())),
                 TagAction::Toggle(tag) => (TagOperation::Toggle, Some(tag.to_string())),
@@ -120,58 +169,41 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
                 name,
             }
         }
-        Action::MoveWorkspace { down } => Request::MoveWorkspace {
+        Operation::Transfer(Transfer::Selection {
+            selection,
+            destination: Destination::Workspace(target),
+        }) => match selection {
+            Selection::Window => workspace(target, control::Transfer::Window),
+            Selection::Column => workspace(target, control::Transfer::Column),
+        },
+        Operation::ReorderWorkspace { down } => Request::MoveWorkspace {
             serial,
             direction: WEnum::Value(if down { Direction::Down } else { Direction::Up }),
         },
-        Action::Workspace { target, transfer } => {
-            let (target, index) = match target {
-                WorkspaceTarget::Up => (control::WorkspaceTarget::Up, 0),
-                WorkspaceTarget::Down => (control::WorkspaceTarget::Down, 0),
-                WorkspaceTarget::Index(index) => {
-                    (control::WorkspaceTarget::Index, index.get() as u64)
-                }
-            };
-            Request::Workspace {
-                serial,
-                target: WEnum::Value(target),
-                index_hi: (index >> 32) as u32,
-                index_lo: index as u32,
-                transfer: WEnum::Value(match transfer {
-                    Transfer::Focus => control::Transfer::Focus,
-                    Transfer::Window => control::Transfer::Window,
-                    Transfer::Column => control::Transfer::Column,
-                }),
-            }
+        Operation::Transfer(Transfer::Selection {
+            selection,
+            destination: Destination::Output(target),
+        }) => output(
+            &target,
+            match selection {
+                Selection::Window => control::OutputTransfer::Window,
+                Selection::Column => control::OutputTransfer::Column,
+            },
+        ),
+        Operation::Transfer(Transfer::Workspace { output: target }) => {
+            output(&target, control::OutputTransfer::Workspace)
         }
-        Action::Output { target, transfer } => Request::Output {
-            serial,
-            target,
-            transfer: WEnum::Value(match transfer {
-                OutputTransfer::Focus => control::OutputTransfer::Focus,
-                OutputTransfer::Window => control::OutputTransfer::Window,
-                OutputTransfer::Column => control::OutputTransfer::Column,
-                OutputTransfer::Workspace => control::OutputTransfer::Workspace,
-            }),
-        },
-        Action::SetOverview(enabled) => Request::SetOverview {
+        Operation::SetOverview(enabled) => Request::SetOverview {
             serial,
             state: state(enabled),
         },
-        Action::Quit => Request::Quit { serial },
-        Action::Spawn(_) => return None,
+        Operation::Quit => Request::Quit { serial },
+        Operation::ReloadConfig => Request::Reload { serial },
     })
 }
 
-pub(super) fn reload() -> Result<bool> {
-    send(Request::Reload { serial: SERIAL })
-}
-
-pub(super) fn quit() -> Result<bool> {
-    send(Request::Quit { serial: SERIAL })
-}
-
-pub(super) fn send(request: Request<'_>) -> Result<bool> {
+pub(super) fn send(action: Operation) -> Result<bool> {
+    let request = request(action).ok_or("action is not supported by Wayland")?;
     let (mut client, mut queue) = Client::connect(Capability::Control, None)?;
     let control = client.shell().control(&queue.handle(), ());
     // Never retry an unacknowledged action: it may already have taken effect.
@@ -229,14 +261,14 @@ mod tests {
     #[test]
     fn focus_keeps_wrap_and_canonicalizes_window_ids() {
         assert!(matches!(
-            request(Action::parse("focus-window", Some("up"), None, Some(true)).unwrap()),
+            request(Operation::parse("focus-window", Some("up"), None, Some(true)).unwrap()),
             Some(Request::FocusWindow {
-                target: WEnum::Value(FocusTarget::UpWrap),
+                target: WEnum::Value(control::FocusTarget::UpWrap),
                 ..
             })
         ));
         assert!(matches!(
-            request(Action::parse("focus-window", Some("00042"), None, None).unwrap()),
+            request(Operation::parse("focus-window", Some("00042"), None, None).unwrap()),
             Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
         ));
     }
@@ -244,7 +276,7 @@ mod tests {
     #[test]
     fn quit_requests_a_correlated_result() {
         assert!(matches!(
-            request(Action::Quit),
+            request(Operation::Quit),
             Some(Request::Quit { serial: SERIAL })
         ));
     }
@@ -252,7 +284,7 @@ mod tests {
     #[test]
     fn workspace_requests_preserve_target_and_transfer() {
         use control::{Transfer, WorkspaceTarget};
-        let mapped = |name, arg| request(Action::parse(name, Some(arg), None, None).unwrap());
+        let mapped = |name, arg| request(Operation::parse(name, Some(arg), None, None).unwrap());
         for (command, arg, expected, number, kind) in [
             (
                 "focus-workspace",
@@ -298,8 +330,22 @@ mod tests {
     }
 
     #[test]
+    fn workspace_reordering_is_not_a_workspace_transfer() {
+        assert!(matches!(
+            request(Operation::parse("move-workspace", Some("down"), None, None).unwrap()),
+            Some(Request::MoveWorkspace {
+                direction: WEnum::Value(control::Direction::Down),
+                ..
+            })
+        ));
+        assert!(
+            matches!(request(Operation::parse("move-workspace-to-output",Some("DP-2"),None,None).unwrap()),Some(Request::Output{transfer:WEnum::Value(control::OutputTransfer::Workspace),target,..}) if target=="DP-2")
+        );
+    }
+
+    #[test]
     fn tag_requests_preserve_names_and_clear_without_a_name() {
-        let mapped = |op, name| request(Action::parse("tag", Some(op), name, None).unwrap());
+        let mapped = |op, name| request(Operation::parse("tag", Some(op), name, None).unwrap());
         assert!(
             matches!(mapped("toggle", Some("two words")), Some(Request::Tag {
             operation: WEnum::Value(control::TagOperation::Toggle), name: Some(name), ..
@@ -313,6 +359,25 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn full_width_and_floating_keep_explicit_state_separate_from_toggle() {
+        for (name, mode) in [
+            ("set-column-full-width", Mode::FullWidth),
+            ("set-floating", Mode::Floating),
+        ] {
+            for (arg, expected) in [
+                ("on", State::On),
+                ("off", State::Off),
+                ("toggle", State::Toggle),
+            ] {
+                assert!(
+                    matches!(request(Operation::parse(name, Some(arg), None, None).unwrap()),
+                    Some(Request::SetMode {mode: WEnum::Value(actual), state: WEnum::Value(state), ..}) if actual == mode && state == expected)
+                );
+            }
+        }
     }
 
     #[test]
@@ -335,7 +400,7 @@ mod tests {
             ("set-window-height", "reset", ResizeKind::ResetHeight, 0),
         ] {
             assert!(matches!(
-                request(Action::parse(name, Some(arg), None, None).unwrap()),
+                request(Operation::parse(name, Some(arg), None, None).unwrap()),
                 Some(Request::Resize { kind: WEnum::Value(kind), value, .. })
                     if kind == expected && value == amount
             ));

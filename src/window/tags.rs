@@ -59,7 +59,7 @@ impl TagAction {
         })
     }
 
-    fn apply(self, tags: &mut Vec<Tag>) -> bool {
+    fn apply(&self, tags: &mut Vec<Tag>) -> bool {
         let (name, enable) = match self {
             Self::Clear => {
                 let changed = !tags.is_empty();
@@ -70,7 +70,7 @@ impl TagAction {
             Self::Remove(name) => (name, Some(false)),
             Self::Toggle(name) => (name, None),
         };
-        let position = tags.iter().position(|tag| tag == &name);
+        let position = tags.iter().position(|tag| tag == name);
         if enable == Some(position.is_some()) {
             return false;
         }
@@ -81,17 +81,14 @@ impl TagAction {
             if tags.len() == 64 {
                 return false;
             }
-            tags.push(name);
+            tags.push(name.clone());
         }
         true
     }
 }
 
 impl Nagi {
-    pub(crate) fn change_tags(&mut self, action: TagAction) -> bool {
-        let Some(id) = self.scene.layout.focused_window() else {
-            return false;
-        };
+    pub(crate) fn change_tags(&mut self, id: super::WindowId, action: &TagAction) -> bool {
         let changed = {
             let state = self.scene.windows.windows.get_mut(&id).unwrap();
             action.apply(&mut state.tags)

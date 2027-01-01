@@ -112,9 +112,15 @@ fn swiping_overview_keeps_a_background_windows_frame_clock_running() {
         Some((800, 0).into()),
     );
     server.nagi.attach_secondary_output(&other);
-    assert!(server.nagi.execute_action(
-        crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
-    ));
+    assert!(
+        server
+            .nagi
+            .execute_operation(
+                &crate::operation::Operation::parse("focus-output", Some("right"), None, None)
+                    .unwrap()
+            )
+            .applied()
+    );
     assert!(server.nagi.overview_swipe_begin());
     server.nagi.scene.sync_outputs();
     for output in [&server.output, &other] {
@@ -155,9 +161,15 @@ fn pending_overview_and_video_commit_leave_a_third_output_idle() {
     let idle = add("idle", 1600);
     server.nagi.attach_secondary_output(&active);
     server.nagi.attach_secondary_output(&idle);
-    assert!(server.nagi.execute_action(
-        crate::action::Action::parse("focus-output", Some("active"), None, None).unwrap()
-    ));
+    assert!(
+        server
+            .nagi
+            .execute_operation(
+                &crate::operation::Operation::parse("focus-output", Some("active"), None, None)
+                    .unwrap()
+            )
+            .applied()
+    );
     assert!(server.nagi.overview_swipe_begin());
     server.nagi.scene.sync_outputs();
     for output in [&server.output, &active, &idle] {
@@ -182,8 +194,11 @@ fn pending_overview_and_video_commit_leave_a_third_output_idle() {
 }
 
 fn action(server: &mut Server, name: &str, arg: &str) {
-    let action = crate::action::Action::parse(name, Some(arg), None, None).unwrap();
-    assert!(server.nagi.execute_action(action), "{name} {arg}");
+    let action = crate::operation::Operation::parse(name, Some(arg), None, None).unwrap();
+    assert!(
+        server.nagi.execute_operation(&action).applied(),
+        "{name} {arg}"
+    );
 }
 
 #[test]
@@ -719,9 +734,15 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
     server.nagi.attach_secondary_output(&other);
     let root = app.editor(&mut server);
     let first = server.nagi.keyboard_root_surface().unwrap();
-    assert!(server.nagi.execute_action(
-        crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
-    ));
+    assert!(
+        server
+            .nagi
+            .execute_operation(
+                &crate::operation::Operation::parse("focus-output", Some("right"), None, None)
+                    .unwrap()
+            )
+            .applied()
+    );
     let second = app.editor(&mut server);
     let second_surface = server.nagi.keyboard_root_surface().unwrap();
     server.settle_motion();
@@ -814,9 +835,14 @@ fn reconfiguration_preserves_membership_and_last_draw_until_replaced() {
     let state = &mut server.nagi;
     output.change_current_state(None, None, Some(smithay::output::Scale::Integer(2)), None);
     state.set_output(output);
-    assert!(state.execute_action(
-        crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
-    ));
+    assert!(
+        state
+            .execute_operation(
+                &crate::operation::Operation::parse("focus-workspace", Some("down"), None, None)
+                    .unwrap()
+            )
+            .applied()
+    );
     state.scene.advance(Instant::now() + Duration::from_secs(1));
     state.scene.sync_outputs();
     assert_eq!(state.scene.callback_windows(output).count(), 1);
@@ -886,9 +912,20 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
     );
     server.nagi.attach_secondary_output(&other);
     let focus = |server: &mut Server, direction| {
-        assert!(server.nagi.execute_action(
-            crate::action::Action::parse("focus-output", Some(direction), None, None).unwrap()
-        ));
+        assert!(
+            server
+                .nagi
+                .execute_operation(
+                    &crate::operation::Operation::parse(
+                        "focus-output",
+                        Some(direction),
+                        None,
+                        None
+                    )
+                    .unwrap()
+                )
+                .applied()
+        );
     };
     focus(&mut server, "right");
     server.nagi.scene.layout.options.animation_duration_ms = 200;
@@ -917,9 +954,15 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
     role.set_position(1000, 0);
     root.commit();
     app.sync(&mut server);
-    assert!(server.nagi.execute_action(
-        crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
-    ));
+    assert!(
+        server
+            .nagi
+            .execute_operation(
+                &crate::operation::Operation::parse("focus-workspace", Some("down"), None, None)
+                    .unwrap()
+            )
+            .applied()
+    );
     app.events.membership.clear();
     server.nagi.scene.sync_outputs();
     app.sync(&mut server);

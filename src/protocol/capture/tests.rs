@@ -181,7 +181,7 @@ fn resize(server: &mut Server, width: i32) {
 
 #[test]
 fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move() {
-    use crate::action::Action;
+    use crate::operation::Operation;
     use smithay::output::{Output, Scale};
     let (mut server, mut peer, _) = Server::new();
     server
@@ -206,8 +206,8 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
     frame.attach_buffer(&peer.buffer());
     frame.capture();
     peer.sync(&mut server);
-    let workspace = |arg| Action::parse("focus-workspace", Some(arg), None, None).unwrap();
-    assert!(server.nagi.execute_action(workspace("down")));
+    let workspace = |arg| Operation::parse("focus-workspace", Some(arg), None, None).unwrap();
+    assert!(server.nagi.execute_operation(&workspace("down")).applied());
     server.settle_motion();
     server.nagi.scene.sync_outputs();
     assert_eq!(
@@ -246,7 +246,7 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
     replacement.attach_buffer(&peer.buffer());
     replacement.capture();
     peer.sync(&mut server);
-    assert!(server.nagi.execute_action(workspace("up")));
+    assert!(server.nagi.execute_operation(&workspace("up")).applied());
     let second = Output::new("DP-2".into(), server.output.physical_properties());
     second.change_current_state(
         server.output.current_mode(),
@@ -256,9 +256,12 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
     );
     server.nagi.attach_secondary_output(&second);
     assert!(
-        server.nagi.execute_action(
-            Action::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
-        )
+        server
+            .nagi
+            .execute_operation(
+                &Operation::parse("move-window-to-output", Some("DP-2"), None, None).unwrap()
+            )
+            .applied()
     );
     peer.sync(&mut server);
     assert!(matches!(

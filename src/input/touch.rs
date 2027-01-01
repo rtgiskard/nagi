@@ -607,9 +607,20 @@ mod tests {
         let (mut server, mut app, _) = touch_editor();
         press(&mut server, 0);
         server.nagi.finish_touch_frame();
-        assert!(server.nagi.execute_action(
-            crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
-        ));
+        assert!(
+            server
+                .nagi
+                .execute_operation(
+                    &crate::operation::Operation::parse(
+                        "focus-workspace",
+                        Some("down"),
+                        None,
+                        None
+                    )
+                    .unwrap()
+                )
+                .applied()
+        );
         server.nagi.refresh_input_targets();
         app.sync(&mut server);
         assert_eq!(app.events.touch, [Down, Frame, Cancel]);

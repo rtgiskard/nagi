@@ -410,10 +410,7 @@ impl Nagi {
             if parent.is_none()
                 && let Some(index) = policy.workspace
             {
-                layout.switch_workspace(
-                    crate::layout::WorkspaceTarget::Index(index),
-                    crate::layout::Transfer::Focus,
-                );
+                layout.switch_workspace(crate::layout::WorkspaceTarget::Index(index), None);
             }
             let current = windows.place_window(layout, id, parent, limits, policy);
             let window = windows.windows.get_mut(&id).unwrap();
@@ -684,7 +681,7 @@ impl Nagi {
         serial: Serial,
         select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
     ) -> bool {
-        self.navigate_workspace(serial, crate::layout::Transfer::Focus, |layout| {
+        self.navigate_workspace(serial, None, |layout| {
             let before = layout.active_workspace_index();
             select(layout).then(|| layout.active_workspace_index() as isize - before as isize)
         })
@@ -693,7 +690,7 @@ impl Nagi {
     pub(crate) fn navigate_workspace(
         &mut self,
         serial: Serial,
-        transfer: crate::layout::Transfer,
+        transfer: Option<crate::layout::Selection>,
         select: impl FnOnce(&mut crate::layout::LayoutState) -> Option<isize>,
     ) -> bool {
         let previous = self.scene.layout.focused_window();

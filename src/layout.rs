@@ -6,6 +6,7 @@ pub(crate) use interactive::{Drag, Edges};
 mod layers;
 mod movement;
 mod outputs;
+pub(crate) use outputs::OutputItem;
 mod overview;
 pub(crate) use overview::DropTarget;
 mod sizing;
@@ -13,9 +14,12 @@ mod view;
 mod workspaces;
 use floating::Floating;
 use workspaces::Slot;
-pub(crate) use workspaces::{Transfer, WorkspaceTarget};
+pub(crate) use workspaces::{Selection, WorkspaceTarget};
+pub(crate) const MAX_PIXELS: i32 = 100_000;
+pub(crate) const MAX_WIDTH_PERCENT: i32 = 1_000;
+pub(crate) const MAX_HEIGHT_PERCENT: i32 = 100;
 
-pub(crate) use sizing::Resize;
+pub(crate) use sizing::{Resize, ResizeChange};
 
 use smithay::utils::{Logical, Rectangle, Size};
 
@@ -439,10 +443,15 @@ impl LayoutState {
             .unwrap_or(&self.default_stack)
     }
     fn stack_mut(&mut self) -> &mut WorkspaceStack {
-        if let Some(id) = &self.active_output {
-            return self.stacks.get_mut(id).expect("bound output stack");
-        }
-        &mut self.default_stack
+        self.stack_and_options().0
+    }
+
+    fn stack_and_options(&mut self) -> (&mut WorkspaceStack, &crate::config::layout::LayoutConfig) {
+        let stack = match &self.active_output {
+            Some(id) => self.stacks.get_mut(id).expect("bound output stack"),
+            None => &mut self.default_stack,
+        };
+        (stack, &self.options)
     }
 
     fn workspace(&self) -> &Workspace {
@@ -870,7 +879,7 @@ mod tests {
         assert_eq!(target.size, (499., 800.).into());
         l.insert_window(id(2), Default::default());
         l.consume_or_expel(false);
-        l.resize_focused(super::Resize::FullWidth(Some(true)));
+        l.resize_focused(super::Resize::FullWidth(crate::operation::DesiredState::On));
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc, (50.5, 435.25).into());
         assert_eq!(target.size, (1000., 399.).into());
@@ -883,14 +892,16 @@ mod tests {
         l.options.gaps = u16::MAX;
         l.set_viewport((80., 60.).into());
         l.insert_window(WindowId::from_raw(1), Default::default());
-        l.resize_focused(super::Resize::FullWidth(Some(true)));
+        l.resize_focused(super::Resize::FullWidth(crate::operation::DesiredState::On));
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc, (20., 15.).into());
         assert_eq!(target.size, (40., 30.).into());
 
         l.options.gaps = 0;
         l.set_viewport((1017., 700.).into());
-        l.resize_focused(super::Resize::ResetWidth);
+        l.resize_focused(super::Resize::ColumnWidth(
+            crate::layout::ResizeChange::Reset,
+        ));
         l.insert_window(WindowId::from_raw(2), Default::default());
         let a = l.geometry(WindowId::from_raw(1)).unwrap();
         let b = l.geometry(WindowId::from_raw(2)).unwrap();
@@ -991,11 +1002,11 @@ mod tests {
         let mut l = layout();
         let id = WindowId::from_raw;
         assert!(l.consume_or_expel(false));
-        assert!(l.resize_focused(Resize::SetHeight(180)));
+        assert!(l.resize_focused(Resize::height_px(180)));
         let old = l.geometry(id(3));
         assert!(l.set_column_display(Some(Tabbed)));
         assert!(!l.set_column_display(Some(Tabbed)));
-        assert!(!l.resize_focused(Resize::ResetHeight));
+        assert!(!l.resize_focused(Resize::WindowHeight(crate::layout::ResizeChange::Reset)));
         assert!(
             l.begin_drag(Some(super::Edges {
                 bottom: true,

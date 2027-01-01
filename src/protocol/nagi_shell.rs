@@ -1,8 +1,11 @@
 use crate::{
-    action::{Action, OutputTransfer, WindowTarget},
     layout::{
-        ColumnDisplay, FocusDirection, Resize, Transfer, WorkspaceId, WorkspaceTarget,
-        WorkspaceView,
+        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
+        WorkspaceTarget, WorkspaceView,
+    },
+    operation::{
+        ColumnOperation, DesiredState, Destination, FocusTarget, Operation, Outcome, OutputTarget,
+        Transfer, WindowMode, WindowTarget,
     },
     output::OutputId,
     protocol::capture::Capture,
@@ -797,7 +800,7 @@ fn control_window_id(identifier: &str) -> Option<WindowId> {
     identifier.parse::<u64>().ok().map(WindowId::from_raw)
 }
 
-fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Action> {
+fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Operation> {
     use control::FocusTarget::*;
     let target = target.into_result().ok()?;
     let direction = match target {
@@ -805,42 +808,46 @@ fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Action> {
         Down | DownWrap => FocusDirection::Down,
         Left => FocusDirection::Left,
         Right => FocusDirection::Right,
-        Urgent => return Some(Action::FocusWindow(WindowTarget::Urgent)),
-        Previous => return Some(Action::FocusWindow(WindowTarget::Previous)),
+        Urgent => return Some(Operation::Focus(FocusTarget::Urgent)),
+        Previous => return Some(Operation::Focus(FocusTarget::Previous)),
     };
-    Some(Action::Focus {
+    Some(Operation::Focus(FocusTarget::Direction {
         direction,
         wrap: matches!(target, UpWrap | DownWrap),
-    })
+    }))
 }
 
-fn enabled(state: control::State) -> Option<bool> {
+fn desired_state(state: control::State) -> DesiredState {
     match state {
-        control::State::Off => Some(false),
-        control::State::On => Some(true),
-        control::State::Toggle => None,
+        control::State::Off => DesiredState::Off,
+        control::State::On => DesiredState::On,
+        control::State::Toggle => DesiredState::Toggle,
     }
 }
 
-fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Action> {
-    let enable = enabled(state.into_result().ok()?);
-    Some(match mode.into_result().ok()? {
-        control::Mode::Fullscreen => Action::SetMode(Mode::Fullscreen, enable),
-        control::Mode::Maximized => Action::SetMode(Mode::Maximize, enable),
-        control::Mode::Floating => Action::SetFloating(enable),
-        control::Mode::FullWidth => Action::Resize(Resize::FullWidth(enable)),
-    })
+fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Operation> {
+    let state = desired_state(state.into_result().ok()?);
+    let mode = match mode.into_result().ok()? {
+        control::Mode::Fullscreen => WindowMode::Cover(Mode::Fullscreen),
+        control::Mode::Maximized => WindowMode::Cover(Mode::Maximize),
+        control::Mode::Floating => WindowMode::Floating,
+        control::Mode::FullWidth => {
+            return Some(Operation::Resize(Resize::FullWidth(state)));
+        }
+    };
+    Some(Operation::SetWindowMode { mode, state })
 }
 
-fn control_tag(operation: WEnum<control::TagOperation>, name: Option<String>) -> Option<Action> {
+fn control_tag(operation: WEnum<control::TagOperation>, name: Option<String>) -> Option<Operation> {
     use control::TagOperation::*;
-    Some(Action::Tag(match operation.into_result().ok()? {
+    let operation = match operation.into_result().ok()? {
         Add => TagAction::Add(name?.parse().ok()?),
         Remove => TagAction::Remove(name?.parse().ok()?),
         Toggle => TagAction::Toggle(name?.parse().ok()?),
         Clear if name.is_none() => TagAction::Clear,
         Clear => return None,
-    }))
+    };
+    Some(Operation::Tag(operation))
 }
 
 fn control_workspace(
@@ -848,7 +855,7 @@ fn control_workspace(
     index_hi: u32,
     index_lo: u32,
     transfer: WEnum<control::Transfer>,
-) -> Option<Action> {
+) -> Option<Operation> {
     let index = (u64::from(index_hi) << 32) | u64::from(index_lo);
     let target = match (target.into_result().ok()?, index) {
         (control::WorkspaceTarget::Up, 0) => WorkspaceTarget::Up,
@@ -858,42 +865,46 @@ fn control_workspace(
         }
         _ => return None,
     };
-    let transfer = match transfer.into_result().ok()? {
-        control::Transfer::Focus => Transfer::Focus,
-        control::Transfer::Window => Transfer::Window,
-        control::Transfer::Column => Transfer::Column,
+    let selection = match transfer.into_result().ok()? {
+        control::Transfer::Focus => return Some(Operation::Focus(FocusTarget::Workspace(target))),
+        control::Transfer::Window => Selection::Window,
+        control::Transfer::Column => Selection::Column,
     };
-    Some(Action::Workspace { target, transfer })
+    Some(Operation::Transfer(Transfer::Selection {
+        selection,
+        destination: Destination::Workspace(target),
+    }))
 }
 
-fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Action> {
+fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Operation> {
     use control::ResizeKind::*;
-    let change = match (kind.into_result().ok()?, value) {
-        (WidthPixels, 1..=100_000) => Resize::SetWidth(value),
-        (HeightPixels, 1..=100_000) => Resize::SetHeight(value),
-        (WidthPercent, 1..=1000) => Resize::WidthPercent(value),
-        (HeightPercent, 1..=100) => Resize::HeightPercent(value),
-        (WidthPixelsDelta, -100_000..=-1 | 1..=100_000) => Resize::WidthPixels(value),
-        (HeightPixelsDelta, -100_000..=-1 | 1..=100_000) => Resize::HeightPixels(value),
-        (WidthPercentDelta, -1000..=-1 | 1..=1000) => Resize::WidthDelta(value),
-        (HeightPercentDelta, -100..=-1 | 1..=100) => Resize::HeightDelta(value),
-        (WidthPreset, -1 | 1) => Resize::PresetWidth(value == 1),
-        (HeightPreset, -1 | 1) => Resize::PresetHeight(value == 1),
-        (ResetWidth, 0) => Resize::ResetWidth,
-        (ResetHeight, 0) => Resize::ResetHeight,
+    let resize = match (kind.into_result().ok()?, value) {
+        (WidthPixels, _) => Resize::ColumnWidth(ResizeChange::Pixels(value)),
+        (HeightPixels, _) => Resize::WindowHeight(ResizeChange::Pixels(value)),
+        (WidthPercent, _) => Resize::ColumnWidth(ResizeChange::Percent(value)),
+        (HeightPercent, _) => Resize::WindowHeight(ResizeChange::Percent(value)),
+        (WidthPixelsDelta, _) => Resize::ColumnWidth(ResizeChange::PixelsDelta(value)),
+        (HeightPixelsDelta, _) => Resize::WindowHeight(ResizeChange::PixelsDelta(value)),
+        (WidthPercentDelta, _) => Resize::ColumnWidth(ResizeChange::PercentDelta(value)),
+        (HeightPercentDelta, _) => Resize::WindowHeight(ResizeChange::PercentDelta(value)),
+        (WidthPreset, -1 | 1) => Resize::ColumnWidth(ResizeChange::Preset(value == 1)),
+        (HeightPreset, -1 | 1) => Resize::WindowHeight(ResizeChange::Preset(value == 1)),
+        (ResetWidth, 0) => Resize::ColumnWidth(ResizeChange::Reset),
+        (ResetHeight, 0) => Resize::WindowHeight(ResizeChange::Reset),
         _ => return None,
     };
-    Some(Action::Resize(change))
+    resize.valid().then_some(Operation::Resize(resize))
 }
 
-fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> Option<Action> {
-    let transfer = match transfer.into_result().ok()? {
-        control::OutputTransfer::Focus => OutputTransfer::Focus,
-        control::OutputTransfer::Window => OutputTransfer::Window,
-        control::OutputTransfer::Column => OutputTransfer::Column,
-        control::OutputTransfer::Workspace => OutputTransfer::Workspace,
+fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> Option<Operation> {
+    let target = OutputTarget::parse(&target)?;
+    let object = match transfer.into_result().ok()? {
+        control::OutputTransfer::Focus => None,
+        control::OutputTransfer::Window => Some(OutputItem::Selection(Selection::Window)),
+        control::OutputTransfer::Column => Some(OutputItem::Selection(Selection::Column)),
+        control::OutputTransfer::Workspace => Some(OutputItem::Workspace),
     };
-    Action::output(target, transfer)
+    Some(Operation::output(target, object))
 }
 
 impl Nagi {
@@ -906,51 +917,16 @@ impl Nagi {
                 .is_some_and(|grab| !grab.has_ended())
     }
 
-    fn apply_control(&mut self, action: Action) -> Status {
-        if self.control_blocked() {
+    fn apply_control(&mut self, action: Operation) -> Status {
+        if !matches!(action, Operation::ReloadConfig) && self.control_blocked() {
             return Status::NotApplied;
         }
-        if let Action::FocusWindow(WindowTarget::Id(id)) = action
-            && self.scene.windows.mapped_toplevel(id).is_none()
-        {
-            return Status::NotFound;
+        match self.execute_operation(&action) {
+            Outcome::Applied => Status::Applied,
+            Outcome::NotFound => Status::NotFound,
+            Outcome::Unchanged => Status::NotApplied,
+            Outcome::Rejected => Status::Rejected,
         }
-        if let Action::Workspace {
-            target: WorkspaceTarget::Index(index),
-            ..
-        } = action
-        {
-            // A jump just past the last occupied workspace can open an empty
-            // slot. Let the layout try it before classifying a missing index.
-            if self.execute_action(action) {
-                return Status::Applied;
-            }
-            if !self
-                .scene
-                .layout
-                .workspaces()
-                .any(|ws| ws.index == index.get())
-            {
-                return Status::NotFound;
-            }
-            return Status::NotApplied;
-        }
-        if self.execute_action(action) {
-            Status::Applied
-        } else {
-            Status::NotApplied
-        }
-    }
-
-    fn close_shell_toplevel(&self, id: WindowId) -> Status {
-        if self.control_blocked() {
-            return Status::NotApplied;
-        }
-        let Some(surface) = self.scene.windows.mapped_toplevel(id) else {
-            return Status::NotFound;
-        };
-        surface.send_close();
-        Status::Applied
     }
 }
 
@@ -969,22 +945,24 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
             Request::FocusWindow { serial, target } => (serial, control_focus(target)),
             Request::ActivateToplevel { serial, identifier } => {
                 let action = control_window_id(&identifier)
-                    .map(|id| Action::FocusWindow(WindowTarget::Id(id)));
+                    .map(|id| Operation::Focus(FocusTarget::Window(id)));
                 (serial, action)
             }
-            Request::SwitchLayer { serial } => (serial, Some(Action::SwitchLayer)),
-            Request::CycleFloating { serial } => (serial, Some(Action::CycleFloating)),
-            Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
-            Request::CloseToplevel { serial, identifier } => {
-                let status = control_window_id(&identifier)
-                    .map_or(Status::Rejected, |id| state.close_shell_toplevel(id));
-                control.result(serial, status);
-                return;
+            Request::SwitchLayer { serial } => (serial, Some(Operation::Focus(FocusTarget::Layer))),
+            Request::CycleFloating { serial } => {
+                (serial, Some(Operation::Focus(FocusTarget::Floating)))
             }
+            Request::CloseFocused { serial } => {
+                (serial, Some(Operation::Close(WindowTarget::Focused)))
+            }
+            Request::CloseToplevel { serial, identifier } => (
+                serial,
+                control_window_id(&identifier).map(|id| Operation::Close(WindowTarget::Id(id))),
+            ),
             Request::MoveSelection { serial, direction } => (
                 serial,
                 direction.into_result().ok().map(|direction| {
-                    Action::Move(match direction {
+                    Operation::Move(match direction {
                         Direction::Up => FocusDirection::Up,
                         Direction::Down => FocusDirection::Down,
                         Direction::Left => FocusDirection::Left,
@@ -995,21 +973,33 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
             Request::ConsumeOrExpel { serial, direction } => (
                 serial,
                 match direction {
-                    WEnum::Value(Direction::Left) => Some(Action::ConsumeOrExpel { right: false }),
-                    WEnum::Value(Direction::Right) => Some(Action::ConsumeOrExpel { right: true }),
+                    WEnum::Value(Direction::Left) => {
+                        Some(Operation::Column(ColumnOperation::ConsumeOrExpel {
+                            right: false,
+                        }))
+                    }
+                    WEnum::Value(Direction::Right) => {
+                        Some(Operation::Column(ColumnOperation::ConsumeOrExpel {
+                            right: true,
+                        }))
+                    }
                     _ => None,
                 },
             ),
-            Request::CenterColumn { serial } => (serial, Some(Action::CenterColumn)),
-            Request::ExpandColumn { serial } => (serial, Some(Action::ExpandColumn)),
+            Request::CenterColumn { serial } => {
+                (serial, Some(Operation::Column(ColumnOperation::Center)))
+            }
+            Request::ExpandColumn { serial } => {
+                (serial, Some(Operation::Column(ColumnOperation::Expand)))
+            }
             Request::SetColumnDisplay { serial, display } => (
                 serial,
                 display.into_result().ok().map(|display| {
-                    Action::SetColumnDisplay(match display {
+                    Operation::Column(ColumnOperation::SetDisplay(match display {
                         control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
                         control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
                         control::ColumnDisplay::Toggle => None,
-                    })
+                    }))
                 }),
             ),
             Request::SetMode {
@@ -1030,10 +1020,11 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
             Request::MoveWorkspace { serial, direction } => (
                 serial,
                 match direction {
-                    WEnum::Value(Direction::Up) => Some(Action::MoveWorkspace { down: false }),
-                    WEnum::Value(Direction::Down) => Some(Action::MoveWorkspace { down: true }),
+                    WEnum::Value(Direction::Up) => Some(false),
+                    WEnum::Value(Direction::Down) => Some(true),
                     _ => None,
-                },
+                }
+                .map(|down| Operation::ReorderWorkspace { down }),
             ),
             Request::Workspace {
                 serial,
@@ -1055,20 +1046,10 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                 state
                     .into_result()
                     .ok()
-                    .map(|state| Action::SetOverview(enabled(state))),
+                    .map(|state| Operation::SetOverview(desired_state(state))),
             ),
-            Request::Quit { serial } => (serial, Some(Action::Quit)),
-            Request::Reload { serial } => {
-                let status = match crate::reload::apply(state) {
-                    Ok(()) => Status::Applied,
-                    Err(error) => {
-                        eprintln!("nagi: configuration reload rejected: {error}");
-                        Status::Rejected
-                    }
-                };
-                control.result(serial, status);
-                return;
-            }
+            Request::Quit { serial } => (serial, Some(Operation::Quit)),
+            Request::Reload { serial } => (serial, Some(Operation::ReloadConfig)),
             Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
                     if sub.control.as_ref() == Some(control) {
@@ -1113,10 +1094,9 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                 let layout = &state.scene.layout;
                 let local = layout.workspaces().find(|w| w.id == *id).map(|w| w.index);
                 if let Some(index) = local {
-                    state.execute_action(Action::Workspace {
-                        target: WorkspaceTarget::Index(index.try_into().unwrap()),
-                        transfer: Transfer::Focus,
-                    });
+                    state.execute_operation(&Operation::Focus(FocusTarget::Workspace(
+                        WorkspaceTarget::Index(index.try_into().unwrap()),
+                    )));
                 } else {
                     let target = state.scene.output_ids().find_map(|target| {
                         let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
@@ -1124,12 +1104,12 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                     });
                     match target {
                         Some((output, _, true)) => {
-                            state.navigate_output(&output, OutputTransfer::Focus);
+                            state.navigate_output(&output, None);
                         }
                         Some((output, index, false)) => {
                             let target = WorkspaceTarget::Index(index.try_into().unwrap());
                             state.focus_other_output(&output, |layout| {
-                                layout.switch_workspace(target, Transfer::Focus)
+                                layout.switch_workspace(target, None)
                             });
                         }
                         None => {}
@@ -1174,7 +1154,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                     .iter()
                     .any(|sub| sub.toplevel_active(id, resource));
                 if active {
-                    state.apply_control(Action::FocusWindow(WindowTarget::Id(*id)));
+                    state.apply_control(Operation::Focus(FocusTarget::Window(*id)));
                 }
             }
             nagi_toplevel_v1::Request::Close => {
@@ -1184,7 +1164,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                     .iter()
                     .any(|sub| sub.toplevel_active(id, resource));
                 if active {
-                    state.close_shell_toplevel(*id);
+                    state.apply_control(Operation::Close(WindowTarget::Id(*id)));
                 }
             }
             nagi_toplevel_v1::Request::Destroy => {

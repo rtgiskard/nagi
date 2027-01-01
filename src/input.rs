@@ -9,7 +9,7 @@ mod press;
 mod touch;
 
 pub(crate) use ime::ImeKeys;
-pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
+pub(crate) use keybinds::{Binding, BindingAction, Chord, Key, Keybinds};
 pub(crate) use press::ButtonGrab;
 use smithay::{
     backend::input::{
@@ -396,7 +396,7 @@ impl Nagi {
         let timer = Timer::from_deadline(first);
         let result = self.events.insert_source(timer, move |_, _, state| {
             // Never replay missed ticks after the event loop has been busy.
-            state.trigger(binding.clone());
+            state.trigger(&binding);
             TimeoutAction::ToInstant(state.keybinds.repeat_at(&binding, Instant::now() + period))
         });
         match result {
@@ -405,9 +405,22 @@ impl Nagi {
         }
     }
 
-    fn trigger(&mut self, binding: Binding) {
-        if self.keybinds.admit(&binding, Instant::now) {
-            self.execute_action(binding.action);
+    fn trigger(&mut self, binding: &Binding) {
+        if self.keybinds.admit(binding, Instant::now) {
+            match &binding.action {
+                BindingAction::Operation(operation) => {
+                    self.execute_operation(operation);
+                }
+                BindingAction::Spawn(program) => {
+                    if self.stopping || self.session_lock_active() {
+                        return;
+                    }
+                    let mut command = self.keybinds.command(*program);
+                    if let Err(error) = self.launch_application(&mut command) {
+                        eprintln!("nagi: launching {:?}: {error}", command.get_program());
+                    }
+                }
+            }
         }
     }
 
@@ -461,7 +474,7 @@ impl Nagi {
         // An intercepted vertical detent can share a frame with horizontal motion.
         if let Some(binding) = scroll.binding {
             self.input_trigger = None;
-            self.trigger(binding);
+            self.trigger(&binding);
         }
     }
 
@@ -900,11 +913,9 @@ impl Nagi {
         if let FilterResult::Forward = result {
             self.forward_physical(&keyboard, code, key_state, serial, time, changed);
         } else if let FilterResult::Intercept(Some((binding, mods))) = result {
+            self.trigger(&binding);
             if binding.repeat {
-                self.trigger(binding.clone());
                 self.start_key_repeat(code, mods, binding);
-            } else {
-                self.trigger(binding);
             }
         }
     }
@@ -1027,9 +1038,9 @@ mod tests {
             state.send_axis(
                 Scroll {
                     frame: Some(frame),
-                    binding: Some(Binding::once(crate::action::Action::SetOverview(Some(
-                        false,
-                    )))),
+                    binding: Some(Binding::once(crate::operation::Operation::SetOverview(
+                        crate::operation::DesiredState::Off,
+                    ))),
                 },
                 None,
             );

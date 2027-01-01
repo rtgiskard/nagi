@@ -1095,7 +1095,7 @@ mod tests {
     #[test]
     fn metadata_rules_update_hidden_windows_without_reapplying_opening_size() {
         use crate::{
-            layout::{Resize, Transfer, WorkspaceTarget},
+            layout::{Resize, WorkspaceTarget},
             protocol::test_support::Server,
         };
         use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -1126,14 +1126,14 @@ mod tests {
                 .nagi
                 .scene
                 .layout
-                .resize_focused(Resize::SetWidth(420))
+                .resize_focused(Resize::width_px(420))
         );
         assert!(
             server
                 .nagi
                 .scene
                 .layout
-                .switch_workspace(WorkspaceTarget::Down, Transfer::Focus)
+                .switch_workspace(WorkspaceTarget::Down, None)
         );
         top.set_title("normal".into());
         peer.sync(&mut server);
@@ -1146,7 +1146,7 @@ mod tests {
                 .nagi
                 .scene
                 .layout
-                .switch_workspace(WorkspaceTarget::Up, Transfer::Focus)
+                .switch_workspace(WorkspaceTarget::Up, None)
         );
         top.set_title("wide".into());
         peer.sync(&mut server);
@@ -1166,7 +1166,7 @@ mod tests {
         let layout = &mut server.nagi.scene.layout;
         let id = layout.focused_window().unwrap();
         assert_eq!(layout.target_size(id).unwrap().w, 310);
-        assert!(layout.resize_focused(Resize::SetWidth(420)));
+        assert!(layout.resize_focused(Resize::width_px(420)));
         surface.commit();
         app.sync(&mut server);
         assert_eq!(server.nagi.scene.layout.target_size(id).unwrap().w, 420);

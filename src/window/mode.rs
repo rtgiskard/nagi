@@ -187,7 +187,12 @@ impl Nagi {
         {
             // An output argument is a preference, not authority to activate a
             // background client or break a seat grab. Fall back to this output.
-            self.navigate_output(&output, crate::action::OutputTransfer::Window);
+            self.navigate_output(
+                &output,
+                Some(crate::layout::OutputItem::Selection(
+                    crate::layout::Selection::Window,
+                )),
+            );
         }
         self.set_mode(id, Mode::Fullscreen, Some(true));
     }

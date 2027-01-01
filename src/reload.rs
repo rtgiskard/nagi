@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn reloading_rules_distinguishes_hidden_tiles_and_active_floats() {
-        use crate::layout::Transfer;
+        use crate::layout::Selection;
 
         let (mut server, mut peer, _) = Server::new();
         peer.editor(&mut server);
@@ -241,13 +241,10 @@ mod tests {
         let second = server.nagi.scene.layout.focused_window().unwrap();
         assert_ne!(first, second);
         server.nagi.scene.layout.toggle_floating();
-        assert!(
-            server
-                .nagi
-                .scene
-                .layout
-                .switch_workspace(crate::layout::WorkspaceTarget::Down, Transfer::Window)
-        );
+        assert!(server.nagi.scene.layout.switch_workspace(
+            crate::layout::WorkspaceTarget::Down,
+            Some(Selection::Window)
+        ));
 
         let config = config::Config::for_test(
             "windows {\n            rule { opacity 0.5; }\n            rule { match floating=#true; opacity 0.75; }\n        }",

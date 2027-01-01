@@ -1,10 +1,12 @@
 use smithay::input::keyboard::{ModifiersState, keysyms};
 
-use super::{Binding, Chord, Key, Keybinds};
+use super::{Binding, BindingAction, Chord, Key, Keybinds};
 use crate::{
-    action::{Action, OutputTransfer, WindowTarget},
-    layout::{FocusDirection, Resize, Transfer, WorkspaceTarget},
-    window::Mode,
+    layout::{FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceTarget},
+    operation::{
+        ColumnOperation, DesiredState, Destination, FocusTarget, Operation, OutputTarget, Transfer,
+        WindowMode, WindowTarget,
+    },
 };
 use std::time::Duration;
 
@@ -14,7 +16,7 @@ pub(super) fn resolve(keys: &Keybinds, mods: &ModifiersState, raw: u32) -> Optio
         return None;
     }
     if let Some(binding) = keys.lookup(mods, raw) {
-        return binding;
+        return binding.cloned();
     }
     builtin(mods, raw).map(Binding::once)
 }
@@ -28,7 +30,7 @@ impl Keybinds {
             if !self.contains(chord) {
                 self.insert(
                     chord,
-                    Some(action),
+                    Some(BindingAction::Operation(action)),
                     !chord.is_wheel(),
                     Duration::from_millis(ms),
                 );
@@ -61,38 +63,40 @@ impl Keybinds {
                 WorkspaceTarget::Down,
             ),
         ] {
-            let column = Action::Focus {
+            let column = Operation::Focus(FocusTarget::Direction {
                 direction,
                 wrap: false,
-            };
-            let workspace = Action::Workspace {
-                target,
-                transfer: Transfer::Focus,
-            };
+            });
+            let workspace = Operation::Focus(FocusTarget::Workspace(target));
             bind(logo, wheel, column.clone(), 80);
             bind(ctrl, wheel, workspace.clone(), 80);
             bind(logo, Key::Symbol(horizontal), column, 80);
             bind(logo, Key::Symbol(vertical), workspace, 120);
-            bind(shift, Key::Symbol(horizontal), Action::Move(direction), 100);
+            bind(
+                shift,
+                Key::Symbol(horizontal),
+                Operation::Move(direction),
+                100,
+            );
             bind(
                 shift,
                 Key::Symbol(vertical),
-                Action::Workspace {
-                    target,
-                    transfer: Transfer::Window,
-                },
+                Operation::Transfer(Transfer::Selection {
+                    destination: Destination::Workspace(target),
+                    selection: Selection::Window,
+                }),
                 240,
             );
             bind(
                 ctrl,
                 Key::Symbol(horizontal),
-                Action::ConsumeOrExpel { right: down },
+                Operation::Column(ColumnOperation::ConsumeOrExpel { right: down }),
                 100,
             );
             bind(
                 ctrl,
                 Key::Symbol(vertical),
-                Action::MoveWorkspace { down },
+                Operation::ReorderWorkspace { down },
                 100,
             );
         }
@@ -102,17 +106,18 @@ impl Keybinds {
                 ..Default::default()
             },
             Key::Symbol(keysyms::KEY_Tab),
-            Action::Focus {
+            Operation::Focus(FocusTarget::Direction {
                 direction: FocusDirection::Down,
                 wrap: true,
-            },
+            }),
             100,
         );
         let transparency = Chord::new(&logo, Key::Symbol(keysyms::KEY_h));
         if !self.contains(transparency) {
             self.insert(
                 transparency,
-                Action::parse("tag", Some("toggle"), Some("transparent"), None),
+                Operation::parse("tag", Some("toggle"), Some("transparent"), None)
+                    .map(BindingAction::Operation),
                 false,
                 Duration::ZERO,
             );
@@ -121,65 +126,81 @@ impl Keybinds {
     }
 }
 
-fn builtin(mods: &ModifiersState, raw: u32) -> Option<Action> {
+fn builtin(mods: &ModifiersState, raw: u32) -> Option<Operation> {
     if mods.logo && mods.alt && matches!(raw, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) {
-        return Some(Action::Output {
-            target: if raw == keysyms::KEY_Page_Down {
-                "next"
+        return Some(Operation::output(
+            if raw == keysyms::KEY_Page_Down {
+                OutputTarget::Next
             } else {
-                "previous"
-            }
-            .into(),
-            transfer: match (mods.ctrl, mods.shift) {
-                (false, false) => OutputTransfer::Focus,
-                (false, true) => OutputTransfer::Window,
-                (true, false) => OutputTransfer::Column,
-                (true, true) => OutputTransfer::Workspace,
+                OutputTarget::Previous
             },
-        });
+            match (mods.ctrl, mods.shift) {
+                (false, false) => None,
+                (false, true) => Some(OutputItem::Selection(Selection::Window)),
+                (true, false) => Some(OutputItem::Selection(Selection::Column)),
+                (true, true) => Some(OutputItem::Workspace),
+            },
+        ));
     }
     if !mods.logo || mods.alt {
         return None;
     }
+    use crate::window::Mode;
+    use ResizeChange::{PercentDelta, Preset, Reset};
+    let width = |change| Operation::Resize(Resize::ColumnWidth(change));
+    let height = |change| Operation::Resize(Resize::WindowHeight(change));
+    let toggle = |mode| Operation::SetWindowMode {
+        mode,
+        state: DesiredState::Toggle,
+    };
     Some(match (mods.ctrl, mods.shift, raw) {
-        (false, false, keysyms::KEY_q) => Action::CloseFocused,
-        (false, false, keysyms::KEY_u) => Action::FocusWindow(WindowTarget::Urgent),
+        (false, false, keysyms::KEY_q) => Operation::Close(WindowTarget::Focused),
+        (false, false, keysyms::KEY_u) => Operation::Focus(FocusTarget::Urgent),
         (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
-            Action::Workspace {
-                target: if raw == keysyms::KEY_Page_Down {
-                    WorkspaceTarget::Down
-                } else {
-                    WorkspaceTarget::Up
-                },
-                transfer: if shift {
-                    Transfer::Window
-                } else if ctrl {
-                    Transfer::Column
-                } else {
-                    Transfer::Focus
-                },
+            let target = if raw == keysyms::KEY_Page_Down {
+                WorkspaceTarget::Down
+            } else {
+                WorkspaceTarget::Up
+            };
+            if shift || ctrl {
+                Operation::Transfer(Transfer::Selection {
+                    destination: Destination::Workspace(target),
+                    selection: if shift {
+                        Selection::Window
+                    } else {
+                        Selection::Column
+                    },
+                })
+            } else {
+                Operation::Focus(FocusTarget::Workspace(target))
             }
         }
-        (false, false, keysyms::KEY_bracketleft) => Action::ConsumeOrExpel { right: false },
-        (false, false, keysyms::KEY_bracketright) => Action::ConsumeOrExpel { right: true },
-        (false, shift, keysyms::KEY_r) => Action::Resize(Resize::PresetWidth(!shift)),
-        (true, false, keysyms::KEY_r) => Action::Resize(Resize::ResetHeight),
-        (true, true, keysyms::KEY_r) => Action::Resize(Resize::PresetHeight(true)),
-        (false, false, keysyms::KEY_minus) => Action::Resize(Resize::WidthDelta(-10)),
-        (false, false, keysyms::KEY_equal) => Action::Resize(Resize::WidthDelta(10)),
-        (false, true, keysyms::KEY_minus) => Action::Resize(Resize::HeightDelta(-10)),
-        (false, true, keysyms::KEY_equal) => Action::Resize(Resize::HeightDelta(10)),
-        (false, false, keysyms::KEY_f) => Action::Resize(Resize::FullWidth(None)),
-        (false, true, keysyms::KEY_f) => Action::SetMode(Mode::Fullscreen, None),
-        (false, false, keysyms::KEY_m) => Action::SetMode(Mode::Maximize, None),
-        (false, false, keysyms::KEY_v) => Action::SetOverview(None),
-        (false, false, keysyms::KEY_space) => Action::SetFloating(None),
-        (false, false, keysyms::KEY_Tab) => Action::SwitchLayer,
-        (false, false, keysyms::KEY_g) => Action::SetColumnDisplay(None),
-        (false, false, keysyms::KEY_s) => Action::Resize(Resize::PresetWidth(true)),
-        (false, true, keysyms::KEY_s) => Action::Resize(Resize::PresetHeight(true)),
-        (false, false, keysyms::KEY_c) => Action::CenterColumn,
-        (true, false, keysyms::KEY_f) => Action::ExpandColumn,
+        (false, false, keysyms::KEY_bracketleft) => {
+            Operation::Column(ColumnOperation::ConsumeOrExpel { right: false })
+        }
+        (false, false, keysyms::KEY_bracketright) => {
+            Operation::Column(ColumnOperation::ConsumeOrExpel { right: true })
+        }
+        (false, shift, keysyms::KEY_r) => width(Preset(!shift)),
+        (true, false, keysyms::KEY_r) => height(Reset),
+        (true, true, keysyms::KEY_r) => height(Preset(true)),
+        (false, shift, keysyms::KEY_minus | keysyms::KEY_equal) => {
+            let change = PercentDelta(if raw == keysyms::KEY_minus { -10 } else { 10 });
+            if shift { height(change) } else { width(change) }
+        }
+        (false, false, keysyms::KEY_f) => {
+            Operation::Resize(Resize::FullWidth(DesiredState::Toggle))
+        }
+        (false, true, keysyms::KEY_f) => toggle(WindowMode::Cover(Mode::Fullscreen)),
+        (false, false, keysyms::KEY_m) => toggle(WindowMode::Cover(Mode::Maximize)),
+        (false, false, keysyms::KEY_v) => Operation::SetOverview(DesiredState::Toggle),
+        (false, false, keysyms::KEY_space) => toggle(WindowMode::Floating),
+        (false, false, keysyms::KEY_Tab) => Operation::Focus(FocusTarget::Layer),
+        (false, false, keysyms::KEY_g) => Operation::Column(ColumnOperation::SetDisplay(None)),
+        (false, false, keysyms::KEY_s) => width(Preset(true)),
+        (false, true, keysyms::KEY_s) => height(Preset(true)),
+        (false, false, keysyms::KEY_c) => Operation::Column(ColumnOperation::Center),
+        (true, false, keysyms::KEY_f) => Operation::Column(ColumnOperation::Expand),
         _ => return None,
     })
 }
@@ -189,8 +210,13 @@ mod tests {
     use super::*;
     use keysyms::*;
 
-    fn action(mods: &ModifiersState, raw: u32) -> Option<Action> {
-        resolve(&Keybinds::default().with_navigation(), mods, raw).map(|binding| binding.action)
+    fn action(mods: &ModifiersState, raw: u32) -> Option<Operation> {
+        resolve(&Keybinds::default().with_navigation(), mods, raw).map(|binding| {
+            match binding.action {
+                BindingAction::Operation(op) => op,
+                BindingAction::Spawn(_) => panic!("unexpected spawn binding"),
+            }
+        })
     }
 
     #[test]
@@ -200,10 +226,10 @@ mod tests {
             num_lock: true,
             ..Default::default()
         };
-        let focus = Some(Action::Focus {
+        let focus = Some(Operation::Focus(FocusTarget::Direction {
             direction: FocusDirection::Left,
             wrap: false,
-        });
+        }));
         assert_eq!(action(&mods, KEY_Left), None);
         assert_eq!(action(&mods, KEY_Escape), None);
         mods.ctrl = true;
@@ -212,7 +238,9 @@ mod tests {
         mods.logo = true;
         assert_eq!(
             action(&mods, KEY_Left),
-            Some(Action::ConsumeOrExpel { right: false })
+            Some(Operation::Column(ColumnOperation::ConsumeOrExpel {
+                right: false
+            }))
         );
         mods.shift = true;
         assert_eq!(action(&mods, KEY_Left), None);
@@ -237,17 +265,45 @@ mod tests {
             caps_lock: true,
             ..Default::default()
         };
-        let resize = |size| Some(Action::Resize(size));
-        assert_eq!(action(&mods, KEY_r), resize(Resize::PresetWidth(true)));
-        assert_eq!(action(&mods, KEY_equal), resize(Resize::WidthDelta(10)));
+
+        assert_eq!(
+            action(&mods, KEY_r),
+            Some(Operation::Resize(Resize::ColumnWidth(
+                ResizeChange::Preset(true)
+            )))
+        );
+        assert_eq!(
+            action(&mods, KEY_equal),
+            Some(Operation::Resize(Resize::ColumnWidth(
+                ResizeChange::PercentDelta(10)
+            )))
+        );
         mods.shift = true;
-        assert_eq!(action(&mods, KEY_r), resize(Resize::PresetWidth(false)));
-        assert_eq!(action(&mods, KEY_equal), resize(Resize::HeightDelta(10)));
+        assert_eq!(
+            action(&mods, KEY_r),
+            Some(Operation::Resize(Resize::ColumnWidth(
+                ResizeChange::Preset(false)
+            )))
+        );
+        assert_eq!(
+            action(&mods, KEY_equal),
+            Some(Operation::Resize(Resize::WindowHeight(
+                ResizeChange::PercentDelta(10)
+            )))
+        );
         assert_eq!(action(&mods, KEY_bracketright), None);
         mods.ctrl = true;
-        assert_eq!(action(&mods, KEY_r), resize(Resize::PresetHeight(true)));
+        assert_eq!(
+            action(&mods, KEY_r),
+            Some(Operation::Resize(Resize::WindowHeight(
+                ResizeChange::Preset(true)
+            )))
+        );
         assert_eq!(action(&mods, KEY_equal), None);
         mods.shift = false;
-        assert_eq!(action(&mods, KEY_r), resize(Resize::ResetHeight));
+        assert_eq!(
+            action(&mods, KEY_r),
+            Some(Operation::Resize(Resize::WindowHeight(ResizeChange::Reset)))
+        );
     }
 }

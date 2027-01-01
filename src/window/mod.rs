@@ -341,10 +341,10 @@ impl WindowRegistry {
         } else {
             layout.insert_window(id, limits);
             if let Some(width) = policy.width {
-                layout.resize_focused(crate::layout::Resize::SetWidth(width as i32));
+                layout.resize_focused(crate::layout::Resize::width_px(width as i32));
             }
             if let Some(height) = policy.height {
-                layout.resize_focused(crate::layout::Resize::SetHeight(height as i32));
+                layout.resize_focused(crate::layout::Resize::height_px(height as i32));
             }
             true
         };
