@@ -5,7 +5,7 @@ DIST_DIR ?= .cache/dist
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-.PHONY: build release benchmark package install install-files lint clean
+.PHONY: build release benchmark package install install-only lint clean
 
 build:
 	cargo build --locked
@@ -21,7 +21,7 @@ package: release
 	set -eu; \
 	stage=$$(mktemp -d .cache/package.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	$(MAKE) install-files DESTDIR="$$stage" PREFIX="/$(PACKAGE_NAME)"; \
+	$(MAKE) install-only DESTDIR="$$stage" PREFIX="/$(PACKAGE_NAME)"; \
 	{ \
 		printf 'Package: %s\n' "$(PACKAGE_NAME)"; \
 		printf 'RUSTFLAGS: %s\n' "$${RUSTFLAGS:-<unset>}"; \
@@ -30,9 +30,9 @@ package: release
 	tar -C "$$stage" --zstd -cf "$(DIST_DIR)/$(PACKAGE_NAME).tar.zst" "$(PACKAGE_NAME)"
 
 install: release
-	$(MAKE) install-files
+	$(MAKE) install-only
 
-install-files:
+install-only:
 	install -Dm755 "$(CARGO_TARGET_DIR)/release/nagi" \
 		"$(DESTDIR)$(PREFIX)/bin/nagi"
 	install -Dm644 resources/wayland-sessions/nagi.desktop \
