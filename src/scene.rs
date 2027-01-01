@@ -1896,6 +1896,11 @@ mod tests {
         assert!(scene.layout.move_focused(FocusDirection::Left));
         scene.after_reflow(before);
         assert_eq!(x(&scene), original);
+        // Rejecting another move at the edge must not snap the first animation.
+        let pending = scene.before_reflow();
+        assert!(!scene.layout.move_focused(FocusDirection::Left));
+        scene.cancel_reflow(pending);
+        assert_eq!(x(&scene), original);
         scene.advance(Instant::now() + Duration::from_secs(1));
         assert!(x(&scene) < original);
         assert!(!scene.animating());

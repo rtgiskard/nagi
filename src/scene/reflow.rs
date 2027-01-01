@@ -107,6 +107,13 @@ impl Scene {
         })
     }
 
+    // Abandon the tentative edit without affecting motion already in flight.
+    pub(crate) fn cancel_reflow(&mut self, before: Option<Anchors>) {
+        if let Some(before) = before {
+            self.reflow.snapshot = before.positions;
+        }
+    }
+
     pub(crate) fn after_reflow(&mut self, before: Option<Anchors>) {
         let Some(mut before) = before else { return };
         if before.workspace != self.layout.active_workspace_id() || self.covering().is_some() {

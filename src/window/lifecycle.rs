@@ -361,6 +361,8 @@ impl Nagi {
                 if self.unmap_window(id) {
                     self.mapping_changed(previous);
                     self.scene.after_reflow(before);
+                } else {
+                    self.scene.cancel_reflow(before);
                 }
             }
         } else if mapped {
@@ -392,7 +394,12 @@ impl Nagi {
         policy: crate::config::windows::OpenPolicy,
     ) {
         let previous = self.scene.layout.focused_window();
-        let before = self.scene.before_reflow();
+        let background = output.filter(|o| self.scene.layout.active_output() != Some(o));
+        let before = if background.is_none() {
+            self.scene.before_reflow()
+        } else {
+            None
+        };
         let state = &self.scene.windows.windows[&id];
         self.capture.window_mapped(id, state.toplevel());
         let geometry = state.geometry;
@@ -414,7 +421,7 @@ impl Nagi {
             window.configure_placement(layout, id);
             current
         };
-        if let Some(output) = output.filter(|o| layout.active_output() != Some(o)) {
+        if let Some(output) = background {
             if !layout.with_output(&output, place) {
                 // A dialog joined its parent on a parked workspace.
                 self.desktop_changed();
@@ -429,6 +436,7 @@ impl Nagi {
         } else {
             let workspace = layout.active_workspace_id();
             if !place(layout) {
+                self.scene.cancel_reflow(before);
                 self.hidden_mapping_changed();
                 return;
             }
@@ -830,6 +838,8 @@ impl Nagi {
         if active {
             self.mapping_changed(previous);
             self.scene.after_reflow(before);
+        } else {
+            self.scene.cancel_reflow(before);
         }
     }
 }
