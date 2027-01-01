@@ -22,7 +22,7 @@ link:../rust-toolchain.toml[the project's toolchain and components].
 |`make benchmark` |Build the same target with the optional `benchmark` feature
 |`cargo test --locked --features benchmark benchmark::` |Run benchmark tests without a desktop session
 |`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
-|`make install DESTDIR="$PWD/.cache/stage" PREFIX=/usr` |Stage the binary, Wayland session entry and portal preferences under `.cache/stage/usr/`
+|`make install DESTDIR="$PWD/.cache/stage" PREFIX=/usr` |Stage the binary, Wayland session entry, systemd user target and portal preferences under `.cache/stage/usr/`
 |===
 
 The examples use `nagi` on `PATH`. To use your debug build for both the

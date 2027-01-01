@@ -37,7 +37,18 @@ pub(crate) enum DesktopSession {
     AdHoc,
     Starting,
     Importing,
-    Ready,
+    Imported,
+    StartingTarget,
+    TargetRequested,
+    WithoutTarget,
+}
+
+fn target_command(action: &str) -> Command {
+    let mut command = Command::new("systemctl");
+    command
+        .stdin(Stdio::null())
+        .args(["--user", "--no-block", action, "nagi-session.target"]);
+    command
 }
 
 fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
@@ -185,35 +196,44 @@ impl Session {
         {
             return Ok(());
         }
-        // A slow session bus must not stall input, rendering or VT changes.
-        // The pidfd completion wakes dispatch before the first app is started.
-        match state.desktop_session {
-            DesktopSession::Importing => return Ok(()),
-            DesktopSession::Starting => {
-                match SessionChild::managed(
-                    state,
-                    &mut activation_command(state),
-                    |state, status| {
-                        state.desktop_session = DesktopSession::Ready;
-                        let status = status?;
-                        if !status.success() {
-                            eprintln!("nagi: importing desktop environment failed ({status})");
-                        }
-                        Ok(())
-                    },
-                ) {
-                    Ok(fd) => {
-                        self.children.push(fd);
-                        state.desktop_session = DesktopSession::Importing;
-                        return Ok(());
+        // Wait for the manager to accept the start request, not for services
+        // (which can themselves need a running Wayland client) to become ready.
+        use DesktopSession::*;
+        let step = match state.desktop_session {
+            Importing | StartingTarget => return Ok(()),
+            Starting => Some((activation_command(state), Importing)),
+            Imported => Some((target_command("start"), StartingTarget)),
+            AdHoc | TargetRequested | WithoutTarget => None,
+        };
+        if let Some((mut command, pending)) = step {
+            match SessionChild::managed(state, &mut command, |state, status| {
+                let status = status?;
+                state.desktop_session = match state.desktop_session {
+                    Importing if status.success() => Imported,
+                    StartingTarget if status.success() => TargetRequested,
+                    Importing => {
+                        eprintln!("nagi: importing desktop environment failed ({status})");
+                        WithoutTarget
                     }
-                    Err(error) => {
-                        eprintln!("nagi: cannot import desktop environment: {error}");
-                        state.desktop_session = DesktopSession::Ready;
+                    StartingTarget => {
+                        eprintln!("nagi: starting nagi-session.target failed ({status})");
+                        WithoutTarget
                     }
+                    _ => unreachable!(),
+                };
+                Ok(())
+            }) {
+                Ok(fd) => {
+                    self.children.push(fd);
+                    state.desktop_session = pending;
+                    return Ok(());
+                }
+                Err(error) => {
+                    let program = command.get_program().to_string_lossy();
+                    eprintln!("nagi: cannot run {program}: {error}");
+                    state.desktop_session = WithoutTarget;
                 }
             }
-            DesktopSession::AdHoc | DesktopSession::Ready => {}
         }
         let (
             config::Startup {
@@ -266,12 +286,12 @@ impl Session {
         Ok(())
     }
 
-    fn shutdown(self, _state: &Nagi) {
+    fn shutdown(self, state: &Nagi) {
         // Notify everyone before waiting. Event source teardown reaps survivors.
         let live = || {
             let children = self.children.iter().filter_map(Weak::upgrade);
             #[cfg(feature = "xwayland")]
-            let children = children.chain(_state.xwayland.as_ref().and_then(|s| s.pidfd()));
+            let children = children.chain(state.xwayland.as_ref().and_then(|s| s.pidfd()));
             children
         };
         for fd in live() {
@@ -283,17 +303,39 @@ impl Session {
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         for fd in live() {
-            let mut wait = [PollFd::new(&fd, PollFlags::IN)];
-            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-                let timeout = remaining.try_into().unwrap();
-                if poll(&mut wait, Some(&timeout)) != Err(Errno::INTR) {
-                    break;
-                }
-            }
+            wait_until(&fd, deadline);
+        }
+        // A start interrupted before its pidfd callback may already be queued.
+        if matches!(
+            state.desktop_session,
+            DesktopSession::StartingTarget | DesktopSession::TargetRequested
+        ) && let Err(error) = stop_target()
+        {
+            eprintln!("nagi: stopping nagi-session.target failed: {error}");
         }
         for id in self.signals {
             unregister(id);
         }
+    }
+}
+
+fn wait_until(fd: &OwnedFd, deadline: Instant) {
+    let mut wait = [PollFd::new(fd, PollFlags::IN)];
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let timeout = remaining.try_into().unwrap();
+        if poll(&mut wait, Some(&timeout)) != Err(Errno::INTR) {
+            break;
+        }
+    }
+}
+
+fn stop_target() -> Result<()> {
+    let mut child = SessionChild::<OwnedFd>::spawn(&mut target_command("stop"), true)?;
+    wait_until(&child.fd, Instant::now() + Duration::from_secs(1));
+    match child.process.get_mut().try_wait()? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(status.to_string().into()),
+        None => Err("systemctl timed out".into()),
     }
 }
 

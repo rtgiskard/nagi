@@ -3,4 +3,5 @@ Name=Nagi
 Comment=A Wayland desktop session
 Exec=nagi --session
 TryExec=nagi
+DesktopNames=nagi;
 Type=Application

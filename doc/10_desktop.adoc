@@ -43,10 +43,11 @@ to exit Nagi. Closing the client does not end the session.
 [[desktop-login]]
 === Desktop login and portals
 
-Install `nagi` on `PATH`, `nagi.desktop` under `share/wayland-sessions/`
-and `nagi-portals.conf` under `share/xdg-desktop-portal/`. These paths are
-relative to the installation prefix. From a source checkout, `make install
-PREFIX=/usr` builds and installs all three; the installation step requires
+Install `nagi` on `PATH`, `nagi.desktop` under `share/wayland-sessions/`,
+`nagi-session.target` under `lib/systemd/user/` and `nagi-portals.conf` under
+`share/xdg-desktop-portal/`. These paths are relative to the installation
+prefix. From a source checkout, `make install PREFIX=/usr` builds and installs
+the desktop session; the installation step requires
 write access to the prefix. For packaging, set `DESTDIR` to a staging root.
 Configure a terminal or launcher in link:12_configuration.adoc#_session_startup[startup]
 before logging in.
@@ -65,6 +66,19 @@ available, the Xwayland `DISPLAY` to the session bus and user service manager.
 An import failure is reported but does not prevent application startup.
 Use a fresh graphical login: activation variables are shared by services on
 that bus and do not reconfigure an already running portal.
+
+With a systemd user manager, `nagi --session` requests `nagi-session.target`
+after a successful environment import. This pulls in `graphical-session-pre.target`
+and `graphical-session.target`. Startup programs do not wait for individual
+services to become ready. If the import or target request fails, Nagi still
+runs the configured programs. Plain `nagi` does not manage systemd targets.
+
+To run a user service only with Nagi, set `PartOf=nagi-session.target` in
+its `[Unit]` section and `WantedBy=nagi-session.target` in `[Install]`, then
+enable the service with `systemctl --user enable SERVICE`. Do not also launch
+it from `startup`. On exit Nagi requests a stop of its own target, not the
+shared graphical target. Use one graphical login per user manager; the target
+and activation environment are not per display.
 
 For desktop applications install `xdg-desktop-portal`,
 `xdg-desktop-portal-gtk` for general interfaces such as file selection,
@@ -626,5 +640,5 @@ b2sum --check --ignore-missing BLAKE2SUMS &&
 ----
 
 Run the extracted `bin/nagi` in place for an ad-hoc session. For
-<<desktop-login>>, install `bin/` and `share/` under the same prefix.
+<<desktop-login>>, install `bin/`, `lib/` and `share/` under the same prefix.
 `build-info.txt` records the compiler version and build flags.

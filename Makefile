@@ -37,6 +37,8 @@ install-files:
 		"$(DESTDIR)$(PREFIX)/bin/nagi"
 	install -Dm644 resources/wayland-sessions/nagi.desktop \
 		"$(DESTDIR)$(PREFIX)/share/wayland-sessions/nagi.desktop"
+	install -Dm644 resources/systemd/user/nagi-session.target \
+		"$(DESTDIR)$(PREFIX)/lib/systemd/user/nagi-session.target"
 	install -Dm644 resources/xdg-desktop-portal/nagi-portals.conf \
 		"$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/nagi-portals.conf"
 
