@@ -71,6 +71,7 @@ impl<T: 'static> Client<T> {
             data,
         };
         client.wait(&mut queue, |client| client.changed)?;
+
         if !client.capabilities.contains(capability) {
             if capability.contains(Capability::Desktop)
                 && client.capabilities.contains(Capability::Inspection)
@@ -132,6 +133,12 @@ impl<T: 'static> Client<T> {
                 Err(err) => return Err(err.into()),
             }
         }
+    }
+
+    pub(super) fn subscribe_desktop(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
+        self.changed = false;
+        self.shell().subscribe_desktop();
+        self.wait(queue, |client| client.changed)
     }
 
     pub(super) fn next_batch(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {

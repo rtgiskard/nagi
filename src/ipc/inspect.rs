@@ -19,6 +19,9 @@ pub(super) fn run(query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
     let mut required = Capability::Inspection;
     required.set(Capability::Desktop, query.is_none());
     let (mut client, mut queue) = Client::connect(required, Catalog::new(query))?;
+    if query.is_none() {
+        client.subscribe_desktop(&mut queue)?;
+    }
     let mut previous = None;
     loop {
         // Consume the shell barrier before requesting. Barriers arriving during

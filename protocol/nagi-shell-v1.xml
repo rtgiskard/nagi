@@ -2,10 +2,12 @@
 <protocol name="nagi_shell_v1">
   <interface name="nagi_shell_v1" version="2">
     <description summary="batched desktop state and actions">
-      Bind at version 2. Capabilities and the initial desktop state precede done.
-      Subsequent batches contain changes only. Publish state at done, not
-      at individual events. A root without the desktop capability receives
-      the initial done and can still use the advertised extensions.
+      Bind at version 2 using the same XML revision as the compositor. After
+      release, append new messages with a higher version and since attribute;
+      never change existing opcodes, argument layouts or enum values.
+      Capabilities and initial done precede any desktop subscription. Desktop
+      indicates capacity at bind, not a reservation. Up to 24 roots (one per
+      connection) and 16 desktop subscriptions can coexist.
       Each extension can have one live object per root. Destroy it before
       requesting a replacement. Boolean arguments are zero or one.
     </description>
@@ -15,6 +17,13 @@
       <entry name="control" value="0x04" summary="actions with correlated results"/>
       <entry name="inspection" value="0x08" summary="one-shot desktop snapshots"/>
       <entry name="diagnostics" value="0x10" summary="direct DRM session diagnostics"/>
+    </enum>
+    <enum name="error">
+      <entry name="unsupported_version" value="0"/>
+      <entry name="subscription_limit" value="1"/>
+      <entry name="duplicate_extension" value="2"/>
+      <entry name="unsupported_extension" value="3"/>
+      <entry name="inactive_subscription" value="4"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -82,6 +91,12 @@
     </request>
     <request name="destroy" type="destructor">
       <description summary="cancel this subscription and its children without waiting for finished"/>
+    </request>
+    <request name="subscribe_desktop">
+      <description summary="start incremental desktop updates once per root">
+        Requires desktop capacity both at bind and at request time. The initial
+        desktop state ends at done. Later batches contain changes only.
+      </description>
     </request>
   </interface>
 
@@ -186,7 +201,7 @@
     <enum name="status">
       <entry name="applied" value="0" summary="the compositor applied the action"/>
       <entry name="not_applied" value="1" summary="no change or current policy prevented the action"/>
-      <entry name="rejected" value="2" summary="invalid arguments"/>
+      <entry name="rejected" value="2" summary="invalid arguments or configuration rejected"/>
       <entry name="not_found" value="3" summary="explicit target does not exist"/>
     </enum>
     <enum name="focus_target">
@@ -221,30 +236,39 @@
       <entry name="on" value="1"/>
       <entry name="toggle" value="2"/>
     </enum>
+    <enum name="vertical_direction">
+      <entry name="up" value="0"/>
+      <entry name="down" value="1"/>
+    </enum>
+    <enum name="horizontal_direction">
+      <entry name="left" value="0"/>
+      <entry name="right" value="1"/>
+    </enum>
+    <enum name="output_direction">
+      <entry name="left" value="0"/>
+      <entry name="right" value="1"/>
+      <entry name="up" value="2"/>
+      <entry name="down" value="3"/>
+      <entry name="next" value="4"/>
+      <entry name="previous" value="5"/>
+    </enum>
+    <enum name="resize_axis">
+      <entry name="column_width" value="0"/>
+      <entry name="window_height" value="1"/>
+    </enum>
     <enum name="resize_kind">
-      <entry name="width_pixels" value="0"/>
-      <entry name="height_pixels" value="1"/>
-      <entry name="width_percent" value="2"/>
-      <entry name="height_percent" value="3"/>
-      <entry name="width_pixels_delta" value="4"/>
-      <entry name="height_pixels_delta" value="5"/>
-      <entry name="width_percent_delta" value="6"/>
-      <entry name="height_percent_delta" value="7"/>
-      <entry name="width_preset" value="8"/>
-      <entry name="height_preset" value="9"/>
-      <entry name="reset_width" value="10"/>
-      <entry name="reset_height" value="11"/>
+      <entry name="pixels" value="0"/>
+      <entry name="percent" value="1"/>
+      <entry name="pixels_delta" value="2"/>
+      <entry name="percent_delta" value="3"/>
+      <entry name="preset" value="4"/>
+      <entry name="reset" value="5"/>
     </enum>
     <enum name="tag_operation">
       <entry name="add" value="0"/>
       <entry name="remove" value="1"/>
       <entry name="toggle" value="2"/>
       <entry name="clear" value="3"/>
-    </enum>
-    <enum name="workspace_target">
-      <entry name="up" value="0"/>
-      <entry name="down" value="1"/>
-      <entry name="index" value="2"/>
     </enum>
     <enum name="transfer">
       <entry name="focus" value="0"/>
@@ -295,7 +319,7 @@
     </request>
     <request name="consume_or_expel">
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="direction" summary="left or right"/>
+      <arg name="direction" type="uint" enum="horizontal_direction"/>
     </request>
     <request name="center_column">
       <arg name="serial" type="uint"/>
@@ -320,6 +344,7 @@
         takes zero.
       </description>
       <arg name="serial" type="uint"/>
+      <arg name="axis" type="uint" enum="resize_axis"/>
       <arg name="kind" type="uint" enum="resize_kind"/>
       <arg name="value" type="int"/>
     </request>
@@ -332,27 +357,18 @@
     <!-- Workspaces and outputs -->
     <request name="move_workspace">
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="direction" summary="up or down"/>
+      <arg name="direction" type="uint" enum="vertical_direction"/>
     </request>
-    <request name="workspace">
-      <description summary="focus or transfer to a workspace on the active output">
-        For index targets the high and low words form a one-based unsigned
-        workspace number. For relative targets both words must be zero.
-      </description>
+    <request name="workspace_relative">
+      <description summary="navigate on the active output"/>
       <arg name="serial" type="uint"/>
-      <arg name="target" type="uint" enum="workspace_target"/>
-      <arg name="index_hi" type="uint"/>
-      <arg name="index_lo" type="uint"/>
+      <arg name="direction" type="uint" enum="vertical_direction"/>
       <arg name="transfer" type="uint" enum="transfer"/>
     </request>
-    <request name="output">
-      <description summary="focus or transfer the selection to an output">
-        The target is an output connector name, left, right, up, down, next,
-        or previous. Focus transfers the keyboard focus; window, column and
-        workspace transfer the corresponding layout object.
-      </description>
+    <request name="output_relative">
+      <description summary="no available neighbor returns not_applied"/>
       <arg name="serial" type="uint"/>
-      <arg name="target" type="string"/>
+      <arg name="direction" type="uint" enum="output_direction"/>
       <arg name="transfer" type="uint" enum="output_transfer"/>
     </request>
 
@@ -363,7 +379,8 @@
     </request>
     <request name="reload">
       <description summary="reload and apply the active configuration">
-        The result reports whether parsing, validation and application succeeded.
+        Unlike other controls this bypasses lock, popup grab and shutdown checks.
+        Parsing, validation or application failure returns rejected.
       </description>
       <arg name="serial" type="uint"/>
     </request>
@@ -376,6 +393,18 @@
       <arg name="serial" type="uint"/>
     </request>
     <request name="destroy" type="destructor"/>
+    <request name="workspace_index">
+      <description summary="one-based position on the active output including the next empty slot"/>
+      <arg name="serial" type="uint"/>
+      <arg name="index" type="uint"/>
+      <arg name="transfer" type="uint" enum="transfer"/>
+    </request>
+    <request name="output_named">
+      <description summary="literal connector name without surrounding whitespace or control characters; missing returns not_found"/>
+      <arg name="serial" type="uint"/>
+      <arg name="connector" type="string"/>
+      <arg name="transfer" type="uint" enum="output_transfer"/>
+    </request>
   </interface>
 
   <interface name="nagi_inspect_v1" version="2">

@@ -1,23 +1,15 @@
 use crate::{
-    layout::{
-        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
-        WorkspaceTarget, WorkspaceView,
-    },
-    operation::{
-        ColumnOperation, DesiredState, Destination, FocusTarget, Operation, Outcome, OutputTarget,
-        Transfer, WindowMode, WindowTarget,
-    },
+    layout::{WorkspaceId, WorkspaceView},
     output::OutputId,
-    protocol::capture::Capture,
     scene::Scene,
     state::Nagi,
-    window::{Mode, TagAction, WindowId, WindowStatus},
+    window::{Mode, WindowId, WindowStatus},
 };
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use wayland_server::{
-    self, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
-    backend::{ClientId, GlobalId, InvalidId, ObjectId},
+    self, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    backend::{ClientId, GlobalId, ObjectId},
     protocol::wl_output,
 };
 
@@ -50,14 +42,16 @@ where
     display.create_global::<D, NagiShellV1, _>(NagiShellV1::interface().version, ())
 }
 
+mod control;
+mod desktop;
 mod diagnostics;
 mod inspect;
 
-use nagi_control_v1::{self as control, NagiControlV1, Status};
+use nagi_control_v1::NagiControlV1;
 use nagi_diagnostics_v1::NagiDiagnosticsV1;
 use nagi_inspect_v1::NagiInspectV1;
 use nagi_overview_v1::State as OverviewState;
-use nagi_shell_v1::Capability;
+use nagi_shell_v1::{Capability, Error as ShellError};
 use nagi_toplevel_v1::State as ToplevelState;
 use nagi_workspace_v1::State as WorkspaceState;
 
@@ -75,7 +69,10 @@ impl Retired {
     fn add(&mut self, shell: &NagiShellV1, client: &Client, id: ObjectId) {
         let children = self.0.entry(client.id()).or_default();
         if children.len() == MAX_RETIRED {
-            shell.post_error(0u32, "too many removed shell objects awaiting destroy");
+            shell.post_error(
+                ShellError::SubscriptionLimit,
+                "too many removed shell objects awaiting destroy",
+            );
         } else {
             children.insert(id.protocol_id());
         }
@@ -180,9 +177,16 @@ impl Shell {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Desktop {
+    Unavailable,
+    Available,
+    Active,
+}
+
 struct Subscription {
     shell: NagiShellV1,
-    desktop: bool,
+    desktop: Desktop,
     control: Option<NagiControlV1>,
     inspection: Option<NagiInspectV1>,
     diagnostics: Option<NagiDiagnosticsV1>,
@@ -315,179 +319,6 @@ impl Subscription {
         self.shell.done(self.serial);
     }
 
-    fn publish_workspace(
-        &mut self,
-        display: &DisplayHandle,
-        client: &Client,
-        ws: &WorkspaceView<'_>,
-        output: Option<&OutputId>,
-    ) -> Result<(), InvalidId> {
-        let (item, new) = match self.workspaces.entry(ws.id) {
-            Entry::Occupied(entry) => (entry.into_mut(), false),
-            Entry::Vacant(entry) => {
-                let resource = client.create_resource::<NagiWorkspaceV1, _, Nagi>(
-                    display,
-                    self.shell.version(),
-                    ws.id,
-                )?;
-                self.shell.workspace(&resource);
-                resource.id(ws.id.0.to_string());
-                let item = entry.insert(Workspace {
-                    resource: Some(resource),
-                    seen: false,
-                    index: 0,
-                    state: WorkspaceState::empty(),
-                    selected: None,
-                    output: None,
-                });
-                (item, true)
-            }
-        };
-        item.seen = true;
-        let Some(resource) = &item.resource else {
-            return Ok(());
-        };
-        if item.index != ws.index {
-            resource.name(ws.index.to_string());
-            resource.index(ws.index as u32);
-            item.index = ws.index;
-        }
-        if new || item.output.as_ref() != output {
-            item.output = output.cloned();
-            resource.output(output.map(|id| id.0.to_string()));
-        }
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        display: &DisplayHandle,
-        client: &Client,
-        scene: &Scene,
-        capture: &Capture,
-        focused: Option<WindowId>,
-        retired: &mut Retired,
-    ) -> Result<(), InvalidId> {
-        let output_focus = scene.layout.active_output();
-        let primary = scene.primary_output_id();
-        for id in scene.output_ids() {
-            let state = (output_focus == Some(id), primary == Some(id));
-            if self.outputs.get(id) != Some(&state) {
-                self.shell
-                    .output(id.0.to_string(), state.0.into(), state.1.into());
-                self.outputs.insert(id.clone(), state);
-            }
-        }
-        self.outputs.retain(|id, _| {
-            if scene.output_ids().any(|current| current == id) {
-                return true;
-            }
-            self.shell.output_removed(id.0.to_string());
-            false
-        });
-        if self.serial == 0 || self.output_focus.as_ref() != output_focus {
-            self.shell
-                .output_focus(output_focus.map(|id| id.0.to_string()));
-            self.output_focus = output_focus.cloned();
-        }
-
-        each_workspace(scene, |ws, output| {
-            self.publish_workspace(display, client, &ws, output)?;
-            let mut urgent = false;
-            for (id, floating) in ws.members() {
-                // An opted-out toplevel still contributes to workspace urgency.
-                let status = scene.windows.status(id);
-                urgent |= status.urgent;
-                let (item, new) = match self.toplevels.entry(id) {
-                    Entry::Occupied(entry) => (entry.into_mut(), false),
-                    Entry::Vacant(entry) => {
-                        let resource = client.create_resource::<NagiToplevelV1, _, Nagi>(
-                            display,
-                            self.shell.version(),
-                            id,
-                        )?;
-                        self.shell.toplevel(&resource);
-                        resource.id(id.to_string());
-                        resource.foreign_identifier(capture.foreign_identifier(id));
-                        let item = entry.insert(Toplevel {
-                            resource: Some(resource),
-                            seen: false,
-                            workspace: None,
-                            state: ToplevelState::empty(),
-                            metadata_dirty: false,
-                            app_id: None,
-                            title: None,
-                        });
-                        (item, true)
-                    }
-                };
-                item.seen = true;
-                if new || item.metadata_dirty {
-                    item.publish_metadata(scene, id, new);
-                }
-                let Some(resource) = &item.resource else {
-                    continue;
-                };
-                let flags = toplevel_flags(status, focused == Some(id), floating);
-                if new || item.state != flags {
-                    resource.state(flags);
-                    item.state = flags;
-                }
-                if item.workspace != Some(ws.id) {
-                    if let Some(old) = item.workspace
-                        && let Some(old) = &self.workspaces[&old].resource
-                    {
-                        resource.workspace_leave(old);
-                    }
-                    if let Some(next) = &self.workspaces[&ws.id].resource {
-                        resource.workspace_enter(next);
-                    }
-                    item.workspace = Some(ws.id);
-                }
-            }
-            self.workspaces
-                .get_mut(&ws.id)
-                .unwrap()
-                .update(&ws, urgent, &self.toplevels);
-            Ok(())
-        })?;
-
-        // Keep old workspace resources through all leaves, even if a move
-        // removes the source workspace in this same batch.
-        self.toplevels.retain(|_, item| {
-            if std::mem::take(&mut item.seen) {
-                return true;
-            }
-            if let Some(resource) = &item.resource {
-                resource.removed();
-                retired.add(&self.shell, client, Resource::id(resource));
-            }
-            false
-        });
-        self.workspaces.retain(|_, item| {
-            if std::mem::take(&mut item.seen) {
-                return true;
-            }
-            if let Some(resource) = &item.resource {
-                resource.removed();
-                retired.add(&self.shell, client, Resource::id(resource));
-            }
-            false
-        });
-        let focus =
-            focused.filter(|id| self.toplevels.get(id).is_some_and(|t| t.resource.is_some()));
-        if self.serial == 0 || focus != self.focus {
-            self.shell
-                .focus(focus.and_then(|id| self.toplevels[&id].resource.as_ref()));
-            self.focus = focus;
-        }
-        // A pending publication is also a valid empty batch. This keeps the
-        // shell done barrier aligned with catalog-only redraw samples used by
-        // the inspection-backed event stream.
-        self.done();
-        Ok(())
-    }
-
     fn finish(mut self, client: &Client, retired: &mut Retired) {
         if let Some(control) = self.control.take() {
             control.removed();
@@ -559,11 +390,11 @@ impl Nagi {
             {
                 overview.state(overview_state);
                 sub.overview_state = Some(overview_state);
-                if !sub.desktop {
+                if sub.desktop != Desktop::Active {
                     sub.done();
                 }
             }
-            if sub.desktop
+            if sub.desktop == Desktop::Active
                 && let Pending::Sample(metadata) = pending
             {
                 if let Some(id) = metadata
@@ -576,7 +407,7 @@ impl Nagi {
                 sub.done();
                 continue;
             }
-            if sub.desktop
+            if sub.desktop == Desktop::Active
                 && !sub.shell.client().is_some_and(|client| {
                     sub.publish(
                         &self.display_handle,
@@ -600,15 +431,18 @@ impl Nagi {
 impl GlobalDispatch<NagiShellV1, ()> for Nagi {
     fn bind(
         state: &mut Self,
-        display: &DisplayHandle,
-        client: &Client,
+        _: &DisplayHandle,
+        _: &Client,
         resource: New<NagiShellV1>,
         _: &(),
         data_init: &mut DataInit<'_, Self>,
     ) {
         let shell = data_init.init(resource, ());
         if shell.version() != NagiShellV1::interface().version {
-            shell.post_error(0u32, "unsupported nagi_shell_v1 interface version");
+            shell.post_error(
+                ShellError::UnsupportedVersion,
+                "unsupported nagi_shell_v1 interface version",
+            );
             return;
         }
         let subscriptions = &state.nagi_shell.subscriptions;
@@ -617,18 +451,29 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
                 .iter()
                 .any(|s| s.shell.id().same_client_as(&shell.id()))
         {
-            shell.post_error(0u32, "shell subscription limit reached");
+            shell.post_error(
+                ShellError::SubscriptionLimit,
+                "shell subscription limit reached",
+            );
             return;
         }
         // Keep short requests usable even when every desktop stream is taken.
-        let desktop = subscriptions.iter().filter(|sub| sub.desktop).count() < MAX_SUBSCRIPTIONS;
+        let desktop = subscriptions
+            .iter()
+            .filter(|sub| sub.desktop == Desktop::Active)
+            .count()
+            < MAX_SUBSCRIPTIONS;
         let mut flags = Capability::Overview | Capability::Control | Capability::Inspection;
         flags.set(Capability::Desktop, desktop);
         flags.set(Capability::Diagnostics, state.direct_session());
         shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
-            desktop,
+            desktop: if desktop {
+                Desktop::Available
+            } else {
+                Desktop::Unavailable
+            },
             control: None,
             inspection: None,
             diagnostics: None,
@@ -642,22 +487,7 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             outputs: HashMap::new(),
             output_focus: None,
         };
-        if !desktop {
-            sub.done();
-        } else if sub
-            .publish(
-                display,
-                client,
-                &state.scene,
-                &state.capture,
-                state.focused_window(),
-                &mut state.nagi_shell.retired,
-            )
-            .is_err()
-        {
-            sub.cancel(display);
-            return;
-        }
+        sub.done();
         state.nagi_shell.subscriptions.push(sub);
     }
 }
@@ -673,6 +503,51 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            nagi_shell_v1::Request::SubscribeDesktop => {
+                let focused = state.focused_window();
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let full = subscriptions
+                    .iter()
+                    .filter(|s| s.desktop == Desktop::Active)
+                    .count()
+                    >= MAX_SUBSCRIPTIONS;
+                let Some(index) = subscriptions.iter().position(|s| s.shell == *shell) else {
+                    shell.post_error(
+                        ShellError::InactiveSubscription,
+                        "inactive shell subscription",
+                    );
+                    return;
+                };
+                let sub = &mut subscriptions[index];
+                if sub.desktop == Desktop::Active {
+                    shell.post_error(ShellError::DuplicateExtension, "desktop already subscribed");
+                    return;
+                }
+                if sub.desktop == Desktop::Unavailable || full {
+                    shell.post_error(
+                        ShellError::SubscriptionLimit,
+                        "desktop subscription limit reached",
+                    );
+                    return;
+                }
+                if sub
+                    .publish(
+                        display,
+                        client,
+                        &state.scene,
+                        &state.capture,
+                        focused,
+                        &mut state.nagi_shell.retired,
+                    )
+                    .is_err()
+                {
+                    let sub = subscriptions.swap_remove(index);
+                    diagnostics::cancel(state, sub.diagnostics.as_ref());
+                    sub.cancel(display);
+                } else {
+                    sub.desktop = Desktop::Active;
+                }
+            }
             nagi_shell_v1::Request::Overview { overview } => {
                 let overview = data_init.init(overview, ());
                 let Some(sub) = state
@@ -681,11 +556,17 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     .iter_mut()
                     .find(|sub| sub.shell == *shell)
                 else {
-                    shell.post_error(0u32, "inactive shell subscription");
+                    shell.post_error(
+                        ShellError::InactiveSubscription,
+                        "inactive shell subscription",
+                    );
                     return;
                 };
                 if sub.overview.is_some() {
-                    shell.post_error(0u32, "overview object already exists");
+                    shell.post_error(
+                        ShellError::DuplicateExtension,
+                        "overview object already exists",
+                    );
                 } else {
                     if !state.nagi_shell.pending.ready() {
                         let initial = if state.scene.overview.open() {
@@ -704,11 +585,17 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                 let control = data_init.init(control, ());
                 let subscriptions = &mut state.nagi_shell.subscriptions;
                 let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(0u32, "inactive shell subscription");
+                    shell.post_error(
+                        ShellError::InactiveSubscription,
+                        "inactive shell subscription",
+                    );
                     return;
                 };
                 if sub.control.is_some() {
-                    shell.post_error(0u32, "control object already exists");
+                    shell.post_error(
+                        ShellError::DuplicateExtension,
+                        "control object already exists",
+                    );
                 } else {
                     sub.control = Some(control);
                 }
@@ -717,11 +604,17 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                 let inspection = data_init.init(inspection, ());
                 let subscriptions = &mut state.nagi_shell.subscriptions;
                 let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(0u32, "inactive shell subscription");
+                    shell.post_error(
+                        ShellError::InactiveSubscription,
+                        "inactive shell subscription",
+                    );
                     return;
                 };
                 if sub.inspection.is_some() {
-                    shell.post_error(0u32, "inspection object already exists");
+                    shell.post_error(
+                        ShellError::DuplicateExtension,
+                        "inspection object already exists",
+                    );
                     return;
                 }
                 // The backend finishes initializing this new_id after request
@@ -734,16 +627,25 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
             nagi_shell_v1::Request::Diagnostics { diagnostics } => {
                 let diagnostics = data_init.init(diagnostics, ());
                 if !state.direct_session() {
-                    shell.post_error(0u32, "diagnostics capability not advertised");
+                    shell.post_error(
+                        ShellError::UnsupportedExtension,
+                        "diagnostics capability not advertised",
+                    );
                     return;
                 }
                 let subscriptions = &mut state.nagi_shell.subscriptions;
                 let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(0u32, "inactive shell subscription");
+                    shell.post_error(
+                        ShellError::InactiveSubscription,
+                        "inactive shell subscription",
+                    );
                     return;
                 };
                 if sub.diagnostics.is_some() {
-                    shell.post_error(0u32, "diagnostics object already exists");
+                    shell.post_error(
+                        ShellError::DuplicateExtension,
+                        "diagnostics object already exists",
+                    );
                 } else {
                     sub.diagnostics = Some(diagnostics);
                 }
@@ -790,413 +692,6 @@ impl Dispatch<NagiOverviewV1, ()> for Nagi {
         };
         sub.overview = None;
         sub.overview_state = None;
-    }
-}
-
-fn control_window_id(identifier: &str) -> Option<WindowId> {
-    if identifier.starts_with(['+', '0']) {
-        return None;
-    }
-    identifier.parse::<u64>().ok().map(WindowId::from_raw)
-}
-
-fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Operation> {
-    use control::FocusTarget::*;
-    let target = target.into_result().ok()?;
-    let direction = match target {
-        Up | UpWrap => FocusDirection::Up,
-        Down | DownWrap => FocusDirection::Down,
-        Left => FocusDirection::Left,
-        Right => FocusDirection::Right,
-        Urgent => return Some(Operation::Focus(FocusTarget::Urgent)),
-        Previous => return Some(Operation::Focus(FocusTarget::Previous)),
-    };
-    Some(Operation::Focus(FocusTarget::Direction {
-        direction,
-        wrap: matches!(target, UpWrap | DownWrap),
-    }))
-}
-
-fn desired_state(state: control::State) -> DesiredState {
-    match state {
-        control::State::Off => DesiredState::Off,
-        control::State::On => DesiredState::On,
-        control::State::Toggle => DesiredState::Toggle,
-    }
-}
-
-fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Operation> {
-    let state = desired_state(state.into_result().ok()?);
-    let mode = match mode.into_result().ok()? {
-        control::Mode::Fullscreen => WindowMode::Cover(Mode::Fullscreen),
-        control::Mode::Maximized => WindowMode::Cover(Mode::Maximize),
-        control::Mode::Floating => WindowMode::Floating,
-        control::Mode::FullWidth => {
-            return Some(Operation::Resize(Resize::FullWidth(state)));
-        }
-    };
-    Some(Operation::SetWindowMode { mode, state })
-}
-
-fn control_tag(operation: WEnum<control::TagOperation>, name: Option<String>) -> Option<Operation> {
-    use control::TagOperation::*;
-    let operation = match operation.into_result().ok()? {
-        Add => TagAction::Add(name?.parse().ok()?),
-        Remove => TagAction::Remove(name?.parse().ok()?),
-        Toggle => TagAction::Toggle(name?.parse().ok()?),
-        Clear if name.is_none() => TagAction::Clear,
-        Clear => return None,
-    };
-    Some(Operation::Tag(operation))
-}
-
-fn control_workspace(
-    target: WEnum<control::WorkspaceTarget>,
-    index_hi: u32,
-    index_lo: u32,
-    transfer: WEnum<control::Transfer>,
-) -> Option<Operation> {
-    let index = (u64::from(index_hi) << 32) | u64::from(index_lo);
-    let target = match (target.into_result().ok()?, index) {
-        (control::WorkspaceTarget::Up, 0) => WorkspaceTarget::Up,
-        (control::WorkspaceTarget::Down, 0) => WorkspaceTarget::Down,
-        (control::WorkspaceTarget::Index, n) => {
-            WorkspaceTarget::Index(usize::try_from(n).ok()?.try_into().ok()?)
-        }
-        _ => return None,
-    };
-    let selection = match transfer.into_result().ok()? {
-        control::Transfer::Focus => return Some(Operation::Focus(FocusTarget::Workspace(target))),
-        control::Transfer::Window => Selection::Window,
-        control::Transfer::Column => Selection::Column,
-    };
-    Some(Operation::Transfer(Transfer::Selection {
-        selection,
-        destination: Destination::Workspace(target),
-    }))
-}
-
-fn control_resize(kind: WEnum<control::ResizeKind>, value: i32) -> Option<Operation> {
-    use control::ResizeKind::*;
-    let resize = match (kind.into_result().ok()?, value) {
-        (WidthPixels, _) => Resize::ColumnWidth(ResizeChange::Pixels(value)),
-        (HeightPixels, _) => Resize::WindowHeight(ResizeChange::Pixels(value)),
-        (WidthPercent, _) => Resize::ColumnWidth(ResizeChange::Percent(value)),
-        (HeightPercent, _) => Resize::WindowHeight(ResizeChange::Percent(value)),
-        (WidthPixelsDelta, _) => Resize::ColumnWidth(ResizeChange::PixelsDelta(value)),
-        (HeightPixelsDelta, _) => Resize::WindowHeight(ResizeChange::PixelsDelta(value)),
-        (WidthPercentDelta, _) => Resize::ColumnWidth(ResizeChange::PercentDelta(value)),
-        (HeightPercentDelta, _) => Resize::WindowHeight(ResizeChange::PercentDelta(value)),
-        (WidthPreset, -1 | 1) => Resize::ColumnWidth(ResizeChange::Preset(value == 1)),
-        (HeightPreset, -1 | 1) => Resize::WindowHeight(ResizeChange::Preset(value == 1)),
-        (ResetWidth, 0) => Resize::ColumnWidth(ResizeChange::Reset),
-        (ResetHeight, 0) => Resize::WindowHeight(ResizeChange::Reset),
-        _ => return None,
-    };
-    resize.valid().then_some(Operation::Resize(resize))
-}
-
-fn control_output(target: String, transfer: WEnum<control::OutputTransfer>) -> Option<Operation> {
-    let target = OutputTarget::parse(&target)?;
-    let object = match transfer.into_result().ok()? {
-        control::OutputTransfer::Focus => None,
-        control::OutputTransfer::Window => Some(OutputItem::Selection(Selection::Window)),
-        control::OutputTransfer::Column => Some(OutputItem::Selection(Selection::Column)),
-        control::OutputTransfer::Workspace => Some(OutputItem::Workspace),
-    };
-    Some(Operation::output(target, object))
-}
-
-impl Nagi {
-    fn control_blocked(&self) -> bool {
-        self.stopping
-            || self.session_lock_active()
-            || self
-                .popup_grab
-                .as_ref()
-                .is_some_and(|grab| !grab.has_ended())
-    }
-
-    fn apply_control(&mut self, action: Operation) -> Status {
-        if !matches!(action, Operation::ReloadConfig) && self.control_blocked() {
-            return Status::NotApplied;
-        }
-        match self.execute_operation(&action) {
-            Outcome::Applied => Status::Applied,
-            Outcome::NotFound => Status::NotFound,
-            Outcome::Unchanged => Status::NotApplied,
-            Outcome::Rejected => Status::Rejected,
-        }
-    }
-}
-
-impl Dispatch<NagiControlV1, ()> for Nagi {
-    fn request(
-        state: &mut Self,
-        _: &Client,
-        control: &NagiControlV1,
-        request: control::Request,
-        _: &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-        use control::{Direction, Request};
-        let (serial, action) = match request {
-            Request::FocusWindow { serial, target } => (serial, control_focus(target)),
-            Request::ActivateToplevel { serial, identifier } => {
-                let action = control_window_id(&identifier)
-                    .map(|id| Operation::Focus(FocusTarget::Window(id)));
-                (serial, action)
-            }
-            Request::SwitchLayer { serial } => (serial, Some(Operation::Focus(FocusTarget::Layer))),
-            Request::CycleFloating { serial } => {
-                (serial, Some(Operation::Focus(FocusTarget::Floating)))
-            }
-            Request::CloseFocused { serial } => {
-                (serial, Some(Operation::Close(WindowTarget::Focused)))
-            }
-            Request::CloseToplevel { serial, identifier } => (
-                serial,
-                control_window_id(&identifier).map(|id| Operation::Close(WindowTarget::Id(id))),
-            ),
-            Request::MoveSelection { serial, direction } => (
-                serial,
-                direction.into_result().ok().map(|direction| {
-                    Operation::Move(match direction {
-                        Direction::Up => FocusDirection::Up,
-                        Direction::Down => FocusDirection::Down,
-                        Direction::Left => FocusDirection::Left,
-                        Direction::Right => FocusDirection::Right,
-                    })
-                }),
-            ),
-            Request::ConsumeOrExpel { serial, direction } => (
-                serial,
-                match direction {
-                    WEnum::Value(Direction::Left) => {
-                        Some(Operation::Column(ColumnOperation::ConsumeOrExpel {
-                            right: false,
-                        }))
-                    }
-                    WEnum::Value(Direction::Right) => {
-                        Some(Operation::Column(ColumnOperation::ConsumeOrExpel {
-                            right: true,
-                        }))
-                    }
-                    _ => None,
-                },
-            ),
-            Request::CenterColumn { serial } => {
-                (serial, Some(Operation::Column(ColumnOperation::Center)))
-            }
-            Request::ExpandColumn { serial } => {
-                (serial, Some(Operation::Column(ColumnOperation::Expand)))
-            }
-            Request::SetColumnDisplay { serial, display } => (
-                serial,
-                display.into_result().ok().map(|display| {
-                    Operation::Column(ColumnOperation::SetDisplay(match display {
-                        control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
-                        control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
-                        control::ColumnDisplay::Toggle => None,
-                    }))
-                }),
-            ),
-            Request::SetMode {
-                serial,
-                mode,
-                state,
-            } => (serial, control_mode(mode, state)),
-            Request::Resize {
-                serial,
-                kind,
-                value,
-            } => (serial, control_resize(kind, value)),
-            Request::Tag {
-                serial,
-                operation,
-                name,
-            } => (serial, control_tag(operation, name)),
-            Request::MoveWorkspace { serial, direction } => (
-                serial,
-                match direction {
-                    WEnum::Value(Direction::Up) => Some(false),
-                    WEnum::Value(Direction::Down) => Some(true),
-                    _ => None,
-                }
-                .map(|down| Operation::ReorderWorkspace { down }),
-            ),
-            Request::Workspace {
-                serial,
-                target,
-                index_hi,
-                index_lo,
-                transfer,
-            } => (
-                serial,
-                control_workspace(target, index_hi, index_lo, transfer),
-            ),
-            Request::Output {
-                serial,
-                target,
-                transfer,
-            } => (serial, control_output(target, transfer)),
-            Request::SetOverview { serial, state } => (
-                serial,
-                state
-                    .into_result()
-                    .ok()
-                    .map(|state| Operation::SetOverview(desired_state(state))),
-            ),
-            Request::Quit { serial } => (serial, Some(Operation::Quit)),
-            Request::Reload { serial } => (serial, Some(Operation::ReloadConfig)),
-            Request::Destroy => {
-                for sub in &mut state.nagi_shell.subscriptions {
-                    if sub.control.as_ref() == Some(control) {
-                        sub.control = None;
-                        break;
-                    }
-                }
-                return;
-            }
-        };
-        let status = action.map_or(Status::Rejected, |action| state.apply_control(action));
-        control.result(serial, status);
-    }
-}
-
-impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
-    fn destroyed(state: &mut Self, client: ClientId, resource: &NagiWorkspaceV1, _: &WorkspaceId) {
-        state
-            .nagi_shell
-            .retired
-            .release(client, Resource::id(resource));
-    }
-    fn request(
-        state: &mut Self,
-        _: &Client,
-        resource: &NagiWorkspaceV1,
-        request: nagi_workspace_v1::Request,
-        id: &WorkspaceId,
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            nagi_workspace_v1::Request::Activate => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .any(|sub| sub.workspace_active(id, resource));
-                if !active || state.control_blocked() {
-                    return;
-                }
-                let layout = &state.scene.layout;
-                let local = layout.workspaces().find(|w| w.id == *id).map(|w| w.index);
-                if let Some(index) = local {
-                    state.execute_operation(&Operation::Focus(FocusTarget::Workspace(
-                        WorkspaceTarget::Index(index.try_into().unwrap()),
-                    )));
-                } else {
-                    let target = state.scene.output_ids().find_map(|target| {
-                        let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
-                        Some((target.clone(), ws.index, ws.active))
-                    });
-                    match target {
-                        Some((output, _, true)) => {
-                            state.navigate_output(&output, None);
-                        }
-                        Some((output, index, false)) => {
-                            let target = WorkspaceTarget::Index(index.try_into().unwrap());
-                            state.focus_other_output(&output, |layout| {
-                                layout.switch_workspace(target, None)
-                            });
-                        }
-                        None => {}
-                    }
-                }
-            }
-            nagi_workspace_v1::Request::Destroy => {
-                for sub in &mut state.nagi_shell.subscriptions {
-                    if let Some(item) = sub.workspaces.get_mut(id)
-                        && item.resource.as_ref() == Some(resource)
-                    {
-                        item.resource = None;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
-    fn destroyed(state: &mut Self, client: ClientId, resource: &NagiToplevelV1, _: &WindowId) {
-        state
-            .nagi_shell
-            .retired
-            .release(client, Resource::id(resource));
-    }
-    fn request(
-        state: &mut Self,
-        _: &Client,
-        resource: &NagiToplevelV1,
-        request: nagi_toplevel_v1::Request,
-        id: &WindowId,
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            nagi_toplevel_v1::Request::Activate => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .any(|sub| sub.toplevel_active(id, resource));
-                if active {
-                    state.apply_control(Operation::Focus(FocusTarget::Window(*id)));
-                }
-            }
-            nagi_toplevel_v1::Request::Close => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .any(|sub| sub.toplevel_active(id, resource));
-                if active {
-                    state.apply_control(Operation::Close(WindowTarget::Id(*id)));
-                }
-            }
-            nagi_toplevel_v1::Request::Destroy => {
-                for sub in &mut state.nagi_shell.subscriptions {
-                    if let Some(item) = sub.toplevels.get_mut(id)
-                        && item.resource.as_ref() == Some(resource)
-                    {
-                        item.resource = None;
-                        // A local opt-out is not a desktop change. Clear only
-                        // references this client has already seen.
-                        let mut changed = false;
-                        if let Some(ws) = item.workspace.and_then(|ws| sub.workspaces.get_mut(&ws))
-                            && ws.selected == Some(*id)
-                            && let Some(resource) = &ws.resource
-                        {
-                            ws.selected = None;
-                            resource.selected(None);
-                            changed = true;
-                        }
-                        if sub.focus == Some(*id) {
-                            sub.focus = None;
-                            sub.shell.focus(None);
-                            changed = true;
-                        }
-                        if changed {
-                            sub.done();
-                        }
-                        break;
-                    }
-                }
-            }
-        }
     }
 }
 

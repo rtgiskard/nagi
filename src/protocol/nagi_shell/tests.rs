@@ -34,7 +34,7 @@ use super::client::{
 
 #[derive(Debug, PartialEq)]
 enum Event {
-    Capabilities,
+    Capabilities(bool),
     Output(String, u32, u32),
     OutputFocus(Option<String>),
     OutputRemoved(String),
@@ -180,12 +180,11 @@ impl Dispatch<NagiShellV1, ()> for Peer {
             shell::Event::Capabilities {
                 flags: WEnum::Value(flags),
             } => {
-                assert!(flags.contains(shell::Capability::Desktop));
                 assert!(flags.contains(shell::Capability::Control));
                 assert!(flags.contains(shell::Capability::Inspection));
                 assert!(!flags.contains(shell::Capability::Diagnostics));
                 assert!(flags.contains(shell::Capability::Overview));
-                Event::Capabilities
+                Event::Capabilities(flags.contains(shell::Capability::Desktop))
             }
             shell::Event::Workspace { workspace } => {
                 peer.workspaces.push(workspace);
@@ -302,7 +301,7 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
         .as_ref()
         .unwrap()
         .control(&session.queue.handle(), ());
-    control.output(1, "B".into(), control::OutputTransfer::Focus);
+    control.output_named(1, "B".into(), control::OutputTransfer::Focus);
     session.sync(&mut nagi);
     let map = |nagi: &mut Nagi, session: &mut Session| {
         let (surface, buffer, _) = xdg_window(nagi, session);
@@ -312,16 +311,10 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
         nagi.focused_window().unwrap()
     };
     let destination = map(&mut nagi, &mut session);
-    control.workspace(
-        2,
-        control::WorkspaceTarget::Index,
-        0,
-        2,
-        control::Transfer::Focus,
-    );
+    control.workspace_index(2, 2, control::Transfer::Focus);
     session.sync(&mut nagi);
     let old = map(&mut nagi, &mut session);
-    control.output(3, "A".into(), control::OutputTransfer::Focus);
+    control.output_named(3, "A".into(), control::OutputTransfer::Focus);
     session.sync(&mut nagi);
     assert!(nagi.scene.windows.mark_urgent(old));
     session.peer.workspaces[workspace].activate();
@@ -357,8 +350,13 @@ fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
         .unwrap()
         .control(&session.queue.handle(), ());
     for (serial, target) in [(1, ""), (2, " A"), (3, "A "), (4, "D\tP"), (5, "DP-1")] {
-        control.output(serial, target.into(), control::OutputTransfer::Focus);
+        control.output_named(serial, target.into(), control::OutputTransfer::Focus);
     }
+    control.output_relative(
+        6,
+        control::OutputDirection::Right,
+        control::OutputTransfer::Focus,
+    );
     assert_eq!(
         session.sync(&mut nagi),
         [
@@ -366,7 +364,8 @@ fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
             Event::Result(2, Status::Rejected),
             Event::Result(3, Status::Rejected),
             Event::Result(4, Status::Rejected),
-            Event::Result(5, Status::NotApplied),
+            Event::Result(5, Status::NotFound),
+            Event::Result(6, Status::NotApplied),
         ]
     );
 }
@@ -405,7 +404,7 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
     let control = shell.control(&session.queue.handle(), ());
     assert_eq!(
         session.sync(&mut nagi),
-        [Event::Overview(overview::State::Closed), Event::Done(2)]
+        [Event::Overview(overview::State::Closed), Event::Done(3)]
     );
     control.set_overview(1, control::State::On);
     assert_eq!(
@@ -413,7 +412,7 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
         [
             Event::Result(1, Status::Applied),
             Event::Overview(overview::State::Open),
-            Event::Done(3)
+            Event::Done(4)
         ]
     );
     control.set_overview(2, control::State::On);
@@ -426,7 +425,7 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
     let _obj = shell.overview(&session.queue.handle(), ());
     assert_eq!(
         session.sync(&mut nagi),
-        [Event::Overview(overview::State::Open), Event::Done(4)]
+        [Event::Overview(overview::State::Open), Event::Done(5)]
     );
     shell.stop();
     assert_eq!(
@@ -434,7 +433,7 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
         [
             Event::OverviewRemoved,
             Event::Removed(0),
-            Event::Done(5),
+            Event::Done(6),
             Event::Finished
         ]
     );
@@ -562,7 +561,7 @@ impl Session {
     }
 }
 
-fn setup() -> (Nagi, Session) {
+fn root() -> (Nagi, Session) {
     let display = Display::<Nagi>::new().unwrap();
     let mut handle = display.handle();
     let events = EventLoop::try_new().unwrap();
@@ -591,6 +590,12 @@ fn setup() -> (Nagi, Session) {
     (nagi, session)
 }
 
+fn setup() -> (Nagi, Session) {
+    let (nagi, session) = root();
+    session.peer.shell.as_ref().unwrap().subscribe_desktop();
+    (nagi, session)
+}
+
 #[test]
 fn shell_workspace_object_survives_reorder() {
     let (mut nagi, mut session) = setup();
@@ -598,7 +603,8 @@ fn shell_workspace_object_survives_reorder() {
     assert_eq!(
         session.sync(&mut nagi),
         [
-            Event::Capabilities,
+            Event::Capabilities(true),
+            Event::Done(1),
             Event::OutputFocus(None),
             Event::Workspace(0),
             Event::Id(0, first.0.to_string()),
@@ -607,11 +613,11 @@ fn shell_workspace_object_survives_reorder() {
             Event::OnOutput(0, None),
             Event::State(0, workspace::State::Active),
             Event::NoFocus,
-            Event::Done(1),
+            Event::Done(2),
         ]
     );
     nagi.desktop_changed();
-    assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
+    assert_eq!(session.sync(&mut nagi), [Event::Done(3)]);
 
     use crate::operation::{Destination, FocusTarget, Transfer};
     nagi.scene.layout.set_viewport((800., 600.).into());
@@ -684,14 +690,14 @@ fn shell_drag_sampling_waits_for_redraw_boundary() {
         session
             .sync(&mut nagi)
             .iter()
-            .any(|event| matches!(event, Event::Done(1)))
+            .any(|event| matches!(event, Event::Done(2)))
     );
 
     nagi.nagi_shell.drag_changed();
     assert!(session.sync(&mut nagi).is_empty());
 
     nagi.nagi_shell.flush_drag();
-    assert_eq!(session.sync(&mut nagi), [Event::Done(2)]);
+    assert_eq!(session.sync(&mut nagi), [Event::Done(3)]);
 }
 
 fn xdg_window(
@@ -1105,9 +1111,9 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let control = shell.control(&queue, ());
     control.close_focused(50);
-    control.workspace(0, WorkspaceTarget::Index, 0, 0, Transfer::Focus);
-    control.workspace(12, WorkspaceTarget::Index, 0, 1, Transfer::Focus);
-    control.workspace(13, WorkspaceTarget::Index, 0, u32::MAX, Transfer::Focus);
+    control.workspace_index(0, 0, Transfer::Focus);
+    control.workspace_index(12, 1, Transfer::Focus);
+    control.workspace_index(13, u32::MAX, Transfer::Focus);
     control.activate_toplevel(14, u64::MAX.to_string());
     control.activate_toplevel(15, "18446744073709551616".into());
     control.close_toplevel(16, "+1".into());
@@ -1115,22 +1121,53 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     control.close_toplevel(18, "1".into());
     control.focus_window(19, control::FocusTarget::Previous);
     control.set_mode(20, control::Mode::Maximized, control::State::Toggle);
-    control.resize(21, control::ResizeKind::HeightPercent, 101);
-    control.resize(22, control::ResizeKind::WidthPixelsDelta, i32::MIN);
-    control.resize(u32::MAX, control::ResizeKind::WidthPixelsDelta, -100);
-    use control::{Direction, TagOperation, Transfer, WorkspaceTarget};
+    control.resize(
+        21,
+        control::ResizeAxis::WindowHeight,
+        control::ResizeKind::Percent,
+        101,
+    );
+    control.resize(
+        22,
+        control::ResizeAxis::ColumnWidth,
+        control::ResizeKind::PixelsDelta,
+        i32::MIN,
+    );
+    control.resize(
+        u32::MAX,
+        control::ResizeAxis::ColumnWidth,
+        control::ResizeKind::PixelsDelta,
+        -100,
+    );
+    use control::{TagOperation, Transfer};
     control.tag(23, TagOperation::Clear, Some("unexpected".into()));
     control.tag(24, TagOperation::Add, None);
     control.tag(25, TagOperation::Toggle, Some("é".repeat(65)));
     control.tag(26, TagOperation::Remove, Some(" bad".into()));
     control.tag(27, TagOperation::Add, Some("é".repeat(64)));
     control.tag(28, TagOperation::Clear, None);
-    control.workspace(29, WorkspaceTarget::Up, 1, 0, Transfer::Window);
-    control.workspace(30, WorkspaceTarget::Index, 0, 0, Transfer::Column);
-    control.workspace(31, WorkspaceTarget::Down, 0, 0, Transfer::Window);
-    control.consume_or_expel(32, Direction::Down);
-    control.move_workspace(33, Direction::Left);
-    control.move_selection(34, Direction::Up);
+    control
+        .send_request(control::Request::WorkspaceRelative {
+            serial: 29,
+            direction: WEnum::Unknown(99),
+            transfer: WEnum::Value(Transfer::Window),
+        })
+        .unwrap();
+    control.workspace_index(30, 0, Transfer::Column);
+    control.workspace_relative(31, control::VerticalDirection::Down, Transfer::Window);
+    control
+        .send_request(control::Request::ConsumeOrExpel {
+            serial: 32,
+            direction: WEnum::Unknown(99),
+        })
+        .unwrap();
+    control
+        .send_request(control::Request::MoveWorkspace {
+            serial: 33,
+            direction: WEnum::Unknown(99),
+        })
+        .unwrap();
+    control.move_selection(34, control::Direction::Up);
     control.set_column_display(35, control::ColumnDisplay::Tabbed);
     control
         .send_request(control::Request::MoveSelection {
@@ -1182,7 +1219,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
             Event::Result(42, NotApplied),
             Event::ControlRemoved,
             Event::Removed(0),
-            Event::Done(2),
+            Event::Done(3),
             Event::Finished,
         ]
     );
@@ -1200,4 +1237,99 @@ fn shell_cancel_discards_live_control() {
     shell.destroy();
     assert!(session.sync(&mut nagi).is_empty());
     assert!(!resource.is_alive());
+}
+
+#[test]
+fn short_requests_leave_desktop_unsubscribed() {
+    let (mut nagi, mut session) = root();
+    let shell = session.peer.shell.clone().unwrap();
+    let queue = session.queue.handle();
+    let control = shell.control(&queue, ());
+    control.close_focused(9);
+    let inspection = shell.inspect(&queue, ());
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Capabilities(true),
+            Event::Done(1),
+            Event::Result(9, Status::NotApplied)
+        ]
+    );
+    assert!(matches!(
+        session.peer.inspection.last(),
+        Some(Inspection::Done { .. })
+    ));
+    inspection.destroy();
+    nagi.nagi_shell.changed();
+    assert!(session.sync(&mut nagi).is_empty());
+    shell.subscribe_desktop();
+    assert!(matches!(
+        session.sync(&mut nagi).as_slice(),
+        [
+            Event::OutputFocus(None),
+            Event::Workspace(_),
+            ..,
+            Event::NoFocus,
+            Event::Done(2)
+        ]
+    ));
+}
+
+#[test]
+fn full_desktop_capacity_still_allows_controls() {
+    let (mut nagi, mut session) = root();
+    let mut peers = Vec::new();
+    for _ in 0..super::MAX_SUBSCRIPTIONS {
+        let (server, socket) = UnixStream::pair().unwrap();
+        session
+            .display
+            .handle()
+            .insert_client(server, Arc::new(ClientState::default()))
+            .unwrap();
+        let conn = Connection::from_socket(socket).unwrap();
+        let mut queue = conn.new_event_queue();
+        let mut peer = Peer::default();
+        conn.display().get_registry(&queue.handle(), ());
+        for step in 0..2 {
+            conn.flush().unwrap();
+            session.display.dispatch_clients(&mut nagi).unwrap();
+            session.display.flush_clients().unwrap();
+            queue.prepare_read().unwrap().read().unwrap();
+            queue.dispatch_pending(&mut peer).unwrap();
+            if step == 0 {
+                peer.shell.as_ref().unwrap().subscribe_desktop();
+            }
+        }
+        assert!(peer.events.contains(&Event::Workspace(0)));
+        peers.push((conn, queue, peer));
+    }
+    let control = session
+        .peer
+        .shell
+        .as_ref()
+        .unwrap()
+        .control(&session.queue.handle(), ());
+    control.close_focused(31);
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Capabilities(false),
+            Event::Done(1),
+            Event::Result(31, Status::NotApplied)
+        ]
+    );
+}
+
+#[test]
+fn older_interface_is_rejected_before_use() {
+    let (mut nagi, mut session) = root();
+    session.sync(&mut nagi);
+    let _old = session.bind::<NagiShellV1>();
+    session.connection.flush().unwrap();
+    session.display.dispatch_clients(&mut nagi).unwrap();
+    session.display.flush_clients().unwrap();
+    let error = session.queue.prepare_read().unwrap().read().unwrap_err();
+    assert!(
+        matches!(error,wayland_client::backend::WaylandError::Protocol(e) if e.code==super::nagi_shell_v1::Error::UnsupportedVersion as u32)
+    );
 }

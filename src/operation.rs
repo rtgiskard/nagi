@@ -68,22 +68,15 @@ impl OutputTarget {
             "down" => Self::Direction(Down),
             "left" => Self::Direction(Left),
             "right" => Self::Direction(Right),
-            "" => return None,
-            _ if name.trim() != name || name.contains(char::is_control) => return None,
-            _ => Self::Connector(name.into()),
+            _ => return Self::connector(name),
         })
     }
-    pub(crate) fn as_str(&self) -> &str {
-        use FocusDirection::*;
-        match self {
-            Self::Next => "next",
-            Self::Previous => "previous",
-            Self::Direction(Up) => "up",
-            Self::Direction(Down) => "down",
-            Self::Direction(Left) => "left",
-            Self::Direction(Right) => "right",
-            Self::Connector(name) => name,
+
+    pub(crate) fn connector(name: &str) -> Option<Self> {
+        if name.is_empty() || name.trim() != name || name.contains(char::is_control) {
+            return None;
         }
+        Some(Self::Connector(name.into()))
     }
 }
 
@@ -357,11 +350,38 @@ impl Nagi {
     }
 
     fn operate_output(&mut self, target: &OutputTarget, object: Option<OutputItem>) -> Outcome {
-        Outcome::changed(
-            self.scene
-                .resolve_output(target)
-                .is_some_and(|id| self.navigate_output(&id, object)),
-        )
+        match self.scene.resolve_output(target) {
+            Some(id) => Outcome::changed(self.navigate_output(&id, object)),
+            None if matches!(target, OutputTarget::Connector(_)) => Outcome::NotFound,
+            None => Outcome::Unchanged,
+        }
+    }
+
+    pub(crate) fn activate_workspace(&mut self, id: crate::layout::WorkspaceId) {
+        let layout = &self.scene.layout;
+        let local = layout.workspaces().find(|w| w.id == id).map(|w| w.index);
+        if let Some(index) = local {
+            self.execute_operation(&Operation::Focus(FocusTarget::Workspace(
+                WorkspaceTarget::Index(index.try_into().unwrap()),
+            )));
+        } else {
+            let target = self.scene.output_ids().find_map(|target| {
+                let ws = layout.workspaces_for(target).find(|ws| ws.id == id)?;
+                Some((target.clone(), ws.index, ws.active))
+            });
+            match target {
+                Some((output, _, true)) => {
+                    self.navigate_output(&output, None);
+                }
+                Some((output, index, false)) => {
+                    let target = WorkspaceTarget::Index(index.try_into().unwrap());
+                    self.focus_other_output(&output, |layout| {
+                        layout.switch_workspace(target, None)
+                    });
+                }
+                None => {}
+            }
+        }
     }
 
     fn operate_workspace(

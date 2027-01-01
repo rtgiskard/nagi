@@ -37,23 +37,49 @@ fn request(action: Operation) -> Option<Request<'static>> {
         state: state(enabled),
     };
     let workspace = |target, transfer| {
-        let (target, index) = match target {
-            WorkspaceTarget::Up => (control::WorkspaceTarget::Up, 0),
-            WorkspaceTarget::Down => (control::WorkspaceTarget::Down, 0),
-            WorkspaceTarget::Index(index) => (control::WorkspaceTarget::Index, index.get() as u64),
-        };
-        Request::Workspace {
-            serial,
-            target: WEnum::Value(target),
-            index_hi: (index >> 32) as u32,
-            index_lo: index as u32,
-            transfer: WEnum::Value(transfer),
-        }
+        let transfer = WEnum::Value(transfer);
+        Some(match target {
+            WorkspaceTarget::Index(i) => Request::WorkspaceIndex {
+                serial,
+                index: u32::try_from(i.get()).ok()?,
+                transfer,
+            },
+            relative => Request::WorkspaceRelative {
+                serial,
+                direction: WEnum::Value(if relative == WorkspaceTarget::Up {
+                    control::VerticalDirection::Up
+                } else {
+                    control::VerticalDirection::Down
+                }),
+                transfer,
+            },
+        })
     };
-    let output = |target: &OutputTarget, transfer| Request::Output {
-        serial,
-        target: target.as_str().to_owned(),
-        transfer: WEnum::Value(transfer),
+    let output = |target: &OutputTarget, transfer| {
+        use control::OutputDirection as D;
+        let transfer = WEnum::Value(transfer);
+        let direction = match target {
+            OutputTarget::Connector(name) => {
+                return Request::OutputNamed {
+                    serial,
+                    connector: name.to_string(),
+                    transfer,
+                };
+            }
+            OutputTarget::Next => D::Next,
+            OutputTarget::Previous => D::Previous,
+            OutputTarget::Direction(d) => match d {
+                FocusDirection::Up => D::Up,
+                FocusDirection::Down => D::Down,
+                FocusDirection::Left => D::Left,
+                FocusDirection::Right => D::Right,
+            },
+        };
+        Request::OutputRelative {
+            serial,
+            direction: WEnum::Value(direction),
+            transfer,
+        }
     };
     Some(match action {
         Operation::Focus(FocusTarget::Direction { direction, wrap }) => {
@@ -76,7 +102,7 @@ fn request(action: Operation) -> Option<Request<'static>> {
         Operation::Focus(FocusTarget::Layer) => Request::SwitchLayer { serial },
         Operation::Focus(FocusTarget::Floating) => Request::CycleFloating { serial },
         Operation::Focus(FocusTarget::Workspace(target)) => {
-            workspace(target, control::Transfer::Focus)
+            workspace(target, control::Transfer::Focus)?
         }
         Operation::Focus(FocusTarget::Output(target)) => {
             output(&target, control::OutputTransfer::Focus)
@@ -98,9 +124,9 @@ fn request(action: Operation) -> Option<Request<'static>> {
         Operation::Column(ColumnOperation::ConsumeOrExpel { right }) => Request::ConsumeOrExpel {
             serial,
             direction: WEnum::Value(if right {
-                Direction::Right
+                control::HorizontalDirection::Right
             } else {
-                Direction::Left
+                control::HorizontalDirection::Left
             }),
         },
         Operation::Column(ColumnOperation::Center) => Request::CenterColumn { serial },
@@ -123,35 +149,22 @@ fn request(action: Operation) -> Option<Request<'static>> {
         ),
 
         Operation::Resize(resize) => {
-            let (kind, value) = match resize {
+            let (axis, change) = match resize {
                 Resize::FullWidth(state) => return Some(set_mode(Mode::FullWidth, state)),
-                Resize::ColumnWidth(ResizeChange::Pixels(n)) => (ResizeKind::WidthPixels, n),
-                Resize::WindowHeight(ResizeChange::Pixels(n)) => (ResizeKind::HeightPixels, n),
-                Resize::ColumnWidth(ResizeChange::Percent(n)) => (ResizeKind::WidthPercent, n),
-                Resize::WindowHeight(ResizeChange::Percent(n)) => (ResizeKind::HeightPercent, n),
-                Resize::ColumnWidth(ResizeChange::PixelsDelta(n)) => {
-                    (ResizeKind::WidthPixelsDelta, n)
-                }
-                Resize::WindowHeight(ResizeChange::PixelsDelta(n)) => {
-                    (ResizeKind::HeightPixelsDelta, n)
-                }
-                Resize::ColumnWidth(ResizeChange::PercentDelta(n)) => {
-                    (ResizeKind::WidthPercentDelta, n)
-                }
-                Resize::WindowHeight(ResizeChange::PercentDelta(n)) => {
-                    (ResizeKind::HeightPercentDelta, n)
-                }
-                Resize::ColumnWidth(ResizeChange::Preset(next)) => {
-                    (ResizeKind::WidthPreset, if next { 1 } else { -1 })
-                }
-                Resize::WindowHeight(ResizeChange::Preset(next)) => {
-                    (ResizeKind::HeightPreset, if next { 1 } else { -1 })
-                }
-                Resize::ColumnWidth(ResizeChange::Reset) => (ResizeKind::ResetWidth, 0),
-                Resize::WindowHeight(ResizeChange::Reset) => (ResizeKind::ResetHeight, 0),
+                Resize::ColumnWidth(c) => (control::ResizeAxis::ColumnWidth, c),
+                Resize::WindowHeight(c) => (control::ResizeAxis::WindowHeight, c),
+            };
+            let (kind, value) = match change {
+                ResizeChange::Pixels(v) => (ResizeKind::Pixels, v),
+                ResizeChange::Percent(v) => (ResizeKind::Percent, v),
+                ResizeChange::PixelsDelta(v) => (ResizeKind::PixelsDelta, v),
+                ResizeChange::PercentDelta(v) => (ResizeKind::PercentDelta, v),
+                ResizeChange::Preset(next) => (ResizeKind::Preset, if next { 1 } else { -1 }),
+                ResizeChange::Reset => (ResizeKind::Reset, 0),
             };
             Request::Resize {
                 serial,
+                axis: WEnum::Value(axis),
                 kind: WEnum::Value(kind),
                 value,
             }
@@ -173,12 +186,16 @@ fn request(action: Operation) -> Option<Request<'static>> {
             selection,
             destination: Destination::Workspace(target),
         }) => match selection {
-            Selection::Window => workspace(target, control::Transfer::Window),
-            Selection::Column => workspace(target, control::Transfer::Column),
+            Selection::Window => workspace(target, control::Transfer::Window)?,
+            Selection::Column => workspace(target, control::Transfer::Column)?,
         },
         Operation::ReorderWorkspace { down } => Request::MoveWorkspace {
             serial,
-            direction: WEnum::Value(if down { Direction::Down } else { Direction::Up }),
+            direction: WEnum::Value(if down {
+                control::VerticalDirection::Down
+            } else {
+                control::VerticalDirection::Up
+            }),
         },
         Operation::Transfer(Transfer::Selection {
             selection,
@@ -283,63 +300,46 @@ mod tests {
 
     #[test]
     fn workspace_requests_preserve_target_and_transfer() {
-        use control::{Transfer, WorkspaceTarget};
+        use control::{Transfer, VerticalDirection};
         let mapped = |name, arg| request(Operation::parse(name, Some(arg), None, None).unwrap());
-        for (command, arg, expected, number, kind) in [
-            (
-                "focus-workspace",
-                "3",
-                WorkspaceTarget::Index,
-                3,
-                Transfer::Focus,
-            ),
-            (
-                "focus-workspace",
-                "down",
-                WorkspaceTarget::Down,
-                0,
-                Transfer::Focus,
-            ),
-            (
-                "move-window-to-workspace",
-                "up",
-                WorkspaceTarget::Up,
-                0,
-                Transfer::Window,
-            ),
-            (
-                "move-column-to-workspace",
-                "3",
-                WorkspaceTarget::Index,
-                3,
-                Transfer::Column,
-            ),
-            #[cfg(target_pointer_width = "64")]
-            (
-                "focus-workspace",
-                "4294967298",
-                WorkspaceTarget::Index,
-                4294967298,
-                Transfer::Focus,
-            ),
-        ] {
-            assert!(matches!(mapped(command, arg), Some(Request::Workspace {
-                target: WEnum::Value(target), index_hi, index_lo, transfer: WEnum::Value(transfer), ..
-            }) if target == expected && transfer == kind && (u64::from(index_hi) << 32 | u64::from(index_lo)) == number));
-        }
+        assert!(matches!(
+            mapped("focus-workspace", "down"),
+            Some(Request::WorkspaceRelative {
+                direction: WEnum::Value(VerticalDirection::Down),
+                transfer: WEnum::Value(Transfer::Focus),
+                ..
+            })
+        ));
+        assert!(matches!(
+            mapped("move-window-to-workspace", "up"),
+            Some(Request::WorkspaceRelative {
+                direction: WEnum::Value(VerticalDirection::Up),
+                transfer: WEnum::Value(Transfer::Window),
+                ..
+            })
+        ));
+        assert!(matches!(
+            mapped("move-column-to-workspace", "4294967295"),
+            Some(Request::WorkspaceIndex {
+                index: u32::MAX,
+                transfer: WEnum::Value(Transfer::Column),
+                ..
+            })
+        ));
+        #[cfg(target_pointer_width = "64")]
+        assert!(mapped("focus-workspace", "4294967296").is_none());
     }
-
     #[test]
     fn workspace_reordering_is_not_a_workspace_transfer() {
         assert!(matches!(
             request(Operation::parse("move-workspace", Some("down"), None, None).unwrap()),
             Some(Request::MoveWorkspace {
-                direction: WEnum::Value(control::Direction::Down),
+                direction: WEnum::Value(control::VerticalDirection::Down),
                 ..
             })
         ));
         assert!(
-            matches!(request(Operation::parse("move-workspace-to-output",Some("DP-2"),None,None).unwrap()),Some(Request::Output{transfer:WEnum::Value(control::OutputTransfer::Workspace),target,..}) if target=="DP-2")
+            matches!(request(Operation::parse("move-workspace-to-output",Some("DP-2"),None,None).unwrap()),Some(Request::OutputNamed{transfer:WEnum::Value(control::OutputTransfer::Workspace),connector,..}) if connector=="DP-2")
         );
     }
 
@@ -383,26 +383,16 @@ mod tests {
     #[test]
     fn resize_keeps_units_sign_and_preset_direction() {
         for (name, arg, expected, amount) in [
-            ("set-column-width", "800", ResizeKind::WidthPixels, 800),
-            (
-                "set-column-width",
-                "+800",
-                ResizeKind::WidthPixelsDelta,
-                800,
-            ),
-            (
-                "set-window-height",
-                "-10%",
-                ResizeKind::HeightPercentDelta,
-                -10,
-            ),
-            ("set-column-width", "previous", ResizeKind::WidthPreset, -1),
-            ("set-window-height", "reset", ResizeKind::ResetHeight, 0),
+            ("set-column-width", "800", ResizeKind::Pixels, 800),
+            ("set-column-width", "+800", ResizeKind::PixelsDelta, 800),
+            ("set-window-height", "-10%", ResizeKind::PercentDelta, -10),
+            ("set-column-width", "previous", ResizeKind::Preset, -1),
+            ("set-window-height", "reset", ResizeKind::Reset, 0),
         ] {
             assert!(matches!(
                 request(Operation::parse(name, Some(arg), None, None).unwrap()),
-                Some(Request::Resize { kind: WEnum::Value(kind), value, .. })
-                    if kind == expected && value == amount
+                Some(Request::Resize { axis:WEnum::Value(axis),kind: WEnum::Value(kind), value, .. })
+                    if kind == expected && value == amount && (axis==control::ResizeAxis::ColumnWidth)==(name=="set-column-width")
             ));
         }
     }
