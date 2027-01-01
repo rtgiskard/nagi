@@ -74,6 +74,35 @@ impl Modes {
     }
 }
 
+impl WindowState {
+    pub(super) fn update_tiled_state(&mut self, tiled: bool) {
+        let surface = self.toplevel();
+        let changed = surface.with_pending_state(|state| {
+            let mut changed = false;
+            for flag in [
+                State::TiledLeft,
+                State::TiledRight,
+                State::TiledTop,
+                State::TiledBottom,
+            ] {
+                changed |= if tiled {
+                    state.states.set(flag)
+                } else {
+                    state.states.unset(flag)
+                };
+            }
+            changed
+        });
+        if changed && let Some(resize) = &self.resize {
+            let latest = resize.latest;
+            surface.with_pending_state(|state| state.size = latest);
+            if let Some(serial) = surface.send_pending_configure() {
+                self.resize.as_mut().unwrap().serial = serial;
+            }
+        }
+    }
+}
+
 impl WindowRegistry {
     pub(crate) fn set_resizing(&mut self, id: WindowId, active: bool) {
         let window = self.windows.get_mut(&id).unwrap();
@@ -183,6 +212,7 @@ impl Nagi {
         }
         let old = window.modes;
         window.modes.change(mode, enable);
+        window.update_tiled_state(!self.scene.layout.is_floating(id) && !window.modes.active());
         if !window.modes.fullscreen {
             window.fullscreen_output = None;
         }

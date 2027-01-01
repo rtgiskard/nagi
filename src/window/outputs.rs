@@ -16,6 +16,7 @@ impl WindowRegistry {
                 // its cover. Moving keyboard focus to another output doesn't.
                 window.restore_mode(size);
             }
+            window.update_tiled_state(!layout.is_floating(id) && !window.modes.active());
         }
     }
 }
