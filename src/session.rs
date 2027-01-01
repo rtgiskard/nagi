@@ -57,10 +57,9 @@ fn target_command(action: &str) -> Command {
 }
 
 fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
-    session_env(command, state);
+    session_env(command, state).env("XDG_CURRENT_DESKTOP", "nagi");
     if state.desktop_session != DesktopSession::AdHoc {
         command
-            .env("XDG_CURRENT_DESKTOP", "nagi")
             .env("XDG_SESSION_DESKTOP", "nagi")
             .env("XDG_SESSION_TYPE", "wayland");
     }

@@ -78,9 +78,11 @@ shortcut launches, not for Nagi itself or benchmarks. Do not set `DISPLAY`,
 `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `XDG_ACTIVATION_TOKEN`,
 `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
 here. Use the `cursor` block for cursor settings.
-In a link:10_desktop.adoc#desktop-login[desktop login], Nagi sets
-`XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP` and `XDG_SESSION_TYPE` after
-applying `environment`. Custom variables are not imported into the session bus.
+After applying `environment`, Nagi sets `XDG_CURRENT_DESKTOP=nagi` for the
+programs it launches, even when nested. Only a
+link:10_desktop.adoc#desktop-login[desktop login] also sets
+`XDG_SESSION_DESKTOP=nagi` and `XDG_SESSION_TYPE=wayland`.
+Custom variables are not imported into the session bus.
 
 Nagi starts the input method first, then each `spawn` in file order, then
 `--command` if supplied. Each `spawn` runs once, even if repeated. The Wayland
