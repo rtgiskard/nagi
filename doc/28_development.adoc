@@ -214,7 +214,10 @@ to start: only built-in clients synchronize their workload with the sampler.
 To drive an existing Wayland compositor, use e.g. `nagi benchmark client
 resize --duration 2s`. This runs just the client, requires presentation
 feedback and reports no server measurements. `idle` and `scroll` require
-the nested compositor.
+the nested compositor. When comparing latency spikes on the same compositor,
+repeat the workloads in reverse order or start a fresh session for each.
+The driver can reclaim buffers from one workload during the next, even after
+all of the first client's windows have closed.
 
 === Choosing a workload
 
@@ -237,10 +240,14 @@ the nested compositor.
   to a whole slot. This measures continuous input, not a single animation:
   a new request can interrupt an animation, and the measurement boundary
   does not wait for it to settle. Compare runs with the same animation settings.
-* `map`: create, configure and map windows repeatedly. Each `latency_us`
-  sample starts after the server processes the previous window's destruction
-  and ends at the new window's first presentation feedback. Inter-response
-  intervals and server totals include the work between windows.
+* `map`: destroy the previous window, wait for a roundtrip, then create,
+  configure and map the next one. Each `latency_us` sample starts after the
+  roundtrip and ends at the new window's first presentation feedback.
+  Processing destruction does not mean its redraw has reached the display.
+  On DRM that redraw can still be in flight, so this serial workload can take
+  two refresh cycles per window. It does not measure opening a window on a
+  settled desktop. Inter-response intervals and server totals include the
+  work between windows.
 
 === Reading the results
 

@@ -326,7 +326,14 @@ pub(super) fn run(
     };
     pool.destroy();
     client.sync()?;
-    measure(&mut client, updates, timing, control)
+    let report = measure(&mut client, updates, timing, control)?;
+    // Large batches flush destroy requests before disconnect. Drain replies
+    // after measuring membership, while the client can still receive them.
+    if !backgrounds.is_empty() {
+        drop(backgrounds);
+        client.sync()?;
+    }
+    Ok(report)
 }
 
 fn measure(
