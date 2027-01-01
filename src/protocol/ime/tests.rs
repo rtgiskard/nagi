@@ -1,5 +1,6 @@
 //! Drive both ends of the Wayland connection without a desktop or a GPU.
 mod candidate;
+mod transactions;
 
 use crate::{config::Config, protocol::ClientState, state::Nagi};
 use smithay::{
@@ -67,6 +68,11 @@ pub(crate) struct Events {
     key_states: Vec<wl_keyboard::KeyState>,
     pub(crate) entered_keys: Option<Vec<u8>>,
     pub(crate) depressed: u32,
+    pub(crate) edits: Vec<Edit>,
+    pub(crate) im_done: u32,
+    pub(crate) grab_modifiers: Option<u32>,
+    grab_keys: Vec<(u32, u32, u32)>,
+    pub(crate) surrounding: Option<String>,
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
     toplevel_states: Vec<u8>,
@@ -99,14 +105,66 @@ ignore!(
     WpFractionalScaleManagerV1,
     XdgWmBase,
     ZwpTextInputManagerV3,
-    ZwpTextInputV3,
     ZwpInputMethodManagerV2,
-    ZwpInputMethodV2,
     ZwpInputPopupSurfaceV2,
-    ZwpInputMethodKeyboardGrabV2,
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1,
 );
+
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::Event as Edit;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::Event as MethodEvent;
+
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for Events {
+    fn event(
+        s: &mut Self,
+        grab: &ZwpInputMethodKeyboardGrabV2,
+        event: wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::Event;
+        match event {
+            Event::Key { serial, key, .. } => {
+                s.grab_keys.push((grab.id().protocol_id(), key, serial))
+            }
+            Event::Modifiers { mods_depressed, .. } => s.grab_modifiers = Some(mods_depressed),
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &ZwpTextInputV3,
+        event: Edit,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if !matches!(event, Edit::Enter { .. } | Edit::Leave { .. }) {
+            s.edits.push(event);
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodV2, ()> for Events {
+    fn event(
+        s: &mut Self,
+        _: &ZwpInputMethodV2,
+        event: MethodEvent,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            MethodEvent::Done => s.im_done += 1,
+            MethodEvent::SurroundingText { text, .. } => s.surrounding = Some(text),
+            _ => (),
+        }
+    }
+}
 
 impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for Events {
     fn event(
@@ -301,6 +359,11 @@ impl Peer {
             &self.queue.handle(),
             (),
         )
+    }
+
+    pub(crate) fn text_input(&self) -> ZwpTextInputV3 {
+        self.bind::<ZwpTextInputManagerV3>()
+            .get_text_input(&self.bind(), &self.queue.handle(), ())
     }
 
     pub(crate) fn input_method(&self) -> (ZwpInputMethodV2, ZwpVirtualKeyboardV1) {
@@ -1428,6 +1491,24 @@ fn delayed_launcher_echo_does_not_type_or_authorize_input_in_the_editor() {
     assert_eq!(app.events.keys, [30, 30]);
 }
 
+#[test]
+fn losing_focus_does_not_claim_a_consumed_press_for_a_future_editor() {
+    use smithay::backend::input::KeyState;
+    let (mut server, mut app, mut ime) = Server::new();
+    let (grab, _) = grabbed_editor(&mut server, &mut app, &mut ime);
+    physical(&mut server, 1, 30, KeyState::Pressed);
+    assert!(server.nagi.set_overview(Some(true)));
+    assert!(!server.nagi.seat.get_keyboard().unwrap().is_focused());
+    grab.release();
+    ime.sync(&mut server);
+    app.events.entered_keys = None;
+    assert!(server.nagi.set_overview(Some(false)));
+    physical(&mut server, 2, 30, KeyState::Released);
+    app.sync(&mut server);
+    assert_eq!(app.events.entered_keys, Some(vec![]));
+    assert!(app.events.keys.is_empty());
+}
+
 fn grabbed_editor(
     server: &mut Server,
     app: &mut Peer,
@@ -1768,16 +1849,25 @@ fn deferred_focus_allows_cleanup_but_no_new_input_to_the_old_layer() {
     surface.commit();
     ime.sync(&mut server);
     assert!(server.nagi.input_trigger.is_some());
+    let text = app.text_input();
+    text.enable();
+    text.commit();
+    app.sync(&mut server);
+    ime.sync(&mut server);
+    let serial = ime.events.im_done;
     // Use one connection to guarantee map -> return ordering within dispatch.
     surface.attach(Some(&ime.buffer()), 0, 0);
     surface.commit();
     keyboard.key(2, 31, 0);
     keyboard.key(3, 30, 1);
+    method.commit_string("revoked".into());
+    method.commit(serial);
     ime.connection.flush().unwrap();
     server.nagi.dispatch_wayland(&mut server.display).unwrap();
     app.sync(&mut server);
     ime.sync(&mut server);
     assert!(server.nagi.focused_window().is_some());
+    assert!(app.events.edits.is_empty());
     assert_eq!(app.events.keys, [31, 31]);
     assert_eq!(app.events.key_states, [Pressed, Released]);
     assert_eq!(ime.events.entered_keys, Some(vec![]));

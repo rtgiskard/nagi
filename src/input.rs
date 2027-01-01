@@ -856,24 +856,7 @@ impl Nagi {
             return;
         };
         if let FilterResult::Forward = result {
-            let grabbed = self.ime_keys.is_some() && ime::grabbed(&keyboard);
-            if let Some(keys) = &mut self.ime_keys
-                && !keys.physical(code, key_state, time, grabbed)
-            {
-                // A grab consumed the press and disappeared before key-up.
-                if changed {
-                    keyboard.advertise_modifier_state(self);
-                }
-                return;
-            }
-            keyboard.input_forward(self, code, key_state, serial, time, changed);
-            if grabbed && !pressed && self.ime_keys.as_ref().unwrap().inherited(code) {
-                keyboard.set_forwarded_key_state(code, KeyState::Pressed);
-            }
-            // A popup grab can change focus while forwarding this key.
-            if pressed && !grabbed {
-                self.keyboard_trigger(&keyboard, serial);
-            }
+            self.forward_physical(&keyboard, code, key_state, serial, time, changed);
         } else if let FilterResult::Intercept(Some((binding, mods))) = result {
             if binding.repeat {
                 self.trigger(binding.clone());

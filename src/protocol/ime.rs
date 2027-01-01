@@ -257,9 +257,17 @@ impl Nagi {
 
 // Smithay pairs text-input enter/leave with wl_keyboard focus and forwards
 // committed state, preedit and text between the two protocol endpoints.
-impl TextInputActivation for Nagi {}
+impl TextInputActivation for Nagi {
+    fn allow_text_input(&self) -> bool {
+        !self.session_lock_active() && self.ime_focus_current()
+    }
+}
 
 impl InputMethodHandler for Nagi {
+    fn keyboard_grab_ended(&mut self) {
+        self.end_ime_grab();
+    }
+
     fn new_popup(&mut self, surface: PopupSurface) {
         if self.scene.set_input_popup(surface) {
             self.input_popup_changed();

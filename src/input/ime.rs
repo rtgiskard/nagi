@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 struct Physical {
     code: Keycode,
     press: u64,
+    expired: bool,
 }
 
 struct Held {
@@ -35,6 +36,7 @@ struct GrabEvent {
     state: KeyState,
     millis: u32,
     press: Option<u64>,
+    revoked: bool,
 }
 
 #[derive(Default)]
@@ -46,8 +48,26 @@ pub(crate) struct ImeKeys {
     modifiers: Option<KeyboardSource>,
 }
 
-pub(super) fn grabbed(keyboard: &KeyboardHandle<Nagi>) -> bool {
+fn grabbed(keyboard: &KeyboardHandle<Nagi>) -> bool {
     keyboard.with_grab(|_, grab| grab.is::<InputMethodKeyboardGrab>()) == Some(true)
+}
+
+// A grab sees physical edges even when the editor sees none. Conversely,
+// coalescing two owners can change the next enter without a wire event.
+struct KeyUpdate {
+    forward: bool,
+    snapshot: Option<KeyState>,
+}
+
+impl KeyUpdate {
+    fn apply(self, keyboard: &KeyboardHandle<Nagi>, code: Keycode, send: impl FnOnce()) {
+        if self.forward {
+            send();
+        }
+        if let Some(state) = self.snapshot {
+            keyboard.set_forwarded_key_state(code, state);
+        }
+    }
 }
 
 impl ImeKeys {
@@ -55,8 +75,31 @@ impl ImeKeys {
         self.held.iter().any(|key| key.code == code)
     }
 
-    pub(super) fn inherited(&self, code: Keycode) -> bool {
+    fn inherited(&self, code: Keycode) -> bool {
         self.held.iter().any(|key| key.code == code && key.enters) || self.active(code).is_some()
+    }
+
+    fn update(
+        &mut self,
+        code: Keycode,
+        state: KeyState,
+        change: impl FnOnce(&mut Self) -> bool,
+    ) -> KeyUpdate {
+        let before = self.inherited(code);
+        let forward = change(self);
+        // Smithay automatically records every forwarded edge for the next enter.
+        let recorded = if forward {
+            state == KeyState::Pressed
+        } else {
+            before
+        };
+        let held = self.inherited(code);
+        let snapshot = (held != recorded).then_some(if held {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        });
+        KeyUpdate { forward, snapshot }
     }
 
     fn active(&self, code: Keycode) -> Option<u64> {
@@ -89,20 +132,51 @@ impl ImeKeys {
         self.held.len() != before && !self.held(code)
     }
 
+    // Never remember only the release of an unclaimed, expired press. Its
+    // eventual echo would start an independent key with no way to close it.
+    fn expire_oldest(&mut self) {
+        let event = self.pending.pop_front().unwrap();
+        if event.state == KeyState::Released || self.held.iter().any(|key| key.press == event.press)
+        {
+            return;
+        }
+        if let Some(key) = self
+            .physical
+            .iter_mut()
+            .find(|key| Some(key.press) == event.press)
+        {
+            key.expired = true;
+        } else if let Some(i) = self
+            .pending
+            .iter()
+            .position(|other| other.press == event.press)
+        {
+            self.pending.remove(i);
+        }
+    }
+
     // Physical input always reaches an active IME. Without it, forward only
     // logical edges, never an orphan release when a grab has gone away.
-    pub(super) fn physical(
+    fn physical(
         &mut self,
         code: Keycode,
         state: KeyState,
         time: InputTime,
         grabbed: bool,
-    ) -> bool {
+    ) -> KeyUpdate {
+        if grabbed && self.pending.len() == 64 {
+            self.expire_oldest();
+        }
         let mut forward = true;
+        let mut track = grabbed;
         let press = if state == KeyState::Pressed {
             self.next_press = self.next_press.wrapping_add(1);
             let press = self.next_press;
-            self.physical.push(Physical { code, press });
+            self.physical.push(Physical {
+                code,
+                press,
+                expired: false,
+            });
             if !grabbed {
                 forward = !self.held(code);
                 self.inherit(code, press);
@@ -113,7 +187,11 @@ impl ImeKeys {
                 .physical
                 .iter()
                 .position(|key| key.code == code)
-                .map(|i| self.physical.swap_remove(i).press);
+                .map(|i| {
+                    let key = self.physical.swap_remove(i);
+                    track &= !key.expired;
+                    key.press
+                });
             forward = false;
             if grabbed {
                 // Only this physical cycle expires. A separate virtual hold of the
@@ -122,6 +200,8 @@ impl ImeKeys {
                     && let Some(key) = self.held.iter_mut().find(|key| key.press == Some(press))
                 {
                     key.enters = false;
+                    // An inherited or echoed hold still has an identifiable owner.
+                    track = true;
                 }
             } else if let Some(press) = press
                 && let Some(i) = self.held.iter().position(|key| key.press == Some(press))
@@ -131,20 +211,22 @@ impl ImeKeys {
             }
             press
         };
-        if grabbed {
-            // Consumed keys have no acknowledgement. Keep only a bounded
-            // burst of wire transitions, with no references to old surfaces.
-            if self.pending.len() == 64 {
-                self.pending.pop_front();
-            }
+        if track {
             self.pending.push_back(GrabEvent {
                 code,
                 state,
                 millis: time.millis(),
                 press,
+                revoked: false,
             });
         }
-        grabbed || forward
+        // Only a grabbed release shared with another owner can disagree
+        // with the physical edge Smithay records for the next focus.
+        let shared = grabbed && state == KeyState::Released && self.inherited(code);
+        KeyUpdate {
+            forward: grabbed || forward,
+            snapshot: shared.then_some(KeyState::Pressed),
+        }
     }
 
     fn forward(
@@ -164,7 +246,7 @@ impl ImeKeys {
             })
             .and_then(|i| self.pending.remove(i));
         let press = match echo {
-            Some(event) if event.press.is_none() => return false,
+            Some(event) if event.revoked || event.press.is_none() => return false,
             Some(event) => event.press,
             None => None,
         };
@@ -219,23 +301,58 @@ impl ImeKeys {
         // right to start a new key in a different editing session.
         for event in &mut self.pending {
             if event.state == KeyState::Pressed {
-                event.press = None;
+                event.revoked = true;
             }
         }
     }
 
-    pub(crate) fn entered(&mut self) {
+    // Focus loss invalidates returns from the old editing session, but does not
+    // make consumed physical presses belong to the next one.
+    pub(crate) fn focus_lost(&mut self) {
         self.invalidate_returns();
         self.modifiers = None;
         self.held.retain(|key| key.enters);
+    }
+
+    pub(crate) fn entered(&mut self) {
+        self.focus_lost();
         for i in 0..self.physical.len() {
-            let Physical { code, press } = self.physical[i];
+            let Physical { code, press, .. } = self.physical[i];
             self.inherit(code, press);
         }
     }
 }
 
 impl Nagi {
+    pub(super) fn forward_physical(
+        &mut self,
+        keyboard: &KeyboardHandle<Self>,
+        code: Keycode,
+        state: KeyState,
+        serial: Serial,
+        time: InputTime,
+        changed: bool,
+    ) {
+        let grabbed = self.ime_keys.is_some() && grabbed(keyboard);
+        let update = match &mut self.ime_keys {
+            Some(keys) => keys.physical(code, state, time, grabbed),
+            None => KeyUpdate {
+                forward: true,
+                snapshot: None,
+            },
+        };
+        if !update.forward && changed {
+            keyboard.advertise_modifier_state(self);
+        }
+        update.apply(keyboard, code, || {
+            keyboard.input_forward(self, code, state, serial, time, changed);
+            // A popup grab can change focus while forwarding this key.
+            if state == KeyState::Pressed && !grabbed {
+                self.keyboard_trigger(keyboard, serial);
+            }
+        });
+    }
+
     pub(crate) fn end_ime_grab(&mut self) {
         if let Some(keys) = &mut self.ime_keys {
             keys.pending.clear();
@@ -279,9 +396,12 @@ impl Nagi {
                 held.source = KeyboardSource::MAIN;
                 continue;
             }
-            let removed = keys.held.swap_remove(i);
-            let code = removed.code;
-            if !keys.held(code) {
+            let code = held.code;
+            let update = keys.update(code, KeyState::Released, |keys| {
+                keys.held.swap_remove(i);
+                !keys.held(code)
+            });
+            update.apply(&keyboard, code, || {
                 keyboard.input_forward_bypassing_grab(
                     self,
                     code,
@@ -290,12 +410,7 @@ impl Nagi {
                     InputTime::now(),
                     false,
                 );
-                if keys.active(code).is_some() {
-                    keyboard.set_forwarded_key_state(code, KeyState::Pressed);
-                }
-            } else if removed.enters && !keys.inherited(code) {
-                keyboard.set_forwarded_key_state(code, KeyState::Released);
-            }
+            });
         }
         // Enter announces the physical mask too. A later physical change may
         // have gone exclusively to the grab, even without a virtual mask.
@@ -308,14 +423,20 @@ impl Nagi {
 
     // Client dispatch postpones wl_keyboard.leave, not revocation of input
     // authority. A live popup can legitimately own focus instead of the root.
-    fn ime_focus_current(&self, keyboard: &KeyboardHandle<Self>) -> bool {
+    pub(crate) fn ime_focus_current(&self) -> bool {
+        let focus = || {
+            self.seat
+                .get_keyboard()
+                .expect("keyboard device")
+                .current_focus()
+        };
         if let Some(grab) = &self.popup_grab {
-            return !grab.has_ended() && keyboard.current_focus() == grab.current_grab();
+            return !grab.has_ended() && focus() == grab.current_grab();
         }
         self.deferred_focus
             .as_ref()
             .is_none_or(|pending| pending.keyboard.is_none())
-            || keyboard.current_focus() == self.keyboard_root_surface()
+            || focus() == self.keyboard_root_surface()
     }
 
     pub(super) fn keyboard_trigger(&mut self, keyboard: &KeyboardHandle<Self>, serial: Serial) {
@@ -341,35 +462,30 @@ impl VirtualKeyboardHandler for Nagi {
             InputEvent::Keyboard { event } => {
                 let device = event.device();
                 let pressed = event.state() == KeyState::Pressed;
-                if !returning(&device) || (pressed && !self.ime_focus_current(&keyboard)) {
+                if !returning(&device)
+                    || (pressed && (!keyboard.is_focused() || !self.ime_focus_current()))
+                {
                     return;
                 }
                 let code = event.key_code();
                 let keys = self.ime_keys.as_mut().unwrap();
-                let inherited = keys.inherited(code);
-                let forward = keys.forward(device.source(), code, event.state(), event.time());
-                let inherit = keys.inherited(code);
-                if !forward {
-                    // Coalescing equal keycodes can change ownership without a wire edge.
-                    if inherited != inherit {
-                        keyboard.set_forwarded_key_state(code, event.state());
+                let update = keys.update(code, event.state(), |keys| {
+                    keys.forward(device.source(), code, event.state(), event.time())
+                });
+                update.apply(&keyboard, code, || {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    keyboard.input_forward_bypassing_grab(
+                        self,
+                        code,
+                        event.state(),
+                        serial,
+                        event.time(),
+                        false,
+                    );
+                    if pressed {
+                        self.keyboard_trigger(&keyboard, serial);
                     }
-                    return;
-                }
-                let serial = SERIAL_COUNTER.next_serial();
-                keyboard.input_forward_bypassing_grab(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    event.time(),
-                    false,
-                );
-                if pressed {
-                    self.keyboard_trigger(&keyboard, serial);
-                } else if inherit {
-                    keyboard.set_forwarded_key_state(code, KeyState::Pressed);
-                }
+                });
             }
             InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {
                 mods_depressed,
@@ -377,7 +493,7 @@ impl VirtualKeyboardHandler for Nagi {
                 mods_locked,
                 group,
                 device,
-            }) if returning(&device) && self.ime_focus_current(&keyboard) => {
+            }) if returning(&device) && self.ime_focus_current() => {
                 // A virtual mask belongs to the editor, not physical XKB.
                 if let Some(focus) = keyboard.current_focus() {
                     self.ime_keys.as_mut().unwrap().modifiers = Some(device.source());
@@ -432,6 +548,98 @@ mod tests {
         keys.physical(code, KeyState::Released, time(3), true);
         assert!(!keys.forward(source, code, KeyState::Released, time(3)));
         assert!(keys.forward(source, code, KeyState::Released, time(4)));
+    }
+
+    #[test]
+    fn newest_matching_edge_wins_even_if_an_old_focus_used_the_same_millisecond() {
+        use KeyState::{Pressed, Released};
+        let mut keys = ImeKeys::default();
+        let source = KeyboardSource::new_auxiliary();
+        let code = Keycode::from(38u32);
+        let time = InputTime::from_millis(17);
+        keys.physical(code, Pressed, time, true);
+        keys.physical(code, Released, time, true);
+        keys.entered();
+        keys.physical(code, Pressed, time, true);
+        assert!(keys.forward(source, code, Pressed, time));
+        assert!(!keys.forward(source, code, Pressed, time));
+        assert!(!keys.forward(source, code, Released, time));
+        keys.physical(code, Released, time, true);
+        assert!(keys.forward(source, code, Released, time));
+    }
+
+    #[test]
+    fn stale_returns_are_identifiable_only_inside_the_wire_history() {
+        use KeyState::{Pressed, Released};
+        let source = KeyboardSource::new_auxiliary();
+        let code = Keycode::from(38u32);
+        let time = InputTime::from_millis;
+        for edges in [64, 65] {
+            let mut keys = ImeKeys::default();
+            for t in 0..edges {
+                let key = if t < 2 { code } else { Keycode::from(39u32) };
+                keys.physical(
+                    key,
+                    if t % 2 == 0 { Pressed } else { Released },
+                    time(t),
+                    true,
+                );
+            }
+            keys.entered();
+            // An evicted press is indistinguishable from independent input.
+            assert_eq!(keys.forward(source, code, Pressed, time(0)), edges == 65);
+            assert_eq!(keys.forward(source, code, Released, time(1)), edges == 65);
+            assert!(!keys.inherited(code));
+        }
+    }
+
+    #[test]
+    fn evicting_an_inherited_press_keeps_its_release_paired_across_repress() {
+        use KeyState::{Pressed, Released};
+        let mut keys = ImeKeys::default();
+        let source = KeyboardSource::new_auxiliary();
+        let code = Keycode::from(38u32);
+        let time = InputTime::from_millis;
+        keys.physical(code, Pressed, time(0), true);
+        keys.entered();
+        for t in 1..=62 {
+            keys.physical(
+                Keycode::from(39u32),
+                if t % 2 == 1 { Pressed } else { Released },
+                time(t),
+                true,
+            );
+        }
+        keys.physical(code, Released, time(63), true);
+        // The old press falls outside the window, but its release is recent.
+        keys.physical(Keycode::from(39u32), Pressed, time(64), true);
+        assert!(keys.take_pending_release(code));
+        keys.physical(code, Pressed, time(65), true);
+        assert!(keys.forward(source, code, Pressed, time(65)));
+        assert!(!keys.forward(source, code, Released, time(63)));
+        assert!(keys.inherited(code));
+    }
+
+    #[test]
+    fn an_unclaimed_long_press_can_expire_before_the_physical_release() {
+        use KeyState::{Pressed, Released};
+        let mut keys = ImeKeys::default();
+        let source = KeyboardSource::new_auxiliary();
+        let code = Keycode::from(38u32);
+        let time = InputTime::from_millis;
+        keys.physical(code, Pressed, time(0), true);
+        for t in 1..=64 {
+            keys.physical(
+                Keycode::from(39u32),
+                if t % 2 == 1 { Pressed } else { Released },
+                time(t),
+                true,
+            );
+        }
+        keys.physical(code, Released, time(65), true);
+        assert!(keys.forward(source, code, Pressed, time(0)));
+        assert!(keys.forward(source, code, Released, time(65)));
+        assert!(!keys.inherited(code));
     }
 
     #[test]

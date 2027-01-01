@@ -84,7 +84,11 @@ impl SeatHandler for Nagi {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         self.client_input_focus(focused);
         if let Some(keys) = &mut self.ime_keys {
-            keys.entered();
+            if focused.is_some() {
+                keys.entered();
+            } else {
+                keys.focus_lost();
+            }
         }
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
         self.selections.focus(&self.display_handle, seat, client);

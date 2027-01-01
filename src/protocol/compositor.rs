@@ -21,8 +21,8 @@ use smithay::{
             is_sync_subsurface, with_states,
         },
         input_method::{
-            INPUT_POPUP_SURFACE_ROLE, InputMethodKeyboardUserData, InputMethodPopupSurfaceUserData,
-            InputMethodSeat, InputMethodUserData,
+            INPUT_POPUP_SURFACE_ROLE, InputMethodPopupSurfaceUserData, InputMethodSeat,
+            InputMethodUserData,
         },
         seat::CURSOR_IMAGE_ROLE,
         selection::data_device::DND_ICON_ROLE,
@@ -130,17 +130,9 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
                 let child = data.surface();
                 get_parent(child).map(|parent| (child, parent))
             });
-        // Both the method and its child can end a grab. A superseded or
-        // unavailable object owns nothing, even on the same connection.
-        let had_grab = ((data as &dyn Any).is::<InputMethodKeyboardUserData<Self>>()
-            || (data as &dyn Any).is::<InputMethodUserData<Self>>())
-            && state.seat.input_method().keyboard_grabbed();
         data.destroyed(state, client, resource);
         if (data as &dyn Any).is::<ExtLockSurfaceUserData>() {
             state.lock_role_destroyed();
-        }
-        if had_grab && !state.seat.input_method().keyboard_grabbed() {
-            state.end_ime_grab();
         }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
             state.selection_source_destroyed(source.id());

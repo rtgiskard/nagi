@@ -477,6 +477,19 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     root.commit();
     peer.sync(&mut server);
     server.nagi.refresh_session_lock();
+    let text = peer.text_input();
+    peer.sync(&mut server);
+    let before = peer.events.im_done;
+    text.enable();
+    text.set_surrounding_text("locker".into(), 6, 6);
+    text.commit();
+    peer.sync(&mut server);
+    assert_eq!(peer.events.im_done, before);
+    assert!(peer.events.surrounding.is_none());
+    method.commit_string("desktop".into());
+    method.commit(peer.events.im_done);
+    peer.sync(&mut server);
+    assert!(peer.events.edits.is_empty());
     for state in [KeyState::Pressed, KeyState::Released] {
         server.nagi.lock_key(code, state, InputTime::now());
     }
@@ -492,6 +505,19 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     assert_eq!(peer.events.entered_keys, Some(Vec::new()));
     assert_eq!(peer.events.keys, [30, 30]);
     assert!(app.events.keys.is_empty());
+    // A new grab receives an initial snapshot even without a physical edge.
+    let shift = Keycode::from(50u32);
+    server
+        .nagi
+        .lock_key(shift, KeyState::Pressed, InputTime::now());
+    peer.events.grab_modifiers = None;
+    method.grab_keyboard(&q, ());
+    peer.sync(&mut server);
+    assert_ne!(peer.events.depressed, 0);
+    assert_eq!(peer.events.grab_modifiers, Some(0));
+    server
+        .nagi
+        .lock_key(shift, KeyState::Released, InputTime::now());
     role.destroy();
     peer.sync(&mut server);
     // A nested redraw or resize can run before the next dispatch boundary.
@@ -520,4 +546,11 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     lock.unlock_and_destroy();
     peer.sync(&mut server);
     assert_eq!(server.nagi.focused_window(), Some(editor));
+    let desktop = app.text_input();
+    desktop.enable();
+    desktop.set_surrounding_text("editor".into(), 6, 6);
+    desktop.commit();
+    app.sync(&mut server);
+    peer.sync(&mut server);
+    assert_eq!(peer.events.surrounding.as_deref(), Some("editor"));
 }

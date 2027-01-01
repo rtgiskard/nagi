@@ -116,7 +116,8 @@ The trusted input method can also send independent virtual keys to the
 current focus. When returning unhandled keys, preserve the original key
 code, press or release state and millisecond timestamp. Nagi uses this
 combination to reject late presses after a focus change or suspension,
-tracking up to 64 unmatched events per keyboard grab. A matching release
+tracking up to 64 unmatched events per keyboard grab. When an unclaimed
+press expires, its matching release expires with it. A matching release
 can still end a press inherited by the new focus. The virtual keyboard
 protocol carries no focus serial. A reply with a new timestamp or one no
 longer tracked cannot reliably be distinguished from new input.
@@ -126,7 +127,15 @@ editor's held keys and modifier mask. Changing focus instead transfers the
 keys still held for the next editor. For example, while the input method
 is processing a physical key release, the current editor may still see the
 key as down, but the next editor does not inherit it unless another source
-holds it. Ending the grab discards presses that never reached an editor.
+holds it. Ending or replacing the grab discards presses that never reached
+an editor. Virtual presses sent without keyboard focus are not carried into
+the next editor.
+
+Text edits belong to one activation of the editor. Moving the caret can
+advance the protocol serial without cancelling an edit. Switching editors
+or enabling text input again starts a new activation and discards unfinished
+edits. While the session is locked, the desktop input method cannot receive
+surrounding text from the locker or submit edits to it.
 
 == Keyboard shortcuts
 
