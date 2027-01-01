@@ -223,6 +223,25 @@ report `applied: false`.
 |Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
 
+=== Mouse movement and resizing
+
+Hold Super and press the left mouse button on a window to move it. A short
+movement only focuses the window; movement past the drag threshold starts an
+interactive move. Tiled windows remain tiled and show an insertion marker for
+the target column or row. Floating windows keep their floating placement.
+Release the button to commit the new placement.
+
+Hold Super and press the right mouse button to resize. On tiled windows the
+left and right edges resize the column, while the top and bottom edges resize
+the selected row. Normal columns can give even a single window a partial
+height; tabbed columns always use the full column height. Client minimum and
+maximum sizes remain authoritative during the drag.
+
+A tiled client receives the Wayland tiled state. Applications such as foot may
+still choose their own size when floating; set `resize-keep-grid=no` in foot if
+font changes should keep the outer floating window size instead of preserving
+its terminal grid.
+
 === Games, virtual machines and remote desktops
 
 A focused application can lock the pointer in place or confine it to a
