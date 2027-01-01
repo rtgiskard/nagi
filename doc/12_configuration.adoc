@@ -249,13 +249,13 @@ layers {
     }
     rule {
         match namespace="^launcher$"
-        focus-on-type-in-overview #true
+        focus-on-type-in-overview
         corner-radius 10
         shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
-        background-effect { blur #true; xray #true; noise 0.03; saturation 1.2; }
+        background-effect { blur; xray; noise 0.03; saturation 1.2; }
     }
     rule { match namespace="^notifications$"; block-out-from "capture"; }
-    rule { match namespace="^wallpaper$"; place-within-backdrop #true; }
+    rule { match namespace="^wallpaper$"; place-within-backdrop; }
 }
 ----
 
@@ -278,10 +278,12 @@ client margins count toward the shadow bounds.
 
 In `background-effect`, omit `blur` to follow the
 link:10_desktop.adoc#background-blur[client's blur request]. `blur #false`
-suppresses it. `blur #true` also blurs surfaces without a requested region,
-using the whole surface in that case. Effects are subject to renderer support and the output blur budget. Excess xray effects are skipped when the xray replay budget is exhausted. The following options modify an active blur:
+suppresses it. `blur` also blurs surfaces without a requested region, using the
+whole surface in that case. Effects are subject to renderer support and the
+output blur budget. Excess xray effects are skipped when the xray replay budget
+is exhausted. The following options modify an active blur:
 
-* `xray #true` samples background-layer surfaces behind the target instead of
+* `xray` samples background-layer surfaces behind the target instead of
   intervening application windows and panels. Use it for launcher, dock, or
   other overlays that intentionally need to see through application windows;
   ordinary translucent panels should use blur without xray.
@@ -307,11 +309,11 @@ Capture restrictions accumulate. To exempt a client, use `exclude` in every
 rule that would otherwise mask it; a later rule cannot cancel protection.
 A namespace is not authenticated; this rule is not access control.
 
-`place-within-backdrop #true` puts a background surface that ignores exclusive
+`place-within-backdrop` puts a background surface that ignores exclusive
 zones (zone −1) behind other backgrounds, including in the overview. It no
 longer receives input. Other layers and zones are unaffected.
 
-`focus-on-type-in-overview #true` lets the first unbound printable key in the
+`focus-on-type-in-overview` lets the first unbound printable key in the
 overview focus the topmost eligible launcher and reach it as input. The
 launcher must already be mapped on the active output and request `on-demand`
 keyboard interaction. A new match above it does not interrupt an edit, even
@@ -383,7 +385,7 @@ windows {
     rule {
         match app-id="^foot$"
         open {
-            floating #true
+            floating
             width 900
             height 640
             tags "terminal" "work"
@@ -391,11 +393,12 @@ windows {
             output "DP-1"
         }
     }
-    rule { match app-id="^mpv$"; open { fullscreen #true; } }
+    rule { match app-id="^mpv$"; open { fullscreen; } }
 }
 ----
 
-`floating`, `maximized` and `fullscreen` accept `#true` or `#false`.
+`floating`, `maximized` and `fullscreen` are enabled by writing the option
+name alone, or disabled with `#false`.
 `width` and `height` are positive logical pixels, subject to layout and client
 limits. `workspace` is a one-based index. Unreachable indices leave the current
 workspace selected. `output` names a connector, ignoring ASCII case. It does

@@ -197,6 +197,7 @@ impl OutputFrameState {
 struct Overlap {
     epoch: bool,
     queued: bool,
+    departing: bool,
     origin: Point<i32, Physical>,
     scale: f64,
     clip: Rectangle<i32, Physical>,
@@ -975,6 +976,9 @@ impl Scene {
             let Some(item) = state.frame.synced.get(&id) else {
                 return false;
             };
+            if item.departing {
+                return false;
+            }
             if !enabled(&state.output) {
                 return false;
             }
@@ -1353,6 +1357,7 @@ impl Scene {
             let overlap = Overlap {
                 epoch,
                 queued: false,
+                departing: item.departing,
                 origin: item.origin,
                 scale: item.scale,
                 clip: item.clip(bounds).unwrap_or(bounds),
