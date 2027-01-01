@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use smithay::wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd};
 use smithay::{
     backend::{
         allocator::gbm::GbmDevice,
@@ -339,6 +340,24 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         device,
         gbm,
     });
+    let import_device = state
+        .direct()
+        .active
+        .as_ref()
+        .expect("active DRM backend")
+        .device
+        .device_fd()
+        .clone();
+    if supports_syncobj_eventfd(&import_device) {
+        if let Some(syncobj) = state.drm_syncobj_state.as_mut() {
+            syncobj.close_device().update_device(import_device);
+        } else {
+            state.drm_syncobj_state = Some(DrmSyncobjState::new::<Nagi>(
+                &state.display_handle,
+                import_device,
+            ));
+        }
+    }
     state.update_monitor(Probe::Startup)?;
     if state
         .direct()

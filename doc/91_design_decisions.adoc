@@ -245,7 +245,13 @@ window ID. Render only that mapping's trees, never a crop of the desktop.
 Both shared-memory readback and DMA-BUF blits use the same filtered image.
 The intermediate texture keeps a client target separate from surfaces being
 sampled and allows multiple output requests to share composition. Use only
-importable, renderable modifiers and implicit DMA-BUF synchronization.
+importable and renderable modifiers. On DRM devices that support
+`syncobj_eventfd`, Nagi exposes `linux-drm-syncobj-v1` and blocks surface
+transactions on acquire points before applying them. The renderer and DRM
+backend retain imported buffers until their references are gone. A DRM device
+reinitialization updates the existing syncobj import device instead of creating
+a second global; other paths fall back to the driver's implicit DMA-BUF
+synchronization.
 
 * A frame callback grants the client another drawing opportunity. Limit it
   to once per eligible surface per output refresh cycle, including client

@@ -16,9 +16,10 @@ use smithay::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, SUBSURFACE_ROLE,
-            SubsurfaceUserData, SurfaceAttributes, add_destruction_hook, get_parent, get_role,
-            is_sync_subsurface, with_states,
+            Blocker, BlockerState, CompositorClientState, CompositorHandler, CompositorState,
+            SUBSURFACE_ROLE, SubsurfaceUserData, SurfaceAttributes, add_blocker,
+            add_destruction_hook, add_pre_commit_hook, get_parent, get_role, is_sync_subsurface,
+            with_states,
         },
         input_method::INPUT_POPUP_SURFACE_ROLE,
         seat::CURSOR_IMAGE_ROLE,
@@ -27,6 +28,12 @@ use smithay::{
         shell::{wlr_layer::LAYER_SURFACE_ROLE, xdg::XDG_POPUP_ROLE},
         shm::{ShmHandler, ShmState},
     },
+};
+
+use smithay::reexports::calloop::Interest;
+use smithay::wayland::{
+    dmabuf::get_dmabuf,
+    drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler},
 };
 
 use crate::{
@@ -162,6 +169,20 @@ fn clip_opaque_region(surface: &WlSurface) {
     });
 }
 
+impl DrmSyncobjHandler for Nagi {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.drm_syncobj_state.as_mut()
+    }
+}
+
+struct CancelledBlocker;
+
+impl Blocker for CancelledBlocker {
+    fn state(&self) -> BlockerState {
+        BlockerState::Cancelled
+    }
+}
+
 impl CompositorHandler for Nagi {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
@@ -169,6 +190,98 @@ impl CompositorHandler for Nagi {
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         super::client_compositor_state(client)
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            if state.drm_syncobj_state.is_none() {
+                return;
+            }
+            let acquire_point = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone()
+            });
+            let Some(dmabuf) = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .pending()
+                    .buffer
+                    .as_ref()
+                    .and_then(|assignment| match assignment {
+                        smithay::wayland::compositor::BufferAssignment::NewBuffer(buffer) => {
+                            get_dmabuf(buffer).ok().cloned()
+                        }
+                        _ => None,
+                    })
+            }) else {
+                return;
+            };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            let surface_id = surface.id().protocol_id();
+            macro_rules! register_source {
+                ($source:expr, $blocker:expr, $kind:literal) => {{
+                    state.next_drm_syncobj_source = state.next_drm_syncobj_source.wrapping_add(1);
+                    let source_id = state.next_drm_syncobj_source;
+                    let token = state.events.insert_source($source, move |_, _, state| {
+                        state.drm_syncobj_sources.entry(surface_id).and_modify(|sources| {
+                            sources.retain(|(id, _)| *id != source_id);
+                        });
+                        let display = state.display_handle.clone();
+                        state
+                            .client_compositor_state(&client)
+                            .blocker_cleared(state, &display);
+                        Ok(())
+                    });
+                    match token {
+                        Ok(token) => {
+                            state
+                                .drm_syncobj_sources
+                                .entry(surface_id)
+                                .or_default()
+                                .push((source_id, token));
+                            add_blocker(surface, $blocker);
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "nagi: surface {surface_id}: failed to register {} acquire source: {error}",
+                                $kind
+                            );
+                            add_blocker(surface, CancelledBlocker);
+                        }
+                    }
+                }};
+            }
+            if let Some((blocker, source)) = acquire_point
+                .as_ref()
+                .and_then(|point| point.generate_blocker().ok())
+            {
+                register_source!(source, blocker, "DRM syncobj");
+            } else if acquire_point.is_none()
+                && let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ)
+            {
+                register_source!(source, blocker, "DMA-BUF");
+            } else if acquire_point.is_some() {
+                eprintln!(
+                    "nagi: surface {surface_id}: failed to create DRM syncobj acquire blocker"
+                );
+                add_blocker(surface, CancelledBlocker);
+            }
+        });
+        add_destruction_hook::<Self, _>(surface, |state, surface| {
+            let surface_id = surface.id().protocol_id();
+            if let Some(sources) = state.drm_syncobj_sources.remove(&surface_id) {
+                for (_, token) in sources {
+                    state.events.remove(token);
+                }
+            }
+        });
     }
 
     fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
