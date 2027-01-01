@@ -163,6 +163,14 @@ pub(super) fn request(action: Action) -> Option<Request<'static>> {
     })
 }
 
+pub(super) fn reload() -> Result<bool> {
+    send(Request::Reload { serial: SERIAL })
+}
+
+pub(super) fn quit() -> Result<bool> {
+    send(Request::Quit { serial: SERIAL })
+}
+
 pub(super) fn send(request: Request<'_>) -> Result<bool> {
     let (mut client, mut queue) = Client::connect(Capability::Control, None)?;
     let control = client.shell().control(&queue.handle(), ());

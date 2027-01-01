@@ -15,12 +15,11 @@ Backend and hardware failures still stop startup.
 
 === Reloading a running session
 
-Send `SIGHUP` to the compositor process (replace `NAGI_PID` with that
-instance's PID) to parse and validate the active file again:
+Run the compositor IPC command to parse and validate the active file again:
 
 [source,sh]
 ----
-kill -HUP "$NAGI_PID"
+nagi msg reload
 ----
 
 Reload is transactional: a parse, XKB or output-probe failure is reported and

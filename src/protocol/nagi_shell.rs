@@ -1058,6 +1058,17 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                     .map(|state| Action::SetOverview(enabled(state))),
             ),
             Request::Quit { serial } => (serial, Some(Action::Quit)),
+            Request::Reload { serial } => {
+                let status = match crate::reload::apply(state) {
+                    Ok(()) => Status::Applied,
+                    Err(error) => {
+                        eprintln!("nagi: configuration reload rejected: {error}");
+                        Status::Rejected
+                    }
+                };
+                control.result(serial, status);
+                return;
+            }
             Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
                     if sub.control.as_ref() == Some(control) {

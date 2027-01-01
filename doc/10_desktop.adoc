@@ -38,7 +38,7 @@ Outputs refresh independently. See <<multiple-outputs,using several outputs>>
 for navigation and window placement.
 
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs. To end the session,
-run `nagi msg action quit` or press `Ctrl+Alt+Backspace` on a direct VT.
+run `nagi msg quit` or press `Ctrl+Alt+Backspace` on a direct VT.
 Closing the client does not end the session.
 
 [[desktop-login]]

@@ -11,6 +11,8 @@ const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
+       nagi msg reload
+       nagi msg quit
 
 Actions:
   focus-window                                    up|down [--wrap] or ID|previous|urgent
@@ -30,7 +32,6 @@ Actions:
   move-window-to-output | move-column-to-output | move-workspace-to-output
                                                   NAME|left|right|up|down|next|previous
   set-overview                                    on|off|toggle
-  quit
 
 Examples:
   nagi msg action focus-window down --wrap
@@ -81,6 +82,9 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         Some("action") => {
             let name = args.next().ok_or_else(invalid)?;
             let name = name.to_str().ok_or_else(invalid)?;
+            if name == "quit" {
+                return Err(invalid());
+            }
             let arg_value = args.next();
             let arg = match arg_value.as_deref() {
                 Some(v) if v == "--json" => {
@@ -114,6 +118,18 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
             let request = control::request(action).ok_or("action is not supported by Wayland")?;
             let applied = control::send(request)?;
             print_response(&json!({"applied": applied}), json_out)
+        }
+        Some("reload") => {
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            print_response(&json!({"applied": control::reload()?}), false)
+        }
+        Some("quit") => {
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            print_response(&json!({"applied": control::quit()?}), false)
         }
         Some("event-stream") => {
             for arg in args {

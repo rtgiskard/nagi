@@ -361,6 +361,12 @@
       <arg name="serial" type="uint"/>
       <arg name="state" type="uint" enum="state"/>
     </request>
+    <request name="reload">
+      <description summary="reload and apply the active configuration">
+        The result reports whether parsing, validation and application succeeded.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
     <request name="quit">
       <description summary="request an orderly compositor exit">
         The result is sent before the compositor stops. The request is not

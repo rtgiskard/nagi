@@ -5,7 +5,7 @@ pub(crate) mod xwayland;
 
 use crate::{Nagi, Result, backend, config, finish_dispatch, session_env, stop};
 use signal_hook::{
-    consts::{SIGHUP, SIGINT, SIGTERM},
+    consts::{SIGINT, SIGTERM},
     low_level::{pipe, unregister},
 };
 use smithay::reexports::{
@@ -19,7 +19,6 @@ use smithay::reexports::{
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    io::Read,
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::UnixStream,
@@ -70,8 +69,7 @@ fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
 }
 
-// Startup and its trusted input method keep the same environment even if
-// SIGHUP replaces the one used for subsequent shortcut launches.
+// Startup and its trusted input method keep the startup environment.
 pub(crate) type Environment = Rc<BTreeMap<String, String>>;
 
 fn application_env<'a>(
@@ -139,7 +137,7 @@ struct PendingStartup {
 struct Session {
     children: Vec<Weak<OwnedFd>>,
     pending: Option<PendingStartup>,
-    signals: [signal_hook::SigId; 3],
+    signals: [signal_hook::SigId; 2],
 }
 
 impl Session {
@@ -153,33 +151,9 @@ impl Session {
                 Ok(PostAction::Disable)
             },
         )?;
-        let (reload_read, reload_write) = UnixStream::pair()?;
         let term = pipe::register(SIGTERM, write.try_clone()?)?;
         let interrupt = pipe::register(SIGINT, write).inspect_err(|_| {
             unregister(term);
-        })?;
-        state
-            .events
-            .insert_source(
-                Generic::new(reload_read, Interest::READ, Mode::Level),
-                |_, stream, state| {
-                    let mut signal = [0; 64];
-                    if (&**stream).read(&mut signal)? == 0 {
-                        return Ok(PostAction::Remove);
-                    }
-                    if let Err(error) = crate::reload::apply(state) {
-                        eprintln!("nagi: configuration reload rejected: {error}");
-                    }
-                    Ok(PostAction::Continue)
-                },
-            )
-            .inspect_err(|_| {
-                unregister(term);
-                unregister(interrupt);
-            })?;
-        let reload = pipe::register(SIGHUP, reload_write).inspect_err(|_| {
-            unregister(term);
-            unregister(interrupt);
         })?;
         Ok(Self {
             children: Vec::new(),
@@ -188,7 +162,7 @@ impl Session {
                 command,
                 environment: state.environment.clone(),
             }),
-            signals: [term, interrupt, reload],
+            signals: [term, interrupt],
         })
     }
 
