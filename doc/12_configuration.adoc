@@ -7,7 +7,11 @@
 Nagi reads `$XDG_CONFIG_HOME/nagi/config.kdl` at startup. If
 `XDG_CONFIG_HOME` is unset, empty or relative, it uses
 `~/.config/nagi/config.kdl`. A missing file uses the defaults. An unreadable
-or invalid file stops startup.
+or invalid file stops normal startup. With `--session`, a read, parse or XKB
+error instead starts Nagi with the built-in defaults. No startup commands from
+the rejected file run. If `foot` is installed, a terminal runs `nagi validate`
+and leaves a shell open for repairs. Fix the file, validate it and log in again.
+Backend and hardware failures still stop startup.
 
 === Reloading a running session
 
@@ -20,8 +24,9 @@ kill -HUP "$NAGI_PID"
 ----
 
 Reload is transactional: a parse, XKB or output-probe failure is reported and
-leaves the active configuration unchanged. Successful reloads update keyboard
-shortcuts and repeat settings, layout and overview styling, cursor appearance,
+leaves the active configuration unchanged, even with `--session`.
+Successful reloads update keyboard shortcuts and repeat settings, layout and
+overview styling, cursor appearance,
 environment values used by future shortcut launches, and the reloadable input
 device properties and output rules. Existing windows keep the opening window
 policy they were created with. If the compiled keymap is unchanged, reloading

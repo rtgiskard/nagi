@@ -103,12 +103,52 @@ fn invalid(message: &str) -> ExitCode {
 }
 
 fn run(command: Option<Command>, desktop_session: bool) -> Result<()> {
-    let (mut events, mut state, config) = init()?;
+    let (mut events, mut state, config) = if desktop_session {
+        init_session()?
+    } else {
+        init()?
+    };
     session::run(&mut events, &mut state, config, command, desktop_session)
 }
 
 fn init() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {
-    let mut config = config::Config::load()?;
+    init_with_config(config::Config::load()?)
+}
+
+fn init_session() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {
+    use smithay::input::keyboard::Error as KeyboardError;
+
+    // Keyboard creation already compiles the keymap. Only retry a rejected
+    // map, with a fresh event loop so the first display listener is gone.
+    let error = match config::Config::load() {
+        Ok(config) => match init_with_config(config) {
+            Err(e) if matches!(e.downcast_ref(), Some(KeyboardError::BadKeymap)) => e,
+            result => return result,
+        },
+        Err(error) => error,
+    };
+    eprintln!("nagi: configuration rejected; using defaults: {error}");
+    // Show diagnostics in the terminal, not in argv (which may be public
+    // and has a size limit). Never execute a partially decoded startup list.
+    let mut config = config::Config::default();
+    config.startup.programs.push(vec![
+        "foot".into(),
+        "--title".into(),
+        "Nagi configuration error".into(),
+        "sh".into(),
+        "-c".into(),
+        r#"echo 'Nagi started with built-in defaults.'
+nagi validate
+echo 'Fix the configuration, run nagi validate, then log in again.'
+exec "${SHELL:-sh}" -i"#
+            .into(),
+    ]);
+    init_with_config(config)
+}
+
+fn init_with_config(
+    mut config: config::Config,
+) -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConfig)> {
     let mut event_loop = EventLoop::try_new()?;
     let mut state = Nagi::new(&mut event_loop, Display::new()?, &mut config)?;
     state.scene.layout.options = std::mem::take(&mut config.layout);
