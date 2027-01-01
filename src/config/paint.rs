@@ -30,7 +30,7 @@ pub(super) struct Defaults {
 }
 
 pub(super) static DEFAULTS: std::sync::LazyLock<Defaults> = std::sync::LazyLock::new(|| {
-    let palette = kdl::KdlDocument::parse_v2(include_str!("../../resources/paints.kdl"))
+    let palette = kdl::KdlDocument::parse_v2(include_str!("../../resources/config/paints.kdl"))
         .expect("valid built-in palette");
     let paint = |name: &str| {
         Setting::new(palette.get(name).expect("built-in paint"))
