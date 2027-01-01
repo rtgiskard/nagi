@@ -237,6 +237,7 @@ impl SessionLockHandler for Nagi {
         self.block_input();
         self.session_lock = SessionLock::default();
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
+        self.sync_ime_modifiers();
         self.invalidate_pointer();
         self.request_redraw();
     }

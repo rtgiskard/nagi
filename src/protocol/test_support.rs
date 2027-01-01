@@ -66,6 +66,7 @@ pub(crate) struct Events {
     pub(crate) edits: Vec<Edit>,
     pub(crate) im_done: u32,
     pub(crate) grab_modifiers: Option<u32>,
+    pub(crate) grab_locked: Option<u32>,
     pub(crate) grab_repeats: Vec<(u32, i32, i32)>,
     pub(super) rectangles: Vec<(i32, i32, i32, i32)>,
     pub(super) grab_keys: Vec<(u32, u32, u32)>,
@@ -146,7 +147,14 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for Events {
             Event::Key { serial, key, .. } => {
                 s.grab_keys.push((grab.id().protocol_id(), key, serial))
             }
-            Event::Modifiers { mods_depressed, .. } => s.grab_modifiers = Some(mods_depressed),
+            Event::Modifiers {
+                mods_depressed,
+                mods_locked,
+                ..
+            } => {
+                s.grab_modifiers = Some(mods_depressed);
+                s.grab_locked = Some(mods_locked);
+            }
             Event::RepeatInfo { rate, delay } => {
                 s.grab_repeats.push((grab.id().protocol_id(), rate, delay))
             }

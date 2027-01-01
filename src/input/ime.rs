@@ -47,8 +47,8 @@ pub(crate) struct ImeKeys {
     held: Vec<Held>,
     pending: VecDeque<GrabEvent>,
     modifiers: Option<KeyboardSource>,
-    // At most one outstanding rejected press per live device and key.
-    rejected: Vec<(KeyboardSource, Keycode)>,
+    // Device presses rejected or retired locally may still produce a wire up.
+    retired: Vec<(KeyboardSource, Keycode)>,
 }
 
 fn grabbed(keyboard: &KeyboardHandle<Nagi>) -> bool {
@@ -239,7 +239,7 @@ impl ImeKeys {
         state: KeyState,
         time: InputTime,
     ) -> bool {
-        let rejected = self.take_rejected(source, code);
+        let retired = self.take_retired(source, code);
         // Prefer the latest transition on a timestamp collision. A recognized
         // release may only retire its own press, even across focus changes.
         let echo = self
@@ -252,9 +252,8 @@ impl ImeKeys {
         let press = match echo {
             Some(event) if event.revoked || event.press.is_none() => return false,
             Some(event) => event.press,
-            // A rejected down rules out the device-only fallback, not a
-            // physical release paired with a key inherited on enter.
-            None if rejected && state == KeyState::Released => return false,
+            // Retirement rules out only the device fallback, not a paired release.
+            None if retired && state == KeyState::Released => return false,
             None => None,
         };
         if state == KeyState::Released {
@@ -303,12 +302,18 @@ impl ImeKeys {
         forward
     }
 
-    fn take_rejected(&mut self, source: KeyboardSource, code: Keycode) -> bool {
-        let Some(i) = self.rejected.iter().position(|key| *key == (source, code)) else {
+    fn take_retired(&mut self, source: KeyboardSource, code: Keycode) -> bool {
+        let Some(i) = self.retired.iter().position(|key| *key == (source, code)) else {
             return false;
         };
-        self.rejected.swap_remove(i);
+        self.retired.swap_remove(i);
         true
+    }
+
+    fn retire(&mut self, source: KeyboardSource, code: Keycode) {
+        if !self.retired.contains(&(source, code)) {
+            self.retired.push((source, code));
+        }
     }
 
     fn invalidate_returns(&mut self) {
@@ -413,7 +418,10 @@ impl Nagi {
             }
             let code = held.code;
             let update = keys.update(code, KeyState::Released, |keys| {
-                keys.held.swap_remove(i);
+                let removed = keys.held.swap_remove(i);
+                if source.is_none() && removed.source != KeyboardSource::MAIN {
+                    keys.retire(removed.source, code);
+                }
                 !keys.held(code)
             });
             update.apply(&keyboard, code, || {
@@ -484,9 +492,10 @@ impl VirtualKeyboardHandler for Nagi {
                     && (!pressed || (keyboard.is_focused() && self.ime_focus_current()));
                 let keys = self.ime_keys.as_mut().unwrap();
                 if !allowed {
-                    keys.take_rejected(device.source(), code);
                     if pressed {
-                        keys.rejected.push((device.source(), code));
+                        keys.retire(device.source(), code);
+                    } else {
+                        keys.take_retired(device.source(), code);
                     }
                     return;
                 }
@@ -531,7 +540,7 @@ impl VirtualKeyboardHandler for Nagi {
                 self.ime_keys
                     .as_mut()
                     .unwrap()
-                    .rejected
+                    .retired
                     .retain(|key| key.0 != source);
                 if !locked {
                     self.release_ime_keys(Some(source));

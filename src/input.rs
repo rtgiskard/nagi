@@ -725,6 +725,16 @@ impl Nagi {
             && !self.session_lock_active()
         {
             self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+            self.sync_ime_modifiers();
+        }
+    }
+
+    pub(crate) fn sync_ime_modifiers(&self) {
+        if self.ime_keys.is_some() && !self.ime_suspended() && !self.session_lock_active() {
+            self.seat
+                .get_keyboard()
+                .expect("keyboard device")
+                .sync_input_method_modifiers();
         }
     }
 

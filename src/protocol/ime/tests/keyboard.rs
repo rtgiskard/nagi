@@ -567,6 +567,46 @@ fn physical_and_returned_keys_release_once_in_either_teardown_order() {
 }
 
 #[test]
+fn locally_released_keys_cannot_end_later_physical_holds() {
+    use smithay::backend::input::KeyState::{Pressed, Released};
+    use wl_keyboard::KeyState as Key;
+    for replace in [false, true] {
+        let (mut server, mut app, mut ime) = Server::new();
+        app.bind::<wl_seat::WlSeat>()
+            .get_keyboard(&app.queue.handle(), ());
+        app.editor(&mut server);
+        let (method, keyboard) = ime.input_method();
+        method.grab_keyboard(&ime.queue.handle(), ());
+        keyboard.key(1, 30, 1);
+        ime.sync(&mut server);
+        if replace {
+            method.grab_keyboard(&ime.queue.handle(), ());
+            ime.sync(&mut server);
+        } else {
+            server.nagi.suspend_input();
+            server.nagi.resume_input();
+        }
+        physical(&mut server, 2, 30, Pressed);
+        app.editor(&mut server);
+        assert_eq!(app.events.entered_keys, Some(30u32.to_ne_bytes().to_vec()));
+        keyboard.key(3, 30, 0);
+        ime.sync(&mut server);
+        app.sync(&mut server);
+        assert_eq!(app.events.key_states, [Key::Pressed, Key::Released]);
+        physical(&mut server, 4, 30, Released);
+        keyboard.key(4, 30, 0);
+        keyboard.key(5, 30, 1);
+        keyboard.key(6, 30, 0);
+        ime.sync(&mut server);
+        app.sync(&mut server);
+        assert_eq!(
+            &app.events.key_states[2..],
+            [Key::Released, Key::Pressed, Key::Released]
+        );
+    }
+}
+
+#[test]
 fn a_rejected_echo_can_still_close_its_inherited_physical_press() {
     use smithay::backend::input::KeyState::{Pressed, Released};
     let (mut server, mut app, mut ime) = Server::new();

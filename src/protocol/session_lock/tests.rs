@@ -423,6 +423,12 @@ fn locking_during_dispatch_does_not_release_a_consumed_shortcut_to_the_editor() 
 
 #[test]
 fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
+    for (replace, suspended) in [(false, false), (true, false), (true, true)] {
+        check_locker(replace, suspended);
+    }
+}
+
+fn check_locker(replace: bool, suspended: bool) {
     let (mut server, mut app, mut peer) = Server::new();
     let primary = server.output.clone();
     primary.create_global::<Nagi>(&server.display.handle());
@@ -510,11 +516,29 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
     server
         .nagi
         .lock_key(shift, KeyState::Pressed, InputTime::now());
+    for state in [KeyState::Pressed, KeyState::Released] {
+        server
+            .nagi
+            .lock_key(Keycode::from(66u32), state, InputTime::now());
+    }
+    let locked = server
+        .nagi
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .modifier_state()
+        .serialized
+        .locked;
+    assert_ne!(locked, 0);
     peer.events.grab_modifiers = None;
-    method.grab_keyboard(&q, ());
+    peer.events.grab_locked = None;
+    if replace {
+        method.grab_keyboard(&q, ());
+    }
     peer.sync(&mut server);
     assert_ne!(peer.events.depressed, 0);
-    assert_eq!(peer.events.grab_modifiers, Some(0));
+    assert_eq!(peer.events.grab_modifiers, replace.then_some(0));
+    assert_eq!(peer.events.grab_locked, replace.then_some(0));
     server
         .nagi
         .lock_key(shift, KeyState::Released, InputTime::now());
@@ -543,8 +567,18 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
             .current_focus()
             .is_none()
     );
+    if suspended {
+        server.nagi.suspend_input();
+    }
     lock.unlock_and_destroy();
     peer.sync(&mut server);
+    if suspended {
+        assert_eq!(peer.events.grab_locked, Some(0));
+        server.nagi.resume_input();
+        peer.sync(&mut server);
+    }
+    assert_eq!(peer.events.grab_locked, Some(locked));
+    assert_eq!(peer.events.grab_modifiers, Some(0));
     assert_eq!(server.nagi.focused_window(), Some(editor));
     let desktop = app.text_input();
     desktop.enable();
