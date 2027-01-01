@@ -676,12 +676,11 @@ impl Nagi {
         let departure = self.scene.departure(transfer);
         let Some(distance) = select(&mut self.scene.layout) else {
             return false;
-        }
-        if let Some(before) = before {
-            let layout = &self.scene.layout;
+        };
+        if self.scene.overview.open() {
             self.scene
                 .overview
-                .switch(before, layout.active_workspace_index(), &layout.options);
+                .switch(distance, &self.scene.layout.options);
         }
         // A rejected index must leave an active drag intact. A successful
         // transfer can invalidate the drag even when its window keeps focus.
