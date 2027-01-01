@@ -71,7 +71,7 @@ fn icon(shape: WEnum<Shape>, version: u32) -> Option<CursorIcon> {
     ICONS.get(shape as usize - 1).copied()
 }
 
-// Nagi owns the tablet bindings and their proximity serials, rather than
+// nagi owns the tablet bindings and their proximity serials, rather than
 // using Smithay's tablet tool resources. The pointer is permanent on seat0.
 enum Target {
     Pointer,

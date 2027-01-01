@@ -177,7 +177,7 @@ impl Selections {
         Self::default()
     }
 
-    // Nagi exposes one seat. Data-control devices receive both selections on
+    // nagi exposes one seat. Data-control devices receive both selections on
     // bind and on ownership changes, never just because focus moved.
     fn bind(&mut self, display: &DisplayHandle, recipient: Recipient) {
         let mut binding = Binding {

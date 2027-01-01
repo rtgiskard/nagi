@@ -74,7 +74,7 @@ cursor {
 
 // Add startup programs only after checking their names and arguments:
 // startup {
-//     spawn "foot" "--title" "Nagi terminal"
+//     spawn "foot" "--title" "nagi terminal"
 // }
 
 // X11 compatibility is enabled automatically when the build and dependencies

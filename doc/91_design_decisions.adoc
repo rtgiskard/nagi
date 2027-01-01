@@ -1,4 +1,4 @@
-= Nagi project direction and design decisions
+= nagi project direction and design decisions
 :toc:
 :toclevels: 2
 
@@ -6,7 +6,7 @@ These decisions record stable intent, ownership, constraints and scope. They
 are not a copy of the source tree or a feature checklist. Keep implementation
 details in code, comments and tests; update this document when a decision,
 observable contract, ownership boundary or invariant changes. For current user
-behavior, see link:10_desktop.adoc[Using Nagi] and the
+behavior, see link:10_desktop.adoc[Using nagi] and the
 link:12_configuration.adoc[configuration reference].
 
 [cols="1,3",options="header"]
@@ -23,7 +23,7 @@ claim in that decision, not the maturity of the whole subsystem.
 
 == Current implementation boundary
 
-Nagi drives one nested Winit output or multiple outputs on the primary DRM
+nagi drives one nested Winit output or multiple outputs on the primary DRM
 card. Both paths use Smithay and GLES for Wayland SHM and dma-buf content.
 An xdg-shell toplevel joins the layout when it maps a buffer, not when the
 client creates it. Unmapping removes it and restores focus even if the client
@@ -47,7 +47,7 @@ User-supplied shaders are not supported.
 
 Status: invariant.
 
-Nagi is a Rust and Smithay Wayland compositor shaped around a personal desktop
+nagi is a Rust and Smithay Wayland compositor shaped around a personal desktop
 workflow. Its baseline is niri's scrolling-tiling interaction, not niri's full
 feature set. Umbriel and the local niri fork are references for useful behavior,
 not compatibility targets.
@@ -73,10 +73,10 @@ reference for two explicitly desired capabilities: window tags and vector
 cursors. Umbriel is the reference for daily-use completeness and GPU-assisted
 visual polish.
 
-Nagi may choose a cleaner semantic or configuration design when the reference
+nagi may choose a cleaner semantic or configuration design when the reference
 behavior is awkward, duplicated, or tied to an implementation detail. Before
 copying a behavior, identify the user-visible invariant it provides and express
-that invariant in Nagi's own state model.
+that invariant in nagi's own state model.
 
 The compatibility target is therefore semantic familiarity, not source-level or
 configuration-level compatibility with niri.
@@ -90,7 +90,7 @@ Status: invariant.
 
 The long-term module boundaries are:
 
-* `protocol` connects Wayland resource lifetimes to Nagi's window and input state;
+* `protocol` connects Wayland resource lifetimes to nagi's window and input state;
 * `window` owns what a window is and its policy-relevant state;
 * `layout` owns where windows are placed in logical coordinates;
 * `input` converts device input into user intent;
@@ -111,9 +111,9 @@ moves independently of the windows and input arrives between frames.
 ==== What to keep upstream
 
 Prefer Smithay for protocol resources, event delivery, transfer negotiation
-and device operations. Keep desktop policy in Nagi. During a scroll, for
+and device operations. Keep desktop policy in nagi. During a scroll, for
 example, an ordinary touch keeps its original recipient while a drop target
-can move away from a stationary finger. Nagi resolves the target; Smithay
+can move away from a stationary finger. nagi resolves the target; Smithay
 negotiates the transfer.
 
 Use the narrowest hook that preserves the interaction. Isolate workarounds at
@@ -246,7 +246,7 @@ Both shared-memory readback and DMA-BUF blits use the same filtered image.
 The intermediate texture keeps a client target separate from surfaces being
 sampled and allows multiple output requests to share composition. Use only
 importable and renderable modifiers. On DRM devices that support
-`syncobj_eventfd`, Nagi exposes `linux-drm-syncobj-v1` and blocks surface
+`syncobj_eventfd`, nagi exposes `linux-drm-syncobj-v1` and blocks surface
 transactions on acquire points before applying them. The renderer and DRM
 backend retain imported buffers until their references are gone. A DRM device
 reinitialization updates the existing syncobj import device instead of creating
@@ -279,7 +279,7 @@ Toplevel configure acknowledgements apply on both paths.
 
 Remapping windows on every scroll would rebuild Smithay's stacking order.
 Moving the output instead would also move output-fixed layers. Projecting
-from the scene avoids both costs but makes Nagi responsible for enter/leave
+from the scene avoids both costs but makes nagi responsible for enter/leave
 and cleanup, including popups and subsurfaces. Geometric overlap determines
 output membership; render results determine scanout and callback eligibility.
 Send leave before withdrawing the output global.
@@ -321,7 +321,7 @@ Status: implemented. Direct sessions rasterize named SVG shapes at the output sc
 The pointer and tablet tools share the same theme and raster cache.
 See link:12_configuration.adoc#_cursor[cursor settings].
 
-Nagi only needs the SVG cursor behavior already present in the local niri fork.
+nagi only needs the SVG cursor behavior already present in the local niri fork.
 The default embedded cursor should use the same SVG asset and rendering path as
 user-selectable SVG cursors; it should not create a second special-case cursor
 implementation.
@@ -356,7 +356,7 @@ background commit, renderer context, transform and capture privacy mode.
 Region complexity and per-output capture area are bounded. No pixels travel
 through the CPU for blur.
 
-Nagi should start with built-in, maintainable effects rather than making
+nagi should start with built-in, maintainable effects rather than making
 user-supplied GLSL part of the configuration contract. A general render graph
 or user shader extension can be considered later if a concrete need justifies
 its compatibility, security, and maintenance cost; neither should shape the
@@ -543,7 +543,7 @@ remains in the layout while the compositor owns keyboard focus. Browsing must
 not activate intermediate applications or clear their attention requests.
 
 Layer Shell, session startup, session lock and <<DEC-018,desktop IPC>> let
-clients integrate with Nagi without guaranteeing compatibility with any
+clients integrate with nagi without guaranteeing compatibility with any
 particular shell. Likewise, link:10_desktop.adoc#screencopy[screen capture]
 provides pixels over standard Wayland protocols. The
 link:10_desktop.adoc#desktop-login[desktop login] selects existing wlr and
@@ -551,7 +551,7 @@ GTK portal backends. Source selection, permission UI and PipeWire sessions
 stay outside the compositor. This is not an access-control boundary for
 clients already connected to the display.
 
-For link:10_desktop.adoc#xwayland[X11 compatibility], Nagi owns the display
+For link:10_desktop.adoc#xwayland[X11 compatibility], nagi owns the display
 and listening sockets for the session, so a new connection can restart the
 satellite without changing application environments. The satellite manages
 Xwayland and translates X11 windows into ordinary Wayland surfaces. This keeps
@@ -559,7 +559,7 @@ X11 policy out of layout, input and rendering. Accessibility remains deferred.
 
 This is a scope boundary, not a permanent rejection. Reconsider a deferred
 feature when there is a concrete workflow, a clear owner in the state model, and
-a validation path that does not compromise Nagi's resource and ownership
+a validation path that does not compromise nagi's resource and ownership
 invariants.
 
 [[DEC-013]]
@@ -567,13 +567,13 @@ invariants.
 
 Status: invariant.
 
-Nagi should be a coherent subset of the behavior familiar from niri, not a
+nagi should be a coherent subset of the behavior familiar from niri, not a
 smaller Umbriel and not a compatibility container for every feature in the
 surrounding ecosystem. The preferred design is the one that gives each concept
 one home, each user action one execution path, each resource one owner, and each
 configuration property one understandable location.
 
-When a reference implementation and a cleaner Nagi design disagree, preserve
+When a reference implementation and a cleaner nagi design disagree, preserve
 the user-visible invariant and choose the design that leaves fewer special
 cases and fewer future obligations. Before 1.0, clean configuration or API
 changes are preferable to compatibility aliases that preserve an awkward model.
@@ -583,7 +583,7 @@ changes are preferable to compatibility aliases that preserve an awkward model.
 
 Status: direction.
 
-Nagi's platform foundation is Rust + Smithay with GPU rendering through
+nagi's platform foundation is Rust + Smithay with GPU rendering through
 Smithay's GLES path. Winit nested operation is the safe development and
 integration path; DRM/KMS with GBM/EGL, libinput, and libseat provide the direct
 session path when it is needed. calloop remains the event integration mechanism
@@ -625,7 +625,7 @@ workspaces but retires its output-bound surfaces. See
 link:10_desktop.adoc#multiple-outputs[using several outputs] for the routing
 rules and link:92_nagi_wayland_protocol.adoc[the shell protocol] for membership.
 
-Nagi reads one configuration file and rejects duplicate top-level blocks.
+nagi reads one configuration file and rejects duplicate top-level blocks.
 Order matters within a block: the first matching output rule wins, while
 matching window rules contribute properties in declaration order. Keeping one
 file avoids a second composition and expansion model; split configuration is

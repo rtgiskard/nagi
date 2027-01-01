@@ -57,7 +57,7 @@ impl Dispatch2<ZwpTabletManagerV2, Nagi> for TabletData {
         init: &mut DataInit<'_, Nagi>,
     ) {
         if let zwp_tablet_manager_v2::Request::GetTabletSeat { tablet_seat, .. } = request {
-            // Nagi has one wl_seat. Each binding has its own resource pairs.
+            // nagi has one wl_seat. Each binding has its own resource pairs.
             let binding = Subscription {
                 seat: init.init(tablet_seat, TabletData),
                 client: client.clone(),

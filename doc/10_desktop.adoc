@@ -1,4 +1,4 @@
-= Using Nagi
+= Using nagi
 :toc:
 :toclevels: 2
 
@@ -15,11 +15,11 @@ can drive several outputs on the same card.
 === Nested on Wayland or X11
 
 If any of `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` or `DISPLAY` is nonempty,
-Nagi opens a Winit window. A failed connection does not fall back to DRM.
-Run `nagi --command foot` to open a terminal on Nagi's display. All arguments
+nagi opens a Winit window. A failed connection does not fall back to DRM.
+Run `nagi --command foot` to open a terminal on nagi's display. All arguments
 after `--command` belong to the client. Substitute another installed Wayland
 client if needed. The host may intercept Super shortcuts. Close the outer
-window to exit; closing the last client leaves Nagi running.
+window to exit; closing the last client leaves nagi running.
 
 A nested session reads the same link:12_configuration.adoc[configuration]
 as a direct session, including startup programs. To test the defaults without
@@ -53,14 +53,14 @@ write access to the prefix. For packaging, set `DESTDIR` to a staging root.
 Configure a terminal or launcher in link:12_configuration.adoc#_session_startup[startup]
 before logging in.
 
-Select *Nagi* in the display manager or run `nagi --session` on a fresh
+Select *nagi* in the display manager or run `nagi --session` on a fresh
 local VT. A display manager can pass `XDG_VTNR` instead of attaching the VT
 to standard input. An existing Wayland or X11 display is rejected. For an
 ad-hoc or nested session use plain `nagi`; it does not import variables into
 the session bus or change the host's portal selection.
 
 The desktop entry sets up a Wayland session with `XDG_CURRENT_DESKTOP=nagi`
-and `XDG_SESSION_DESKTOP=nagi`. After the display is ready, Nagi runs
+and `XDG_SESSION_DESKTOP=nagi`. After the display is ready, nagi runs
 `dbus-update-activation-environment --systemd` before starting configured
 programs. It publishes the desktop identity, `WAYLAND_DISPLAY` and, when
 available, the Xwayland `DISPLAY` to the session bus and user service manager.
@@ -71,25 +71,25 @@ that bus and do not reconfigure an already running portal.
 With a systemd user manager, `nagi --session` requests `nagi-session.target`
 after a successful environment import. This pulls in `graphical-session-pre.target`
 and `graphical-session.target`. Startup programs do not wait for individual
-services to become ready. If the import or target request fails, Nagi still
+services to become ready. If the import or target request fails, nagi still
 runs the configured programs. Plain `nagi` does not manage systemd targets.
 
-To run a user service only with Nagi, set `PartOf=nagi-session.target` in
+To run a user service only with nagi, set `PartOf=nagi-session.target` in
 its `[Unit]` section and `WantedBy=nagi-session.target` in `[Install]`, then
 enable the service with `systemctl --user enable SERVICE`. Do not also launch
-it from `startup`. On exit Nagi stops its own target, not the shared graphical
+it from `startup`. On exit nagi stops its own target, not the shared graphical
 target. It waits up to one second for `systemctl`; slow services can finish
-stopping after Nagi exits. Use one graphical login per user manager; the
+stopping after nagi exits. Use one graphical login per user manager; the
 target and activation environment are not per display.
 
-Nagi does not start an idle manager or locker. Use your desktop shell or
+nagi does not start an idle manager or locker. Use your desktop shell or
 user services bound to `nagi-session.target` to manage these policies.
 
 For desktop applications install `xdg-desktop-portal`,
 `xdg-desktop-portal-gtk` for general interfaces such as file selection,
 `xdg-desktop-portal-wlr` for screenshots and screen sharing, `grim`, PipeWire
 and a session manager such as WirePlumber. The installed preferences apply
-only to Nagi. User portal configuration can override them.
+only to nagi. User portal configuration can override them.
 
 For window sharing use a wlr backend with foreign-toplevel support and a
 chooser that lists windows. A monitor-only chooser such as `slurp` cannot
@@ -112,15 +112,15 @@ select an output without prompting.
 === Running X11 applications
 
 Install `xwayland-satellite` 0.7 or newer and `Xwayland` 23.1 or newer on
-`PATH` before starting Nagi. The default build automatically reserves an X11
+`PATH` before starting nagi. The default build automatically reserves an X11
 display and prints `nagi: X11 :N`. Start an X11 application from a terminal
-inside Nagi or use `nagi --command xterm`. The first connection starts the
+inside nagi or use `nagi --command xterm`. The first connection starts the
 satellite and Xwayland. Do not start a separate service or set `DISPLAY`.
 
-If the satellite fails to start or exits, Nagi drops pending connections
+If the satellite fails to start or exits, nagi drops pending connections
 and resumes listening on the same display after a short delay. Relaunch
 affected X11 applications to reconnect. When compatibility is unavailable
-or link:12_configuration.adoc#xwayland[disabled], Nagi removes the host's
+or link:12_configuration.adoc#xwayland[disabled], nagi removes the host's
 `DISPLAY` from child commands, including in nested sessions.
 
 [[multiple-outputs]]
@@ -371,7 +371,7 @@ one. Selecting the current workspace does nothing.
 
 To open a new empty workspace, select the number immediately after the last
 occupied workspace or press Super+Page Down from the last occupied workspace.
-Nagi does not fill gaps. Leaving an empty workspace removes it.
+nagi does not fill gaps. Leaving an empty workspace removes it.
 
 By default, index 1 is always empty. On an
 empty desktop it is the only workspace. When you open a window there, its
@@ -409,7 +409,7 @@ Client size limits can override the requested dimensions.
 
 == Inspecting the desktop
 
-Run `nagi msg` as the session user, normally from a terminal inside Nagi.
+Run `nagi msg` as the session user, normally from a terminal inside nagi.
 `WAYLAND_DISPLAY` selects the display by absolute path or by name relative to
 `XDG_RUNTIME_DIR`. If `WAYLAND_SOCKET` is set, its inherited file descriptor
 takes precedence and `WAYLAND_DISPLAY` is not required.
@@ -478,7 +478,7 @@ focus, including on another output.
 
 To select a window from a panel, pass its current session ID to
 `nagi msg action focus-window ID --json`. This uses the typed
-`nagi_control_v1` request on the Nagi Wayland socket. Nagi switches directly to
+`nagi_control_v1` request on the nagi Wayland socket. nagi switches directly to
 the window's workspace and raises it if floating. An ID that is no longer
 mapped returns `{"applied":false}` without changing focus. Use IDs from
 the current session, not workspace positions or application names.
@@ -505,10 +505,10 @@ Reconnect to get the current state; there is no event history to replay.
 
 In applications that support Wayland primary selection, select text and
 middle-click in another window to paste it. This selection is independent
-of the regular clipboard. Nagi keeps no history. To keep data after the
+of the regular clipboard. nagi keeps no history. To keep data after the
 source exits, run a clipboard manager inside the session.
 
-Nagi supports `ext-data-control-v1` and `wlr-data-control-v1` (version 2
+nagi supports `ext-data-control-v1` and `wlr-data-control-v1` (version 2
 for primary selection). Any client connected to the Wayland display can
 use these protocols to read, monitor, replace or clear selections without
 keyboard focus or a permission prompt. Only give trusted clients access to
@@ -517,7 +517,7 @@ the display.
 [[desktop-layers]]
 == Panels, backgrounds and launchers
 
-Run Layer Shell clients on Nagi's Wayland socket. For example, with `swaybg`
+Run Layer Shell clients on nagi's Wayland socket. For example, with `swaybg`
 installed, `nagi --command swaybg -c '#243446'` starts a session with a solid
 background. Layer surfaces are not windows and do not appear in window queries.
 
@@ -538,7 +538,7 @@ as close and resize do not affect the window underneath a focused launcher.
 [[background-blur]]
 === Background blur
 
-On renderers with OpenGL ES 3 framebuffer blits, Nagi advertises the `blur`
+On renderers with OpenGL ES 3 framebuffer blits, nagi advertises the `blur`
 capability of `ext-background-effect-v1`. Layer Shell clients can request it
 for a panel, launcher, popup or subsurface. Only the background behind the
 requested region is blurred; use a translucent surface to see the effect.
@@ -547,7 +547,7 @@ Ordinary application windows and lock surfaces do not receive this effect.
 Specify the region in surface-local logical coordinates and commit the
 surface. A null region or destruction of the effect object removes the client
 request on the next commit. link:12_configuration.adoc#layer-rules[Layer rules]
-can force or suppress blur. Nagi can skip excessively complex
+can force or suppress blur. nagi can skip excessively complex
 regions or additional effects when an output's blur budget is exhausted.
 
 [[screencopy]]
@@ -556,7 +556,7 @@ regions or additional effects when an output's blur budget is exhausted.
 Both backends expose `wlr-screencopy` to any connected Wayland client without
 a permission prompt. Only give trusted clients access to the display.
 
-With `grim` installed, run `grim shot.png` from a terminal inside Nagi to
+With `grim` installed, run `grim shot.png` from a terminal inside nagi to
 capture the output. Regions use output-local logical coordinates and are
 clipped to the output. Adjacent regions share a pixel boundary even at
 fractional scales. `grim -c` requests cursor composition. Each live output can
@@ -580,7 +580,7 @@ at the owning output's scale. Unmapping ends the stream; remapping requires
 a new selection. A nested session cannot capture the host cursor.
 
 The first EXT frame is immediate. If a stream starts with two different
-buffers, Nagi fills both even for a static image so a PipeWire reader can
+buffers, nagi fills both even for a static image so a PipeWire reader can
 start receiving frames. Further requests wait for damage. Use the latest
 advertised buffer size after a resize, scale change or output move.
 Destroying the session does not cancel an existing frame; destroy the frame
@@ -602,7 +602,7 @@ locker's confirmation before releasing the logind sleep delay inhibitor.
 Starting a locker alone does not guarantee the desktop is hidden before
 suspend. Check the inhibitor timeout and test unlocking before relying on it.
 
-Nagi implements `ext-session-lock-v1`. A lock request immediately suppresses
+nagi implements `ext-session-lock-v1`. A lock request immediately suppresses
 normal keyboard, pointer and touch delivery, shortcuts, IPC actions and
 screencopy. Normal windows and panels are removed from the scene while the
 lock is pending or active. Confirmation waits for a lock frame on every
@@ -612,7 +612,7 @@ a nested session. A nested lock does not protect the host desktop.
 After confirmation, input goes only to a lock surface with a committed
 buffer. Unlock restores desktop focus. If the locker disconnects before
 confirmation, the request is cancelled. If it disconnects after confirmation,
-the desktop stays blank and locked. Nagi does not allow another client to
+the desktop stays blank and locked. nagi does not allow another client to
 take over; ending the session is then necessary.
 
 Session lock does not provide an xdg-desktop-portal permission service for
@@ -632,15 +632,15 @@ wlopm --off DP-1; sleep 5; wlopm --on DP-1
 
 The output keeps its workspace stack and position. Closing the client does not
 turn it back on. Arrange for a matching `--on` request, for example from an
-idle client's resume action. Nagi sets no idle timeout and does not wake a
+idle client's resume action. nagi sets no idle timeout and does not wake a
 monitor on input. Turning off a monitor does not lock the session.
 
-Nagi exposes `wlr-output-power-management-v1` only on DRM. Any client on that
+nagi exposes `wlr-output-power-management-v1` only on DRM. Any client on that
 Wayland display can change the power mode of an enabled output.
 
 == Idle state and inhibition
 
-Nagi advertises `ext-idle-notify-v1` and `zwp-idle-inhibit-v1` on every
+nagi advertises `ext-idle-notify-v1` and `zwp-idle-inhibit-v1` on every
 Wayland session. Idle notifications are driven by accepted keyboard, pointer,
 touch, tablet and gesture input; they do not poll the input devices. A
 notification's timeout starts when it is created or when activity resumes it,

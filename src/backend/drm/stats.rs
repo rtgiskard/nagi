@@ -55,7 +55,7 @@ impl Planes {
 pub(super) struct Stats {
     started: Duration,
     draw_started: Duration,
-    // Nagi only queues one frame at a time. A new measurement never inherits
+    // nagi only queues one frame at a time. A new measurement never inherits
     // a submission from warmup or an earlier client.
     pending: Option<Duration>,
     last_flip: Option<Duration>,

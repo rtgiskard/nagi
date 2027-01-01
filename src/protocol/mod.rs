@@ -179,7 +179,7 @@ pub(crate) enum SeatDrag {
     Touch(Drag),
 }
 
-// Smithay owns negotiation. Nagi only tracks the resources that bound the
+// Smithay owns negotiation. nagi only tracks the resources that bound the
 // lifetime and scope of a drag. A null source means a client-local transfer.
 pub(crate) struct Drag {
     origin: WlSurface,

@@ -1,5 +1,5 @@
 [Unit]
-Description=Nagi desktop session
+Description=nagi desktop session
 Documentation=man:systemd.special(7)
 Wants=graphical-session-pre.target
 BindsTo=graphical-session.target

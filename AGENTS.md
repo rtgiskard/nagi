@@ -38,6 +38,7 @@
 
 ## Documentation
 
+- Write the project name as `nagi` in prose, headings, comments and user-facing strings, even at the start of a sentence. Preserve the case of code identifiers such as `Nagi`, `NagiShellV1` and `NAGI`, including in documentation.
 - Document lasting behavior, constraints and design decisions. Distinguish plans from implemented features. Link to the authoritative explanation rather than duplicating it.
 - Keep session history, implementation logs and routine check results out of project documentation.
 - For documentation-only changes, check relevant formatting, links and commands. Render changed AsciiDoc; no Rust build is needed unless verifying a documented command.

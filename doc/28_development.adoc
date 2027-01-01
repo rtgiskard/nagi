@@ -6,7 +6,7 @@
 
 Use the latest stable Rust release with rustfmt and Clippy. On Linux, install
 a C compiler, Make, pkg-config and the development libraries for Wayland, libxkbcommon,
-libdrm, GBM, libudev, libseat and libinput. Running Nagi requires EGL/GLES.
+libdrm, GBM, libudev, libseat and libinput. Running nagi requires EGL/GLES.
 
 With rustup, run `rustup toolchain install` in the repository root to install
 link:../rust-toolchain.toml[the project's toolchain and components].
@@ -33,11 +33,11 @@ version. Set `NAGI_GIT_VERSION` at build time to override either default.
 
 The examples use `nagi` on `PATH`. To use your debug build for both the
 compositor and its IPC client, run `export PATH="$PWD/.cache/target/debug:$PATH"`
-in the shell you start Nagi from.
+in the shell you start nagi from.
 
-See link:10_desktop.adoc[Using Nagi] for nested and direct sessions,
+See link:10_desktop.adoc[Using nagi] for nested and direct sessions,
 window actions and IPC. For shell clients, see the
-link:92_nagi_wayland_protocol.adoc[Nagi Wayland protocol]. To try a
+link:92_nagi_wayland_protocol.adoc[nagi Wayland protocol]. To try a
 configuration without starting a session,
 run `nagi validate PATH` as described in the
 link:12_configuration.adoc#_configuration_file[configuration reference].
@@ -100,7 +100,7 @@ modeset even if the connector and selected mode have not changed.
 
 Use SHM clients on nested Winit to check when double-buffered state becomes
 current. Compare displayed pixels and protocol events separately. Fixes
-belong upstream because Smithay applies this state before Nagi projects
+belong upstream because Smithay applies this state before nagi projects
 the scene.
 
 * *Presentation feedback*: request feedback for buffer A, then commit buffer B
@@ -121,10 +121,10 @@ the scene.
 
 With linear filtering, the GLES renderer can sample texels outside a
 `wp_viewport` source rectangle. Clipping the destination does not prevent
-this: the affected pixels are inside it. Nagi clamps texture coordinates to
+this: the affected pixels are inside it. nagi clamps texture coordinates to
 edge texel centers for cropped surfaces, leaving interior filtering intact.
 
-To check the upstream path without Nagi's clamp, use a 64×64 SHM buffer
+To check the upstream path without nagi's clamp, use a 64×64 SHM buffer
 with a solid red 32×24 source at (0, 0). At 125% output scale, change only
 pixels outside the source from green to blue and repaint. All 40×30 output
 pixels must stay red. On i915 the last column and bottom row changed color
@@ -188,7 +188,7 @@ and release archives. `make benchmark` runs `cargo build --locked --release
 restores the desktop build. Live <<drm-diagnostics,DRM diagnostics>> do not
 require this feature.
 
-Start the benchmark inside Wayland or X11. Nagi opens
+Start the benchmark inside Wayland or X11. nagi opens
 an isolated Winit window, loads the configuration and skips session startup
 programs. Use the same build profile, host backend, output size, configuration
 and workload when comparing revisions. Keep the nested window visible and
@@ -230,7 +230,7 @@ fails the trial instead of producing a partial report.
 
 An external command starts before warmup. It must keep running through the
 measurement, even if it has finished its own work. Early exit, including
-status zero, fails the trial. Nagi stops the direct child at the deadline
+status zero, fails the trial. nagi stops the direct child at the deadline
 and redirects its stdout to stderr. Allow enough warmup for the application
 to start: only built-in clients synchronize their workload with the sampler.
 

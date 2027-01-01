@@ -98,7 +98,7 @@ fn select(display: bool, benchmark: bool, tty: impl FnOnce() -> bool) -> Result<
     } else if tty() {
         Ok(Platform::Drm)
     } else {
-        Err("no Wayland or X11 display; start Nagi from a local Linux virtual terminal".into())
+        Err("no Wayland or X11 display; start nagi from a local Linux virtual terminal".into())
     }
 }
 
@@ -198,7 +198,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "Nagi".into(),
+            make: "nagi".into(),
             model: "Winit".into(),
             serial_number: String::new(),
         },

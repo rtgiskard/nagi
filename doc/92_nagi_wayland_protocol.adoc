@@ -1,11 +1,11 @@
-= Nagi shell integration protocol
+= nagi shell integration protocol
 :toc:
 :toclevels: 2
 
-Nagi implements `nagi-shell-v1` for desktop shell clients and `nagi msg` in
+nagi implements `nagi-shell-v1` for desktop shell clients and `nagi msg` in
 both nested and direct sessions. Use the
 link:../protocol/nagi-shell-v1.xml[protocol XML] as the wire reference for
-requests, events, argument types and flags. Nagi generates its client and
+requests, events, argument types and flags. nagi generates its client and
 server bindings from this file at build time. External clients should generate
 bindings from the same XML revision with `wayland-scanner`.
 
@@ -51,7 +51,7 @@ lock surfaces with `ext-session-lock-v1` and captures with
 link:10_desktop.adoc#screencopy[wlr-screencopy or EXT image copy]. Use
 `ext-foreign-toplevel-list-v1` handles for window capture. Application roles and activation
 tokens remain with XDG Shell and XDG Activation. Discover these protocols
-through the Wayland registry, not the Nagi capability flags. Idle notification,
+through the Wayland registry, not the nagi capability flags. Idle notification,
 background blur and output power management are not provided by this interface.
 
 [[input-method-boundary]]
@@ -68,7 +68,7 @@ not expose preedit or surrounding text.
 === Batches and object identity
 
 On a full subscription, build a private model while dispatching events.
-Nagi creates objects before
+nagi creates objects before
 referencing them and sends initial properties, membership, selection and focus
 before the first `done(serial)`. Publish the model only at `done`. Later batches
 carry changes, not a fresh object list. A batch can have no core property
@@ -91,7 +91,7 @@ infer membership from geometry, tags or the active workspace. `app_id` and
 For a window preview, match the toplevel's `foreign_identifier` to the
 `identifier` on an `ext_foreign_toplevel_handle_v1`. Wait for both objects
 rather than matching titles or application IDs. The capture handle belongs to
-one mapping: if the same Nagi window ID reappears, use the new handle.
+one mapping: if the same nagi window ID reappears, use the new handle.
 
 === Selection, focus and overview
 
@@ -105,17 +105,17 @@ Request `overview` to observe the link:10_desktop.adoc#overview[overview].
 Its initial state and changes take effect at the root's `done`. Open and
 closed describe input mode, not animation completion. Destroying this object
 stops observation without closing the overview. Preview positions, animation
-progress and render textures stay private to Nagi.
+progress and render textures stay private to nagi.
 
 === Removal and shutdown
 
 `removed` retires a workspace or toplevel. Drop its links and destroy that
 proxy; the event is not itself a destructor. If the same identifier reappears,
-Nagi creates a new object even if the old proxy is still awaiting destruction.
+nagi creates a new object even if the old proxy is still awaiting destruction.
 Use the new object for all links and requests. A request racing with removal
 cannot act on a replacement object.
 
-Send `stop` for an orderly end. Nagi retires live children, sends a final
+Send `stop` for an orderly end. nagi retires live children, sends a final
 `done`, then ends the root with `finished`. Unlike workspace and toplevel
 removals, the extensions' `removed` events and the root's `finished` event
 are destructors. To cancel without waiting for this sequence, destroy the
@@ -154,7 +154,7 @@ an action on timeout: it may already have taken effect.
   move a whole workspace.
 * `set_overview` takes `on`, `off` or `toggle`. The `overview` subscription
   is only needed to observe changes.
-* `quit` requests an orderly compositor exit. Nagi reports `applied` before
+* `quit` requests an orderly compositor exit. nagi reports `applied` before
   exiting. A locked session, an active popup grab or a shutdown already in
   progress returns `not_applied`. Destroying the control object only releases it.
 
@@ -209,11 +209,11 @@ server-side CLI parser is involved.
 == Security and resource limits
 
 Access follows the Wayland display connection. Grant it only to trusted clients.
-Nagi still applies desktop policy to requests: for example, session lock blocks
+nagi still applies desktop policy to requests: for example, session lock blocks
 control actions. Disconnecting releases the client's protocol resources and
 cancels its outstanding measurement.
 
-Each Wayland connection can bind one live root. Nagi allows 16 full desktop
+Each Wayland connection can bind one live root. nagi allows 16 full desktop
 subscriptions. When those slots are occupied, up to eight additional roots
 can still use `control`, `inspection`, `overview` and, in direct sessions,
 `diagnostics`. These roots do not advertise `desktop` and send no output,
@@ -222,6 +222,6 @@ receive only the requested extension traffic and its barriers, such as
 `done` for an overview state change. A one-shot query can therefore succeed
 when a new `event-stream` cannot start.
 
-Destroy workspace and toplevel proxies promptly after `removed`. Nagi
+Destroy workspace and toplevel proxies promptly after `removed`. nagi
 disconnects a client that accumulates more than 4096 such retired objects
 across both types. This limit is independent of the inspection row limit.

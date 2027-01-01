@@ -56,7 +56,7 @@ fn main() -> ExitCode {
                 ""
             };
             println!(
-                "{}\n\nUsage:\n  nagi\n  nagi --session\n  nagi --command COMMAND [ARGS...]\n  nagi validate [PATH]\n  nagi msg COMMAND ...{}\n\nCommands:\n  validate       Validate a configuration without starting Nagi\n  msg            Send actions or inspect a running Nagi session{}\n\nOptions:\n  -c, --command COMMAND [ARGS...]\n                 Start Nagi and launch COMMAND on its Wayland display\n      --session  Start a display-manager desktop session\n  -h, --help     Show help\n  -V, --version  Show version",
+                "{}\n\nUsage:\n  nagi\n  nagi --session\n  nagi --command COMMAND [ARGS...]\n  nagi validate [PATH]\n  nagi msg COMMAND ...{}\n\nCommands:\n  validate       Validate a configuration without starting nagi\n  msg            Send actions or inspect a running nagi session{}\n\nOptions:\n  -c, --command COMMAND [ARGS...]\n                 Start nagi and launch COMMAND on its Wayland display\n      --session  Start a display-manager desktop session\n  -h, --help     Show help\n  -V, --version  Show version",
                 env!("CARGO_PKG_DESCRIPTION"),
                 benchmark_usage,
                 benchmark_command,
@@ -150,10 +150,10 @@ fn init_session() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConf
     config.startup.programs.push(vec![
         "foot".into(),
         "--title".into(),
-        "Nagi configuration error".into(),
+        "nagi configuration error".into(),
         "sh".into(),
         "-c".into(),
-        r#"echo 'Nagi started with built-in defaults.'
+        r#"echo 'nagi started with built-in defaults.'
 nagi validate
 echo 'Fix the configuration, run nagi validate, then log in again.'
 exec "${SHELL:-sh}" -i"#

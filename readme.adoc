@@ -1,23 +1,23 @@
-= Nagi
+= nagi
 
-image::resources/logo/nagi.svg[Nagi,128,128]
+image::resources/logo/nagi.svg[nagi,128,128]
 
 image:https://img.shields.io/badge/license-GPLv3-green.svg?style=flat[GPLv3 or later,link=https://www.gnu.org/licenses/gpl-3.0.html]
 
-Nagi means a lull in the wind.
+nagi means a lull in the wind.
 
 It's also a Wayland compositor for Linux, still taking shape.
 
-== Why Nagi
+== Why nagi
 
-Nagi owes a lot to https://github.com/YaLTeR/niri[niri]. After using it with
+nagi owes a lot to https://github.com/YaLTeR/niri[niri]. After using it with
 Noctalia for a while, I added a few features to a local fork with the help of AI.
 
 The appeal of starting fresh was having as much say in what to leave out as
 in what to add. As with lazyNvim and Rivu, the goal is a small, focused tool
 that can evolve with my workflow.
 
-== Try Nagi
+== Try nagi
 
 On a Wayland or X11 desktop, run `nagi --command foot` with a
 link:doc/10_desktop.adoc#_release_archives[release build] and the `foot` terminal
@@ -32,7 +32,7 @@ cargo build --locked
 ----
 
 Run `foot` in the new terminal to open a second column. Switch columns with
-Super+Left and Super+Right. Close the outer window to exit Nagi.
+Super+Left and Super+Right. Close the outer window to exit nagi.
 
 == Documentation
 
@@ -42,7 +42,7 @@ Read the document that owns the question instead of searching all details into
 one copy:
 
 . User-visible sessions, windows, outputs and desktop behavior:
-  link:doc/10_desktop.adoc[Using Nagi].
+  link:doc/10_desktop.adoc[Using nagi].
 . Configuration syntax and accepted settings:
   link:doc/12_configuration.adoc[Configuration].
 . Wire-level requests, events, versions and argument types:
@@ -59,7 +59,7 @@ changes without changing a contract, update neither the contract nor the user
 document. `AGENTS.md` contains repository working constraints rather than
 product behavior.
 
-* link:doc/10_desktop.adoc[Using Nagi] — sessions, shortcuts, window actions and IPC
+* link:doc/10_desktop.adoc[Using nagi] — sessions, shortcuts, window actions and IPC
 * link:doc/12_configuration.adoc[Configuration] — KDL reference, examples, window rules, input and outputs
 * link:resources/config/example.kdl[Copyable example configuration]
 * link:doc/28_development.adoc[Development] — building, testing, diagnostics and benchmarks
@@ -67,9 +67,9 @@ product behavior.
 
 == Contributing
 
-You're welcome to use Nagi, report bugs and share ideas.
+You're welcome to use nagi, report bugs and share ideas.
 
-Nagi is currently a personal project. I'd like to keep it simple and shape it
+nagi is currently a personal project. I'd like to keep it simple and shape it
 around my own needs and preferences, so I'm not accepting external pull
 requests for now.
 

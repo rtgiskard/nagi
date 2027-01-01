@@ -236,7 +236,7 @@ pub(super) fn run(
         compositor: globals.bind(&qh, 1..=1, ())?,
         shell: globals.bind(&qh, 1..=1, ())?,
         presentation: globals.bind(&qh, 1..=1, ())?,
-        title: format!("Nagi {} benchmark", workload.name()),
+        title: format!("nagi {} benchmark", workload.name()),
         qh,
     };
     let count = match workload {

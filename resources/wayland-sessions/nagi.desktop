@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Nagi
+Name=nagi
 Comment=A Wayland desktop session
 Exec=nagi --session
 TryExec=nagi
