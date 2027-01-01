@@ -80,7 +80,7 @@ impl Nagi {
 
     pub(crate) fn fail(&mut self, error: Box<dyn std::error::Error>) {
         self.failure.get_or_insert(error);
-        self.loop_signal.stop();
+        self.request_exit();
     }
 }
 
@@ -242,7 +242,7 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
                     state.fail(error);
                 }
             }
-            WinitEvent::CloseRequested => state.loop_signal.stop(),
+            WinitEvent::CloseRequested => state.request_exit(),
         })?;
     Ok(())
 }

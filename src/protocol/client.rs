@@ -2,7 +2,10 @@ use crate::state::Nagi;
 use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
-        wayland_server::{Client, Display, backend::ClientData},
+        wayland_server::{
+            Client, Display,
+            backend::{ClientData, ClientId},
+        },
     },
     wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
 };
@@ -17,14 +20,14 @@ pub(crate) struct DeferredFocus {
 }
 
 impl Nagi {
-    pub(crate) fn input_method_socket(&mut self) -> std::io::Result<UnixStream> {
+    pub(crate) fn input_method_socket(&mut self) -> std::io::Result<(UnixStream, ClientId)> {
         let (server, socket) = UnixStream::pair()?;
         let data = ClientState {
             input_method: true,
             ..Default::default()
         };
-        self.display_handle.insert_client(server, Arc::new(data))?;
-        Ok(socket)
+        let client = self.display_handle.insert_client(server, Arc::new(data))?;
+        Ok((socket, client.id()))
     }
 
     pub(crate) fn init_wayland_listener(

@@ -31,7 +31,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
 
     state.keybinds = std::mem::take(&mut config.keybinds).with_navigation();
     state.cancel_key_repeat();
-    state.environment = config.environment;
+    state.environment = config.environment.into();
     if state.direct_session() {
         state.reload_devices();
     }

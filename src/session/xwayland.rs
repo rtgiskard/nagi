@@ -188,6 +188,9 @@ impl Satellite {
             state.events.insert_source(
                 Generic::new(socket.clone(), Interest::READ, Mode::Level),
                 |_, _, state| {
+                    if state.stopping {
+                        return Ok(PostAction::Remove);
+                    }
                     let mut satellite = state.xwayland.take().unwrap();
                     let Phase::Listening(tokens) = satellite.phase else {
                         unreachable!()

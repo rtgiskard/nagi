@@ -157,6 +157,44 @@ fn reenable_and_object_replacement_reset_edits_but_not_the_editors_commit_count(
 }
 
 #[test]
+fn a_new_private_connection_can_edit_without_inheriting_the_old_grab_or_text() {
+    let (mut server, mut app, mut ime) = Server::new();
+    let (method, _) = ime.input_method();
+    method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(&mut server);
+    app.editor(&mut server);
+    let text = app.text_input();
+    enable(&text, &mut app, &mut ime, &mut server);
+    method.commit_string("unfinished".into());
+    ime.sync(&mut server);
+    drop(method);
+    drop(ime);
+    app.sync(&mut server);
+    app.events.edits.clear();
+
+    let (socket, _) = server.nagi.input_method_socket().unwrap();
+    let mut replacement = Peer::new(socket, &mut server);
+    let (fresh, _) = replacement.input_method();
+    fresh.grab_keyboard(&replacement.queue.handle(), ());
+    replacement.sync(&mut server);
+    let serial = enable(&text, &mut app, &mut replacement, &mut server);
+    physical(&mut server, 1, 30, Pressed);
+    physical(&mut server, 2, 30, Released);
+    fresh.commit_string("fresh".into());
+    fresh.commit(serial);
+    replacement.sync(&mut server);
+    app.sync(&mut server);
+    assert!(matches!(
+        replacement.events.grab_keys.as_slice(),
+        [(_, 30, _), (_, 30, _)]
+    ));
+    assert!(matches!(
+        app.events.edits.as_slice(),
+        [Edit::CommitString { text: Some(s) }, Edit::Done { .. }] if s == "fresh"
+    ));
+}
+
+#[test]
 fn replacing_a_grab_retires_its_keys_and_keeps_new_key_serials_independent_of_text() {
     let (mut server, mut app, mut ime) = Server::new();
     app.bind::<wl_seat::WlSeat>()

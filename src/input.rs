@@ -829,7 +829,7 @@ impl Nagi {
             let raw = sym.raw();
             if direct && mods.ctrl && mods.alt && reserved_key(raw) {
                 if raw == keysyms::KEY_BackSpace {
-                    state.loop_signal.stop();
+                    state.request_exit();
                 } else {
                     state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
                 }

@@ -1,3 +1,5 @@
+mod input_method;
+pub(crate) use input_method::InputMethod;
 #[cfg(feature = "xwayland")]
 pub(crate) mod xwayland;
 
@@ -10,16 +12,17 @@ use smithay::reexports::{
     calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, generic::Generic},
     rustix::{
         event::{PollFd, PollFlags, poll},
-        io::{Errno, FdFlags, fcntl_setfd},
+        io::Errno,
         process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
     },
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
+    collections::BTreeMap,
     io::Read,
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-        unix::{net::UnixStream, process::CommandExt},
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::net::UnixStream,
     },
     process::{Child, Command, Stdio},
     rc::{Rc, Weak},
@@ -68,8 +71,16 @@ fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
 }
 
-fn application_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
-    display_env(command.envs(&state.environment), state);
+// Startup and its trusted input method keep the same environment even if
+// SIGHUP replaces the one used for subsequent shortcut launches.
+pub(crate) type Environment = Rc<BTreeMap<String, String>>;
+
+fn application_env<'a>(
+    command: &'a mut Command,
+    state: &Nagi,
+    environment: &BTreeMap<String, String>,
+) -> &'a mut Command {
+    display_env(command.envs(environment), state);
     command.env("XCURSOR_SIZE", state.cursor_config.size.to_string());
     if let Some(theme) = &state.cursor_config.theme {
         command.env("XCURSOR_THEME", theme);
@@ -119,11 +130,16 @@ pub(crate) fn run(
     result
 }
 
+struct PendingStartup {
+    startup: config::Startup,
+    command: Option<Command>,
+    environment: Environment,
+}
+
 // Event sources own the pidfds. Exited programs leave no open fd behind.
 struct Session {
     children: Vec<Weak<OwnedFd>>,
-    pending: Option<(config::Startup, Option<Command>)>,
-    stopping: Rc<Cell<bool>>,
+    pending: Option<PendingStartup>,
     signals: [signal_hook::SigId; 3],
 }
 
@@ -131,13 +147,10 @@ impl Session {
     fn new(state: &Nagi, startup: config::Startup, command: Option<Command>) -> Result<Self> {
         // Wake calloop without blocking signals in threads or exec'd children.
         let (read, write) = UnixStream::pair()?;
-        let stopping = Rc::new(Cell::new(false));
-        let cancel = stopping.clone();
         state.events.insert_source(
             Generic::new(read, Interest::READ, Mode::Level),
-            move |_, _, state| {
-                cancel.set(true);
-                state.loop_signal.stop();
+            |_, _, state| {
+                state.request_exit();
                 Ok(PostAction::Disable)
             },
         )?;
@@ -171,8 +184,11 @@ impl Session {
         })?;
         Ok(Self {
             children: Vec::new(),
-            pending: Some((startup, command)),
-            stopping,
+            pending: Some(PendingStartup {
+                startup,
+                command,
+                environment: state.environment.clone(),
+            }),
             signals: [term, interrupt, reload],
         })
     }
@@ -192,8 +208,7 @@ impl Session {
         // libseat may activate asynchronously. Consume the whole batch once,
         // after initial scanout and IPC setup, never on a later VT resume.
         if self.pending.is_none()
-            || self.stopping.get()
-            || state.failure.is_some()
+            || state.stopping
             || matches!(&state.backend, Some(crate::backend::Backend::Drm(d)) if !d.has_scanout())
         {
             return Ok(());
@@ -237,61 +252,41 @@ impl Session {
                 }
             }
         }
-        let (
-            config::Startup {
-                input_method,
-                programs,
-            },
+        let PendingStartup {
+            startup,
             command,
-        ) = self.pending.take().unwrap();
-        self.children.reserve(
-            programs.len() + usize::from(input_method.is_some()) + usize::from(command.is_some()),
-        );
-        if let Some(args) = input_method
-            && let Err(error) = self.launch_input_method(state, &args)
-        {
-            eprintln!("nagi: launching input method {:?}: {error}", args[0]);
+            environment,
+        } = self.pending.take().unwrap();
+        if let Some(args) = startup.input_method {
+            InputMethod::start(state, args, environment.clone());
         }
-        for args in programs {
-            if let Err(error) = self.launch(state, &mut configured_command(&args)) {
+        self.children
+            .reserve(startup.programs.len() + usize::from(command.is_some()));
+        let mut launch = |mut command: Command| -> Result<()> {
+            application_env(&mut command, state, &environment);
+            let fd = SessionChild::managed(state, &mut command, |_, status| status.map(drop))?;
+            self.children.push(fd);
+            Ok(())
+        };
+        for args in startup.programs {
+            if let Err(error) = launch(configured_command(&args)) {
                 eprintln!("nagi: launching startup command {:?}: {error}", args[0]);
             }
         }
-        if let Some(mut cmd) = command {
-            self.launch(state, &mut cmd)?;
+        if let Some(command) = command {
+            launch(command)?;
         }
-        Ok(())
-    }
-
-    fn launch_input_method(&mut self, state: &mut Nagi, args: &[String]) -> Result<()> {
-        let socket = state.input_method_socket()?;
-        let mut command = configured_command(args);
-        application_env(&mut command, state).env("WAYLAND_SOCKET", socket.as_raw_fd().to_string());
-        // Keep CLOEXEC in the compositor. Only the forked child clears it,
-        // using async-signal-safe fcntl on the socket owned by the closure.
-        unsafe {
-            command.pre_exec(move || {
-                fcntl_setfd(&socket, FdFlags::empty())?;
-                Ok(())
-            });
-        }
-        self.track(state, &mut command)
-    }
-
-    fn launch(&mut self, state: &Nagi, command: &mut Command) -> Result<()> {
-        self.track(state, application_env(command, state))
-    }
-
-    fn track(&mut self, state: &Nagi, command: &mut Command) -> Result<()> {
-        let fd = SessionChild::managed(state, command, |_, status| status.map(drop))?;
-        self.children.push(fd);
         Ok(())
     }
 
     fn shutdown(self, state: &Nagi) {
         // Notify everyone before waiting. Event source teardown reaps survivors.
         let live = || {
-            let children = self.children.iter().filter_map(Weak::upgrade);
+            let children = self
+                .children
+                .iter()
+                .filter_map(Weak::upgrade)
+                .chain(state.input_method.as_ref().and_then(|ime| ime.pidfd()));
             #[cfg(feature = "xwayland")]
             let children = children.chain(state.xwayland.as_ref().and_then(|s| s.pidfd()));
             children
@@ -342,9 +337,15 @@ fn stop_target() -> Result<()> {
 }
 
 impl Nagi {
+    pub(crate) fn request_exit(&mut self) {
+        self.stopping = true;
+        self.loop_signal.stop();
+    }
+
     pub(crate) fn launch_application(&mut self, command: &mut Command) -> Result<()> {
         let grant = self.shortcut_activation();
-        application_env(command, self).env("XDG_ACTIVATION_TOKEN", grant.as_str());
+        application_env(command, self, &self.environment)
+            .env("XDG_ACTIVATION_TOKEN", grant.as_str());
         // Shortcut applications may have unsaved work or outlive the session.
         let result = SessionChild::<OwnedFd>::spawn(command, false)
             .and_then(|child| child.watch(&self.events, |_, status| status.map(drop)));

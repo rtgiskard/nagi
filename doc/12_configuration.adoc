@@ -83,7 +83,7 @@ In a link:10_desktop.adoc#desktop-login[desktop login], Nagi sets
 applying `environment`. Custom variables are not imported into the session bus.
 
 Nagi starts the input method first, then each `spawn` in file order, then
-`--command` if supplied. Each line runs once, even if repeated. The Wayland
+`--command` if supplied. Each `spawn` runs once, even if repeated. The Wayland
 socket is ready, but Nagi does not wait for one application to become ready
 before starting the next. A failed `spawn` is reported without
 skipping later entries. If Nagi cannot launch `--command`, startup fails.
@@ -110,10 +110,16 @@ For native Wayland text input, configure one trusted foreground input method
 in `startup`. With Fcitx 5 and a Chinese engine installed, uncomment the
 `input-method` line above.
 
-Nagi launches the command once per session, without shell expansion. Only
-its private Wayland connection can bind the input method and virtual keyboard
-interfaces. An independently launched instance cannot take over. Do not run a
-second Fcitx instance on the same session bus. Select a Chinese engine in
+Only the private Wayland connection created for this process can bind the
+input method and virtual keyboard interfaces. Nagi revokes it when the process
+exits. An independently launched instance cannot take over.
+
+After a launch failure, crash or nonzero exit, Nagi retries after one, two
+and four seconds. Each attempt gets a new connection but keeps the command
+and `environment` from session startup, even after a reload. Running for 30
+seconds resets the retry limit. A successful exit or logout stops supervision.
+
+Do not run a second Fcitx instance on the same session bus. Select a Chinese engine in
 Fcitx and use its trigger key (normally Ctrl+Space) in a `text-input-v3`
 client such as foot. Omit `input-method` to run without an input method.
 

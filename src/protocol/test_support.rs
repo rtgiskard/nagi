@@ -501,7 +501,7 @@ impl Server {
             .handle()
             .insert_client(server, Arc::new(ClientState::default()))
             .unwrap();
-        let private = nagi.input_method_socket().unwrap();
+        let (private, _) = nagi.input_method_socket().unwrap();
         let mut server = Self {
             nagi,
             display,
