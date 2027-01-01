@@ -1184,11 +1184,19 @@ impl Scene {
         let upper = self
             .input_popup_hit(position)
             .or_else(|| self.panel_hit(true, position));
-        if self.overview.visible() {
+        if upper.is_some() {
             return upper;
         }
-        upper
-            .or_else(|| self.window_hit(state, position))
+        if self.overview.visible() {
+            let launcher = self.overview.launcher.as_ref()?;
+            let hit = self.panel_hit(false, position)?;
+            // Keep the normal lower-layer order and the preview's rounded
+            // hit boundary. A launcher never intercepts a preview selection.
+            return (matches!(&hit.target, Some(Target::Layer(root)) if root == launcher)
+                && self.overview_hit(position).is_none())
+            .then_some(hit);
+        }
+        self.window_hit(state, position)
             .or_else(|| self.panel_hit(false, position))
     }
 

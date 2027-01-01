@@ -492,10 +492,10 @@ impl Scene {
         })
     }
 
-    pub(crate) fn overview_launcher(&self) -> Option<&WlSurface> {
+    pub(crate) fn overview_launchers(&self) -> impl Iterator<Item = &WlSurface> {
         self.panels(true)
             .chain(self.panels(false))
-            .find(|p| {
+            .filter(|p| {
                 p.policy.focus_on_type_in_overview
                     && !p.backdrop()
                     && p.state.unwrap().keyboard_interactivity == KeyboardInteractivity::OnDemand

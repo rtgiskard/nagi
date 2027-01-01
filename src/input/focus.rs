@@ -164,6 +164,11 @@ impl Nagi {
                 }
             }
             Target::Layer(root) => {
+                // The launcher and its menus already own this interaction.
+                // Closing overview could hide a Top launcher behind fullscreen.
+                if self.scene.overview.launcher.as_ref() == Some(&root) {
+                    return;
+                }
                 if self
                     .scene
                     .layer_input(&root)
@@ -210,14 +215,21 @@ impl Nagi {
         }
         let layer = self.scene.exclusive_layer().cloned();
         if layer.is_none() && self.scene.overview.open() {
-            // A new match must wait for its own initiating key, not inherit
-            // input from a launcher that disappeared or lost eligibility.
-            if self.scene.overview.launcher.is_some()
-                && self.scene.overview.launcher.as_ref() != self.scene.overview_launcher()
+            // Stacking selects the first recipient, not the owner of an
+            // ongoing edit. Never transfer it to another launcher on reload.
+            if let Some(root) = &self.scene.overview.launcher
+                && !self
+                    .scene
+                    .overview_launchers()
+                    .any(|candidate| candidate == root)
             {
                 self.scene.overview.launcher = None;
             }
             let target = self.scene.overview.launcher.clone().map(Target::Layer);
+            if target != self.keyboard_root {
+                // Lower layers are interactive only while editing in them.
+                self.invalidate_pointer();
+            }
             self.set_keyboard_root(target, serial);
             return;
         }

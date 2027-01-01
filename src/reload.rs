@@ -172,6 +172,36 @@ mod tests {
     }
 
     #[test]
+    fn a_new_higher_launcher_does_not_interrupt_an_existing_edit() {
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+        let (mut server, mut app, _) = Server::new();
+        let rules = |namespace: &str| {
+            config::Config::for_test(&format!(
+                r#"layers {{ rule {{ match namespace="{namespace}"; focus-on-type-in-overview; }} }}"#
+            ))
+        };
+        apply_config(&mut server.nagi, rules("^first$")).unwrap();
+        let _first = app.on_demand(&mut server, Layer::Top, "first");
+        let _other = app.on_demand(&mut server, Layer::Overlay, "second");
+        assert!(server.nagi.set_overview(Some(true)));
+        let type_key = |server: &mut Server| {
+            for event in [KeyState::Pressed, KeyState::Released] {
+                server
+                    .nagi
+                    .process_keyboard_event(Keycode::from(38u32), event, InputTime::now());
+            }
+        };
+        type_key(&mut server);
+        let first = server.nagi.keyboard_root_surface().unwrap();
+        apply_config(&mut server.nagi, rules(".*")).unwrap();
+        assert_eq!(server.nagi.keyboard_root_surface(), Some(first.clone()));
+        apply_config(&mut server.nagi, rules("^second$")).unwrap();
+        assert!(server.nagi.keyboard_root_surface().is_none());
+        type_key(&mut server);
+        assert_ne!(server.nagi.keyboard_root_surface().unwrap(), first);
+    }
+
+    #[test]
     fn reloading_rules_distinguishes_hidden_tiles_and_active_floats() {
         use crate::layout::Transfer;
 

@@ -58,6 +58,7 @@ pub(crate) struct Events {
     globals: HashMap<String, u32>,
     pub(crate) frames: usize,
     pub(crate) keys: Vec<u32>,
+    pub(crate) key_press: Option<u32>,
     key_states: Vec<wl_keyboard::KeyState>,
     pub(crate) entered_keys: Option<Vec<u8>>,
     depressed: u32,
@@ -209,9 +210,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { key, state, .. } => {
+            wl_keyboard::Event::Key {
+                key, state, serial, ..
+            } => {
+                let state = state.into_result().unwrap();
+                if state == wl_keyboard::KeyState::Pressed {
+                    s.key_press = Some(serial);
+                }
                 s.keys.push(key);
-                s.key_states.push(state.into_result().unwrap());
+                s.key_states.push(state);
             }
             wl_keyboard::Event::Enter { keys, .. } => s.entered_keys = Some(keys),
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => s.depressed = mods_depressed,
@@ -1407,10 +1414,7 @@ fn physical_and_returned_keys_release_once_in_either_teardown_order() {
 #[test]
 fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
     use smithay::backend::input::{KeyState, Keycode};
-    use wayland_protocols_wlr::layer_shell::v1::client::{
-        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
-        zwlr_layer_surface_v1::KeyboardInteractivity,
-    };
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
     let (mut server, mut app, mut ime) = Server::new();
     server.nagi.scene.layer_rules = Config::for_test(
@@ -1444,24 +1448,7 @@ fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
     let candidate = server.nagi.scene.input_popup_tree().unwrap().0.clone();
     assert!(!server.nagi.scene.input_popup_private());
 
-    let launcher = app
-        .bind::<wl_compositor::WlCompositor>()
-        .create_surface(&q, ());
-    let panel = app.bind::<ZwlrLayerShellV1>().get_layer_surface(
-        &launcher,
-        None,
-        Layer::Top,
-        "launcher".into(),
-        &q,
-        (),
-    );
-    panel.set_size(128, 64);
-    panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    launcher.commit();
-    app.sync(&mut server);
-    launcher.attach(Some(&app.buffer()), 0, 0);
-    launcher.commit();
-    app.sync(&mut server);
+    let _launcher = app.on_demand(&mut server, Layer::Top, "launcher");
     assert!(server.nagi.set_overview(Some(true)));
     assert!(server.nagi.scene.input_popup_tree().is_none());
     for state in [KeyState::Pressed, KeyState::Released] {

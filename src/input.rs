@@ -812,13 +812,14 @@ impl Nagi {
                 FilterResult::Intercept(Some((binding, *mods)))
             } else if state.scene.overview.open() && state.keyboard_root.is_none() {
                 let sym = key.modified_sym();
-                if sym.is_modifier_key() && state.scene.overview_launcher().is_some() {
+                let launcher = || state.scene.overview_launchers().next();
+                if sym.is_modifier_key() && launcher().is_some() {
                     // Include held modifiers in enter and forward their releases.
                     return FilterResult::Forward;
                 }
                 if !(mods.logo || mods.alt || mods.ctrl)
                     && sym.key_char().is_some_and(|ch| !ch.is_control())
-                    && let Some(root) = state.scene.overview_launcher()
+                    && let Some(root) = launcher()
                 {
                     // Smithay updates XKB before this filter, but only adds
                     // forwarded keys to enter afterwards. Focus now so the

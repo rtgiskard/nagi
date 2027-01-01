@@ -122,8 +122,10 @@ impl XdgActivationHandler for Nagi {
                 return;
             }
         };
-        if authorized && self.drag.is_none() {
-            self.focus_window_by_id(id);
+        // Unlike overview navigation, an accepted activation transfers the
+        // keyboard. A rejected selection must leave the current edit intact.
+        if authorized && self.drag.is_none() && self.focus_window_by_id(id) {
+            self.set_overview(Some(false));
         }
     }
 }

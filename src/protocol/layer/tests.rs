@@ -10,12 +10,38 @@ use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
     protocol::{wl_compositor, wl_output, wl_seat, wl_surface},
 };
+use wayland_protocols::xdg::{
+    activation::v1::client::{
+        xdg_activation_token_v1::{self as token, XdgActivationTokenV1},
+        xdg_activation_v1::XdgActivationV1,
+    },
+    shell::client::{xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_wm_base::XdgWmBase},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{Anchor, Event, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 delegate_noop!(Events: ignore ZwlrLayerShellV1);
+delegate_noop!(Events: ignore XdgPositioner);
+delegate_noop!(Events: ignore XdgPopup);
+delegate_noop!(Events: ignore XdgActivationV1);
+
+type Grant = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+impl Dispatch<XdgActivationTokenV1, Grant> for Events {
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationTokenV1,
+        event: token::Event,
+        grant: &Grant,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let token::Event::Done { token } = event {
+            *grant.lock().unwrap() = Some(token);
+        }
+    }
+}
 
 impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
     fn event(
@@ -90,28 +116,41 @@ fn launcher(server: &mut Server, peer: &mut Peer) -> (wl_surface::WlSurface, Zwl
         }"#,
     )
     .layers;
-    let q = peer.queue.handle();
-    peer.bind::<wl_seat::WlSeat>().get_keyboard(&q, ());
-    let surface = peer
-        .bind::<wl_compositor::WlCompositor>()
-        .create_surface(&q, ());
-    let panel = peer.bind::<ZwlrLayerShellV1>().get_layer_surface(
-        &surface,
-        None,
-        Layer::Top,
-        "launcher".into(),
-        &q,
-        (),
-    );
-    panel.set_size(128, 64);
-    panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    surface.commit();
-    peer.sync(server);
-    surface.attach(Some(&peer.buffer()), 0, 0);
-    surface.commit();
-    peer.sync(server);
+    peer.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&peer.queue.handle(), ());
+    let pair = peer.on_demand(server, Layer::Top, "launcher");
     assert!(server.nagi.set_overview(Some(true)));
-    (surface, panel)
+    pair
+}
+
+impl Peer {
+    pub(crate) fn on_demand(
+        &mut self,
+        server: &mut Server,
+        layer: Layer,
+        namespace: &str,
+    ) -> (wl_surface::WlSurface, ZwlrLayerSurfaceV1) {
+        let q = self.queue.handle();
+        let surface = self
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let panel = self.bind_version::<ZwlrLayerShellV1>(2).get_layer_surface(
+            &surface,
+            None,
+            layer,
+            namespace.into(),
+            &q,
+            (),
+        );
+        panel.set_size(128, 64);
+        panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        surface.commit();
+        self.sync(server);
+        surface.attach(Some(&self.buffer()), 0, 0);
+        surface.commit();
+        self.sync(server);
+        (surface, panel)
+    }
 }
 
 fn key(server: &mut Server, code: u32, state: KeyState) {
@@ -193,6 +232,181 @@ fn overview_launcher_loses_focus_on_unmap_and_exclusive_takeover() {
     surface.commit();
     peer.sync(&mut server);
     assert!(server.nagi.keyboard_root_surface().is_none());
+}
+
+#[test]
+fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
+    use crate::protocol::ime::tests::TouchNotice::*;
+    use smithay::backend::input::ButtonState;
+    let (mut server, mut app, _) = Server::new();
+    server.nagi.seat.add_touch();
+    app.bind::<wl_seat::WlSeat>()
+        .get_touch(&app.queue.handle(), ());
+    app.editor(&mut server);
+    assert!(server.nagi.execute_action(crate::action::Action::SetMode(
+        crate::window::Mode::Fullscreen,
+        Some(true)
+    )));
+    assert!(server.nagi.scene.fullscreen_for(&server.output));
+    let _launcher = launcher(&mut server, &mut app);
+    tap(&mut server, 30);
+    let root = server.nagi.keyboard_root_surface().unwrap();
+    let point = server
+        .nagi
+        .scene
+        .surface_mapping(&root)
+        .unwrap()
+        .global((24., 24.).into());
+    let now = InputTime::now();
+    server.nagi.pointer_absolute(now, point);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        server.nagi.pointer_button(0x110, state, now);
+    }
+    assert!(
+        matches!(&server.nagi.input_trigger, Some(crate::input::InputTrigger::Client { target: Target::Layer(s), .. }) if *s == root)
+    );
+    server.nagi.touch_down(1, 0, point, now);
+    server.nagi.touch_up(0, now);
+    server.nagi.finish_touch_frame();
+    tap(&mut server, 28);
+    app.sync(&mut server);
+    assert_eq!(app.events.touch, [Down, Up, Frame]);
+    assert_eq!(app.events.keys, [30, 30, 28, 28]);
+    assert!(server.nagi.scene.overview.open());
+    assert_eq!(server.nagi.keyboard_root_surface(), Some(root));
+    assert!(server.nagi.set_overview(Some(false)));
+    assert!(server.nagi.focused_window().is_some());
+}
+
+#[test]
+fn lower_launcher_menu_is_interactive_only_outside_previews() {
+    use smithay::backend::input::ButtonState;
+    let (mut server, mut app, _) = Server::new();
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    app.editor(&mut server);
+    let (surface, panel) = launcher(&mut server, &mut app);
+    panel.set_layer(Layer::Bottom);
+    panel.set_anchor(Anchor::Top | Anchor::Left);
+    surface.commit();
+    app.sync(&mut server);
+    let now = InputTime::now();
+    let point = (15., 15.).into();
+    let pointer = server.nagi.seat.get_pointer().unwrap();
+    server.nagi.pointer_absolute(now, point);
+    assert!(pointer.current_focus().is_none());
+    tap(&mut server, 30);
+    app.sync(&mut server);
+    server.nagi.refresh_pointer();
+    let root = server.nagi.keyboard_root_surface().unwrap();
+    assert_eq!(pointer.current_focus(), Some(root.clone()));
+    let q = app.queue.handle();
+    let shell = app.bind::<XdgWmBase>();
+    let positioner = shell.create_positioner(&q, ());
+    positioner.set_size(128, 64);
+    positioner.set_anchor_rect(0, 0, 128, 64);
+    let menu = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let xdg = shell.get_xdg_surface(&menu, &q, ());
+    let role = xdg.get_popup(None, &positioner, &q, ());
+    panel.get_popup(&role);
+    role.grab(&app.bind(), app.events.key_press.unwrap());
+    menu.commit();
+    app.sync(&mut server);
+    menu.attach(Some(&app.buffer()), 0, 0);
+    menu.commit();
+    app.sync(&mut server);
+    let popup = server
+        .nagi
+        .seat
+        .get_keyboard()
+        .unwrap()
+        .current_focus()
+        .unwrap();
+    assert_ne!(popup, root);
+    let point = server
+        .nagi
+        .scene
+        .surface_mapping(&popup)
+        .unwrap()
+        .global((15., 15.).into());
+    server.nagi.pointer_absolute(now, point);
+    assert_eq!(pointer.current_focus(), Some(popup));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        server.nagi.pointer_button(0x110, state, now);
+    }
+    assert!(server.nagi.popup_grab.is_some());
+    role.destroy();
+    app.sync(&mut server);
+    let bounds = server
+        .nagi
+        .scene
+        .render_candidates_for(&server.output)
+        .next()
+        .unwrap()
+        .bounds;
+    let center =
+        (bounds.loc.to_f64() + bounds.size.to_f64().to_point().downscale(2.)).to_logical(1.25);
+    assert!(server.nagi.scene.overview_hit(center).is_some());
+    panel.set_layer(Layer::Background);
+    panel.set_margin(center.y as i32 - 16, 0, 0, center.x as i32 - 16);
+    surface.commit();
+    app.sync(&mut server);
+    assert_eq!(server.nagi.keyboard_root_surface(), Some(root));
+    assert!(server.nagi.scene.hit(center).is_none());
+    panel.set_margin(0, 0, 0, 0);
+    surface.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scene.hit((15., 15.).into()).is_some());
+}
+
+#[test]
+fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
+    for remote in [false, true] {
+        let (mut server, mut app, _) = Server::new();
+        let editor = app.editor(&mut server);
+        let original = server.nagi.keyboard_root_surface().unwrap();
+        if remote {
+            let other = Output::new("other".into(), server.output.physical_properties());
+            other.change_current_state(
+                server.output.current_mode(),
+                None,
+                None,
+                Some((800, 0).into()),
+            );
+            server.nagi.attach_secondary_output(&other);
+            assert!(server.nagi.execute_action(
+                crate::action::Action::parse("focus-output", Some("right"), None, None).unwrap()
+            ));
+        }
+        let (surface, _panel) = launcher(&mut server, &mut app);
+        let activation = app.bind::<XdgActivationV1>();
+        let grant = Grant::default();
+        for stale in [true, false] {
+            tap(&mut server, 30);
+            app.sync(&mut server);
+            let token = activation.get_activation_token(&app.queue.handle(), grant.clone());
+            token.set_serial(app.events.key_press.unwrap(), &app.bind());
+            token.set_surface(&surface);
+            token.commit();
+            app.sync(&mut server);
+            if stale {
+                tap(&mut server, 31);
+            }
+            activation.activate(grant.lock().unwrap().take().unwrap(), &editor);
+            app.sync(&mut server);
+            if stale {
+                assert!(server.nagi.scene.overview.open());
+                assert!(matches!(server.nagi.keyboard_root, Some(Target::Layer(_))));
+            }
+        }
+        assert!(!server.nagi.scene.overview.open());
+        assert_eq!(server.nagi.scene.output(), Some(&server.output));
+        assert_eq!(
+            server.nagi.seat.get_keyboard().unwrap().current_focus(),
+            Some(original)
+        );
+    }
 }
 
 #[test]
