@@ -76,9 +76,13 @@ runs the configured programs. Plain `nagi` does not manage systemd targets.
 To run a user service only with Nagi, set `PartOf=nagi-session.target` in
 its `[Unit]` section and `WantedBy=nagi-session.target` in `[Install]`, then
 enable the service with `systemctl --user enable SERVICE`. Do not also launch
-it from `startup`. On exit Nagi requests a stop of its own target, not the
-shared graphical target. Use one graphical login per user manager; the target
-and activation environment are not per display.
+it from `startup`. On exit Nagi stops its own target, not the shared graphical
+target. It waits up to one second for `systemctl`; slow services can finish
+stopping after Nagi exits. Use one graphical login per user manager; the
+target and activation environment are not per display.
+
+Nagi does not start an idle manager or locker. Use your desktop shell or
+user services bound to `nagi-session.target` to manage these policies.
 
 For desktop applications install `xdg-desktop-portal`,
 `xdg-desktop-portal-gtk` for general interfaces such as file selection,
@@ -571,6 +575,11 @@ Captures are rejected while an `ext-session-lock-v1` session is pending or
 active, including frames queued by a session created before locking.
 
 == Session lock
+
+For locking before sleep, configure your session manager to wait for the
+locker's confirmation before releasing the logind sleep delay inhibitor.
+Starting a locker alone does not guarantee the desktop is hidden before
+suspend. Check the inhibitor timeout and test unlocking before relying on it.
 
 Nagi implements `ext-session-lock-v1`. A lock request immediately suppresses
 normal keyboard, pointer and touch delivery, shortcuts, IPC actions and

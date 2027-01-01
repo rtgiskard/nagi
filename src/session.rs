@@ -45,9 +45,11 @@ pub(crate) enum DesktopSession {
 
 fn target_command(action: &str) -> Command {
     let mut command = Command::new("systemctl");
-    command
-        .stdin(Stdio::null())
-        .args(["--user", "--no-block", action, "nagi-session.target"]);
+    command.stdin(Stdio::null()).arg("--user");
+    if action == "start" {
+        command.arg("--no-block");
+    }
+    command.args([action, "nagi-session.target"]);
     command
 }
 
