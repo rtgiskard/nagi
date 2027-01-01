@@ -12,12 +12,14 @@ bindings from the same XML revision with `wayland-scanner`.
 == Connecting and choosing an interface
 
 Bind `nagi_shell_v1` at version 2 on the normal Wayland display connection.
-The root sends `capabilities` once and ends its initial batch with `done`.
-A full desktop
-subscription provides initial state and incremental changes, enough for a
-panel that shows workspaces and the focused window. An
-<<_security_and_resource_limits,extension-only binding>> has no desktop
-stream. Both kinds of root accept requests for advertised extensions.
+The root first sends `capabilities` and then an initial `done`; this initial
+barrier never contains desktop objects. A root advertises `desktop` when a
+full desktop stream is available, but desktop publication starts only after
+an explicit `subscribe_desktop` request. That request is followed by the
+initial desktop snapshot and its own `done`. Other extensions do not require
+a desktop subscription. Capacity advertised at bind is not a reservation.
+Build both endpoints from the same XML: unreleased revisions of version 2
+may have incompatible request layouts.
 
 [cols="2,2,4",options="header"]
 |===
@@ -70,7 +72,7 @@ not expose preedit or surrounding text.
 On a full subscription, build a private model while dispatching events.
 nagi creates objects before
 referencing them and sends initial properties, membership, selection and focus
-before the first `done(serial)`. Publish the model only at `done`. Later batches
+before the desktop subscription’s first `done(serial)`. Publish the model only at `done`. Later batches
 carry changes, not a fresh object list. A batch can have no core property
 changes, for example when only inspection data changed. The serial counts
 batches on this root starting at one; it is not a request acknowledgement.
@@ -134,7 +136,7 @@ and match it to `result(serial, status)`, independently of root batch numbers.
 `applied` reports compositor dispatch, not a subsequent client response. For
 example, a successful close sends a request to the application; only removal
 confirms the window is gone. `not_applied` covers a no-op or a policy block,
-`not_found` a missing target and `rejected` invalid arguments. These outcomes
+`not_found` a missing target and `rejected` invalid arguments or configuration. These outcomes
 are distinct from a Wayland protocol error or a lost connection. Do not replay
 an action on timeout: it may already have taken effect.
 
@@ -146,14 +148,17 @@ an action on timeout: it may already have taken effect.
 * `move_selection` moves a window vertically or a column horizontally.
   `set_column_display`, `set_mode`, `resize` and `tag` change the selection
   without requiring a window ID.
-* `move_workspace` reorders the current workspace. `workspace` instead targets
-  `up`, `down` or an index on the active output. Choose `focus` to switch,
+* `move_workspace` reorders the current workspace. `workspace_relative` targets
+  `up` or `down`; `workspace_index` targets a one-based position on the active output. Choose `focus` to switch,
   or `window` or `column` to move the selection there.
-* `output` targets a connector name, `left`, `right`, `up`, `down`, `next`
-  or `previous`. It accepts the same transfers as `workspace` and can also
-  move a whole workspace.
+* `output_named` targets a connector (case-insensitive); `output_relative` accepts `left`, `right`, `up`, `down`, `next`
+  or `previous`. Both accept the same transfers as workspace requests and can also
+  move a whole workspace. A missing connector returns `not_found`; no
+  relative neighbor returns `not_applied`.
 * `set_overview` takes `on`, `off` or `toggle`. The `overview` subscription
   is only needed to observe changes.
+* `reload` validates and applies the active configuration, even during lock,
+  a popup grab or shutdown. A failed reload reports `rejected`.
 * `quit` requests an orderly compositor exit. nagi reports `applied` before
   exiting. A locked session, an active popup grab or a shutdown already in
   progress returns `not_applied`. Destroying the control object only releases it.
@@ -210,17 +215,20 @@ server-side CLI parser is involved.
 
 Access follows the Wayland display connection. Grant it only to trusted clients.
 nagi still applies desktop policy to requests: for example, session lock blocks
-control actions. Disconnecting releases the client's protocol resources and
+control actions except `reload`. Disconnecting releases the client's protocol resources and
 cancels its outstanding measurement.
 
-Each Wayland connection can bind one live root. nagi allows 16 full desktop
-subscriptions. When those slots are occupied, up to eight additional roots
-can still use `control`, `inspection`, `overview` and, in direct sessions,
-`diagnostics`. These roots do not advertise `desktop` and send no output,
-workspace, toplevel or focus events. After the initial `done`, clients
-receive only the requested extension traffic and its barriers, such as
-`done` for an overview state change. A one-shot query can therefore succeed
-when a new `event-stream` cannot start.
+Each Wayland connection can bind one live root. At bind time nagi advertises
+whether desktop capacity exists; the capacity is 16 simultaneous desktop
+streams and 24 roots total. A root without a desktop stream still receives
+the capability event and initial `done`, and can use its advertised
+extensions. `subscribe_desktop` consumes a desktop slot and starts the full
+initial snapshot; if no slot is available it fails with
+`subscription_limit`. Unsubscribed roots receive only requested extension traffic and its barriers. A one-shot query can therefore
+succeed when a new `event-stream` cannot start. Root errors are
+`unsupported_version`, `subscription_limit`, `duplicate_extension`,
+`unsupported_extension` and `inactive_subscription`; clients should treat
+these as protocol errors rather than action results.
 
 Destroy workspace and toplevel proxies promptly after `removed`. nagi
 disconnects a client that accumulates more than 4096 such retired objects

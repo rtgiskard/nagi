@@ -19,8 +19,12 @@ Run the compositor IPC command to parse and validate the active file again:
 
 [source,sh]
 ----
-nagi msg reload
+nagi msg reload --json
 ----
+
+`--json` returns the script result fields `applied` and snake_case `status`.
+Unlike ordinary desktop actions, reload is allowed during session lock,
+a popup grab or shutdown. A failed reload returns `rejected`.
 
 Reload is transactional: a parse, XKB or output-probe failure is reported and
 leaves the active configuration unchanged, even with `--session`.
