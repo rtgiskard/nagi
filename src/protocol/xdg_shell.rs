@@ -199,6 +199,7 @@ impl Nagi {
             return;
         };
         self.nagi_shell.metadata_changed(id);
+        self.capture.window_metadata(id, surface);
         if affects_style && self.scene.windows.mapped(id) {
             self.refresh_window_style(id);
         }

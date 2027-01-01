@@ -185,6 +185,10 @@ impl Dispatch<Manager, Arc<History>> for Nagi {
             size.w as u32 * 4,
         );
         if frame.version() >= 3 {
+            let code = smithay::backend::allocator::Fourcc::Xrgb8888;
+            if state.capture.formats.modifiers(code).next().is_some() {
+                frame.linux_dmabuf(code as u32, size.w as u32, size.h as u32);
+            }
             frame.buffer_done();
         }
     }
@@ -212,11 +216,15 @@ impl Dispatch<Frame, FrameData> for Nagi {
             frame.post_error(frame::Error::AlreadyUsed, "frame already used");
             return;
         }
-        let size = info.buffer_rect().size;
-        if !capture::valid_shm(&buffer, size) {
+        let rect = info.buffer_rect();
+        if !state
+            .capture
+            .formats
+            .valid_buffer(&buffer, rect.size, frame.version() >= 3)
+        {
             frame.post_error(
                 frame::Error::InvalidBuffer,
-                "expected matching 32-bit SHM buffer",
+                "expected matching SHM or renderable DMA-BUF",
             );
             return;
         }

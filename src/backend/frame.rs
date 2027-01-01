@@ -76,7 +76,9 @@ impl WinitFrame {
                     background,
                 );
                 state.screencopy.draw(&mut batch);
-                state.capture.draw(&mut batch);
+                state
+                    .capture
+                    .draw(&mut batch, &state.scene, |_, _, _| Ok(()));
             }
             #[cfg(feature = "benchmark")]
             let prepared = state.benchmark.as_ref().map(|_| Instant::now());

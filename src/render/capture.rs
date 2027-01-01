@@ -1,18 +1,19 @@
 use std::{cell::OnceCell, ptr};
 
 use super::{FrameElement, PrivateElement};
+use smithay::backend::allocator::{Buffer as _, format::FormatSet};
 use smithay::backend::renderer::{
     element::{Element, Id, Kind, RenderElement, render_elements, solid::SolidColorRenderElement},
     utils::{CommitCounter, OpaqueRegions},
 };
 use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
 use smithay::utils::Scale;
-use smithay::wayland::shm;
+use smithay::wayland::{dmabuf::get_dmabuf, shm};
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, ExportMem, Offscreen,
+            Bind, Blit, ExportMem, Offscreen, TextureFilter,
             damage::OutputDamageTracker,
             gles::{GlesError, GlesFrame, GlesMapping, GlesRenderer, GlesTexture},
         },
@@ -142,7 +143,7 @@ impl<'a> CaptureScene<'a> {
     }
 }
 
-pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
+fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
     matches!(
         shm::with_buffer_contents(buffer, |_, _, data| {
             matches!(data.format, Format::Xrgb8888 | Format::Argb8888)
@@ -152,6 +153,47 @@ pub(crate) fn valid_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
         }),
         Ok(true)
     )
+}
+
+// Only advertise pairs that the renderer can both import and write. WLR
+// negotiates a single fourcc, whereas EXT also negotiates its modifiers.
+#[derive(Default)]
+pub(crate) struct Formats {
+    node: Option<smithay::backend::drm::DrmNode>,
+    writable: FormatSet,
+}
+
+impl Formats {
+    pub(crate) fn set(&mut self, node: Option<smithay::backend::drm::DrmNode>, formats: FormatSet) {
+        self.node = node;
+        self.writable = formats;
+    }
+
+    pub(crate) fn modifiers(&self, code: Fourcc) -> impl Iterator<Item = u64> + '_ {
+        self.writable
+            .iter()
+            .filter(move |f| f.code == code)
+            .map(|f| u64::from(f.modifier))
+    }
+
+    pub(crate) fn device(&self) -> Option<Vec<u8>> {
+        self.node.map(|node| node.dev_id().to_ne_bytes().to_vec())
+    }
+
+    pub(crate) fn valid_buffer(
+        &self,
+        buffer: &WlBuffer,
+        size: Size<i32, Physical>,
+        dma: bool,
+    ) -> bool {
+        let Ok(dmabuf) = get_dmabuf(buffer) else {
+            return valid_shm(buffer, size);
+        };
+        dma && dmabuf.size().w == size.w
+            && dmabuf.size().h == size.h
+            && dmabuf.flags().is_empty()
+            && self.writable.contains(&dmabuf.format())
+    }
 }
 
 // Allocate the large tracker only for a stream that actually requests pixels.
@@ -171,6 +213,7 @@ struct Baseline {
 pub(crate) struct Batch<'a> {
     pub output: &'a Output,
     background: [f32; 4],
+    window_size: Option<Size<i32, Physical>>,
     renderer: &'a mut GlesRenderer,
     scene: CaptureScene<'a>,
     cursor_count: usize,
@@ -196,6 +239,7 @@ impl<'a> Batch<'a> {
         Self {
             output,
             background,
+            window_size: None,
             renderer,
             scene: CaptureScene {
                 display: elements,
@@ -205,6 +249,35 @@ impl<'a> Batch<'a> {
             textures: [None, None],
             pixels: None,
         }
+    }
+
+    // Windows use the owner's pixel density, but not its scanout transform.
+    pub(crate) fn window(
+        output: &'a Output,
+        renderer: &'a mut GlesRenderer,
+        elements: &'a [FrameElement],
+        cursor_count: usize,
+        size: Size<i32, Physical>,
+    ) -> Self {
+        Self {
+            window_size: Some(size),
+            ..Self::new(output, renderer, elements, cursor_count, [0., 0., 0., 1.])
+        }
+    }
+
+    fn tracker(&self) -> OutputDamageTracker {
+        match self.window_size {
+            Some(size) => OutputDamageTracker::new(
+                size,
+                self.output.current_scale().fractional_scale(),
+                Transform::Normal,
+            ),
+            None => OutputDamageTracker::from_output(self.output),
+        }
+    }
+
+    pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
+        self.renderer
     }
 
     fn start(&self, cursor: bool) -> usize {
@@ -237,7 +310,7 @@ impl<'a> Batch<'a> {
                 output: self.output.downgrade(),
                 region,
                 background: self.background,
-                tracker: OutputDamageTracker::from_output(self.output),
+                tracker: self.tracker(),
             })
         });
         if check {
@@ -270,39 +343,43 @@ impl<'a> Batch<'a> {
         buffer: &WlBuffer,
         baseline: Option<&mut OutputDamageTracker>,
     ) -> crate::Result<()> {
+        let dma = get_dmabuf(buffer).ok();
         let start = self.start(cursor);
-        let slot = &mut self.textures[usize::from(start != 0)];
+        let slot = usize::from(start != 0);
         // Sharing pixels never shares damage history. Damage-only updates
         // don't refresh Smithay's effect cache, so render blur on scratch.
         let display = &self.scene.display[start..];
         let filtered = self.scene.filtered(self.output, start);
         let mut baseline = baseline;
-        if let Some(tracker) = baseline
-            .take_if(|_| slot.is_some() || display.iter().any(Element::is_framebuffer_effect))
-        {
+        if let Some(tracker) = baseline.take_if(|_| {
+            self.textures[slot].is_some()
+                || match filtered {
+                    Some(items) => items.iter().any(Element::is_framebuffer_effect),
+                    None => display.iter().any(Element::is_framebuffer_effect),
+                }
+        }) {
             match filtered {
                 Some(items) => tracker.damage_output(0, items)?,
                 None => tracker.damage_output(0, display)?,
             };
         }
-        if let Some(pixels) = &self.pixels
+        if dma.is_none()
+            && let Some(pixels) = &self.pixels
             && pixels.start == start
             && pixels.rect == rect
         {
             let bytes = self.renderer.map_texture(&pixels.mapping)?;
             return copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes);
         }
-        self.pixels = None;
-        let fresh = slot.is_none();
-        let mut texture = match slot.take() {
+        let fresh = self.textures[slot].is_none();
+        let mut texture = match self.textures[slot].take() {
             Some(texture) => texture,
             None => {
                 let size = self
-                    .output
-                    .current_mode()
-                    .ok_or("missing capture mode")?
-                    .size;
-                let size = size.to_logical(1).to_buffer(1, Transform::Normal);
+                    .window_size
+                    .unwrap_or_else(|| self.output.current_mode().expect("configured output").size)
+                    .to_logical(1)
+                    .to_buffer(1, Transform::Normal);
                 self.renderer.create_buffer(Fourcc::Argb8888, size)?
             }
         };
@@ -312,7 +389,7 @@ impl<'a> Batch<'a> {
             let tracker = match baseline {
                 Some(tracker) => tracker,
                 None => {
-                    scratch = OutputDamageTracker::from_output(self.output);
+                    scratch = self.tracker();
                     &mut scratch
                 }
             };
@@ -329,6 +406,24 @@ impl<'a> Batch<'a> {
                 )?,
             };
         }
+        if let Some(dma) = dma {
+            // Never render a scene while its client-supplied destination may
+            // also be sampled. Blit the filtered image, including for crops.
+            // Smithay flushes the blit; linux-dmabuf uses implicit fences.
+            let mut dma = dma.clone();
+            let mut destination = self.renderer.bind(&mut dma)?;
+            let _sync = self.renderer.blit(
+                &target,
+                &mut destination,
+                rect,
+                Rectangle::from_size(rect.size),
+                TextureFilter::Nearest,
+            )?;
+            drop(target);
+            self.textures[slot] = Some(texture);
+            return Ok(());
+        }
+        self.pixels = None;
         let region = Rectangle::new(
             (rect.loc.x, rect.loc.y).into(),
             (rect.size.w, rect.size.h).into(),
@@ -339,7 +434,7 @@ impl<'a> Batch<'a> {
         let bytes = self.renderer.map_texture(&mapping)?;
         copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)?;
         drop(target);
-        *slot = Some(texture);
+        self.textures[slot] = Some(texture);
         self.pixels = Some(Readback {
             start,
             rect,

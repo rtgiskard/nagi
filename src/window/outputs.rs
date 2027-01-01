@@ -52,7 +52,7 @@ impl Nagi {
         } else {
             self.scene.attach_output(output, false);
         }
-        self.capture.output_changed(output);
+        self.capture.output_changed(output, &self.scene);
         if previous != self.scene.scale_for(output) {
             self.refresh_surface_scales();
         }
@@ -118,6 +118,7 @@ impl Nagi {
             return false;
         }
         if transfer != OutputTransfer::Focus {
+            self.capture_windows_moved(output);
             self.resize_layout(None);
             self.resize_output(output);
         }

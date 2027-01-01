@@ -187,6 +187,10 @@ impl Nagi {
         let period = self.scene.period_for(output);
         let scrolling = self.scene.scrolling() && self.scene.is_active_output(output);
         let flip = frame.submitted && self.direct_session();
+        let mut frame = frame;
+        if !frame.callbacks_pending {
+            frame.callbacks_pending = self.capture.callbacks_pending(&self.scene, output);
+        }
         let (clock, events) = self.output_clock_mut(output);
         let grant = clock.finish_callbacks(frame, now, period);
         clock.sample_animation(started, period, scrolling, flip);

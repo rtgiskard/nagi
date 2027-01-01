@@ -7,8 +7,9 @@ use std::{env, io};
 
 use smithay::{
     backend::{
+        allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
-        renderer::{ImportDma, ImportEgl, gles::GlesRenderer},
+        renderer::{Bind, ImportDma, ImportEgl, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -147,6 +148,20 @@ fn init_renderer(state: &mut Nagi, renderer: &mut GlesRenderer) -> Result<()> {
             .build()
             .ok()
     });
+    if render_node.is_some()
+        && renderer
+            .capabilities()
+            .contains(&smithay::backend::renderer::gles::Capability::Blit)
+        && let Some(writable) = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
+    {
+        use smithay::backend::allocator::Fourcc;
+        let supported = writable
+            .intersection(&formats)
+            .copied()
+            .filter(|f| f.code == Fourcc::Xrgb8888)
+            .collect();
+        state.capture.formats.set(render_node, supported);
+    }
     if let Some(feedback) = feedback {
         state
             .dmabuf_state

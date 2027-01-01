@@ -1,4 +1,6 @@
-use crate::{render::capture, state::Nagi};
+mod toplevel;
+
+use crate::{render::capture, scene::Scene, state::Nagi, window::WindowId};
 use smithay::{
     output::{Output, WeakOutput},
     reexports::{
@@ -18,11 +20,11 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-            backend::ClientId,
+            backend::{ClientId, ObjectId},
             protocol::{wl_buffer::WlBuffer, wl_shm::Format},
         },
     },
-    utils::{Clock, Monotonic, Physical, Rectangle, Size},
+    utils::{Clock, Monotonic, Physical, Rectangle, Size, Transform},
     wayland::image_capture_source::{
         ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
         OutputCaptureSourceState,
@@ -39,23 +41,44 @@ use std::sync::{
 // Keep the stream until both resources retire, or the source is stopped.
 struct Stream {
     output: WeakOutput,
+    window: Option<WindowId>,
     cursor: bool,
     size: Size<i32, Physical>,
     history: capture::History,
+    startup: Startup,
+}
+
+// PipeWire may consume the first image while linking its reader. Prime the
+// second target on a double-buffered stream even if the source is static.
+// Never keep copying just because a client rotates or replaces buffers.
+enum Startup {
+    Empty,
+    First(ObjectId),
+    Ready,
 }
 
 pub(crate) struct Capture {
     sources: OutputCaptureSourceState,
+    toplevels: toplevel::Toplevels,
+    pub(crate) formats: capture::Formats,
     streams: HashMap<Session, Stream>,
     // Only captured frames participate in draw and buffer destruction. The
     // protocol permits one frame per session, even after its parent dies.
     pending: HashMap<Session, (Frame, WlBuffer)>,
 }
 
-fn constraints(session: &Session, size: Size<i32, Physical>) {
+fn constraints(session: &Session, size: Size<i32, Physical>, formats: &capture::Formats) {
     session.buffer_size(size.w as u32, size.h as u32);
     session.shm_format(Format::Xrgb8888);
     session.shm_format(Format::Argb8888);
+    let code = smithay::backend::allocator::Fourcc::Xrgb8888;
+    let modifiers: Vec<_> = formats.modifiers(code).flat_map(u64::to_ne_bytes).collect();
+    if !modifiers.is_empty()
+        && let Some(device) = formats.device()
+    {
+        session.dmabuf_device(device);
+        session.dmabuf_format(code as u32, modifiers);
+    }
     session.done();
 }
 
@@ -65,6 +88,8 @@ impl Capture {
         display.create_global::<Nagi, Manager, _>(1, ());
         Self {
             sources,
+            toplevels: toplevel::Toplevels::new(display),
+            formats: Default::default(),
             streams: HashMap::new(),
             pending: HashMap::new(),
         }
@@ -106,20 +131,19 @@ impl Capture {
         });
     }
 
-    pub(crate) fn output_changed(&mut self, output: &Output) {
-        if self.streams.is_empty() {
-            return;
-        }
-        let size = output.current_mode().expect("configured output").size;
+    // A size change invalidates attached buffers even when the session was
+    // already destroyed. Keep an outstanding frame only if it still fits.
+    fn reconfigure(&mut self, mut update: impl FnMut(&mut Stream) -> Option<Size<i32, Physical>>) {
         self.streams.retain(|session, stream| {
-            if stream.output != *output {
+            let Some(size) = update(stream) else {
                 return true;
-            }
+            };
             stream.history = capture::History::default();
             if stream.size != size {
                 stream.size = size;
+                stream.startup = Startup::Empty;
                 if session.is_alive() {
-                    constraints(session, size);
+                    constraints(session, size, &self.formats);
                 }
                 if let Some((frame, _)) = self.pending.remove(session) {
                     frame.failed(FailureReason::BufferConstraints);
@@ -130,9 +154,31 @@ impl Capture {
         });
     }
 
-    pub(crate) fn draw(&mut self, batch: &mut capture::Batch<'_>) -> usize {
+    pub(crate) fn output_changed(&mut self, output: &Output, scene: &Scene) {
+        self.reconfigure(|stream| {
+            if stream.output != *output {
+                return None;
+            }
+            Some(match stream.window {
+                Some(id) => toplevel::size(scene, id, output),
+                None => output.current_mode().expect("configured output").size,
+            })
+        });
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        batch: &mut capture::Batch<'_>,
+        scene: &Scene,
+        mut cursor: impl FnMut(
+            WindowId,
+            &mut smithay::backend::renderer::gles::GlesRenderer,
+            &mut Vec<crate::render::FrameElement>,
+        ) -> crate::Result<()>,
+    ) -> usize {
         let output = batch.output;
         let mut captures = 0;
+        let mut elements = Vec::new();
         self.pending.retain(|session, (frame, buffer)| {
             let stream = self
                 .streams
@@ -142,17 +188,57 @@ impl Capture {
                 return true;
             }
             let rect = Rectangle::from_size(stream.size);
-            let result = batch.copy(
-                stream.cursor,
-                rect,
-                buffer,
-                None,
-                Some(&mut stream.history),
-                true,
-            );
+            let wait = !matches!(&stream.startup, Startup::First(id) if *id != buffer.id());
+            let result = if let Some(id) = stream.window {
+                elements.clear();
+                let renderer = batch.renderer();
+                let prepared = if stream.cursor {
+                    cursor(id, renderer, &mut elements)
+                } else {
+                    Ok(())
+                };
+                prepared.and_then(|()| {
+                    let count = elements.len();
+                    crate::render::append_window_capture(
+                        scene,
+                        id,
+                        renderer,
+                        &mut elements,
+                        output.current_scale().fractional_scale(),
+                    );
+                    capture::Batch::window(output, renderer, &elements, count, stream.size).copy(
+                        stream.cursor,
+                        rect,
+                        buffer,
+                        None,
+                        Some(&mut stream.history),
+                        wait,
+                    )
+                })
+            } else {
+                batch.copy(
+                    stream.cursor,
+                    rect,
+                    buffer,
+                    None,
+                    Some(&mut stream.history),
+                    wait,
+                )
+            };
             if matches!(result, Ok(false)) {
                 return true;
             }
+            if result.is_ok() {
+                stream.startup = match stream.startup {
+                    Startup::Empty => Startup::First(buffer.id()),
+                    _ => Startup::Ready,
+                };
+            }
+            let transform = if stream.window.is_some() {
+                Transform::Normal
+            } else {
+                output.current_transform()
+            };
             if !session.is_alive() {
                 self.streams.remove(session);
             }
@@ -163,7 +249,7 @@ impl Capture {
             }
             captures += 1;
             let now: std::time::Duration = Clock::<Monotonic>::new().now().into();
-            frame.transform(output.current_transform().into());
+            frame.transform(transform.into());
             frame.damage(0, 0, rect.size.w, rect.size.h);
             frame.presentation_time(
                 (now.as_secs() >> 32) as u32,
@@ -221,25 +307,23 @@ impl Dispatch<Manager, ()> for Nagi {
                     manager.post_error(manager::Error::InvalidOption, "invalid capture options");
                     return;
                 };
-                let Some(output) = ImageCaptureSource::from_resource(&source)
-                    .and_then(|source| source.user_data().get::<WeakOutput>()?.upgrade())
-                    .filter(|output| state.capture_output_allowed(output))
+                let Some((output, window, size)) = ImageCaptureSource::from_resource(&source)
+                    .and_then(|source| toplevel::resolve(&state.scene, &source))
+                    .filter(|(output, _, _)| state.capture_output_allowed(output))
                 else {
                     session.stopped();
                     return;
                 };
-                let Some(mode) = output.current_mode() else {
-                    session.stopped();
-                    return;
-                };
-                constraints(&session, mode.size);
+                constraints(&session, size, &state.capture.formats);
                 state.capture.streams.insert(
                     session,
                     Stream {
                         output: output.downgrade(),
+                        window,
                         cursor: options.contains(manager::Options::PaintCursors),
-                        size: mode.size,
+                        size,
                         history: capture::History::default(),
+                        startup: Startup::Empty,
                     },
                 );
             }
@@ -386,7 +470,12 @@ impl Dispatch<Frame, FrameData> for Nagi {
             frame.failed(FailureReason::Stopped);
             return;
         };
-        if !buffer.is_alive() || !capture::valid_shm(&buffer, stream.size) {
+        if !buffer.is_alive()
+            || !state
+                .capture
+                .formats
+                .valid_buffer(&buffer, stream.size, true)
+        {
             frame.failed(FailureReason::BufferConstraints);
             return;
         }

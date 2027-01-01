@@ -425,7 +425,11 @@ impl crate::window::WindowGeometry {
         anchor - Point::from((view, 0.0)) - self.visual.loc.to_f64()
     }
 
-    fn visual_at(&self, origin: Point<i32, Physical>, scale: f64) -> Rectangle<i32, Physical> {
+    pub(crate) fn visual_at(
+        &self,
+        origin: Point<i32, Physical>,
+        scale: f64,
+    ) -> Rectangle<i32, Physical> {
         let start = self.visual.loc.to_physical_precise_round(scale);
         let end = (self.visual.loc + self.visual.size.to_point()).to_physical_precise_round(scale);
         Rectangle::new(origin + start, (end - start).to_size())
@@ -1170,6 +1174,21 @@ impl Scene {
                 bounds: item.visual,
             }
         })
+    }
+
+    // A cursor over an occluding window, a layer or an overview thumbnail
+    // doesn't belong to the captured application.
+    pub(crate) fn capture_cursor(
+        &self,
+        id: WindowId,
+        position: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        if self.hit(position)?.target != Some(Target::Window(id)) {
+            return None;
+        }
+        let state = self.active_state()?;
+        let item = state.frame.candidates.iter().find(|item| item.id == id)?;
+        Some(position - item.visual.loc.to_f64().to_logical(state.scale))
     }
 
     pub fn hit(&self, position: Point<f64, Logical>) -> Option<Hit> {

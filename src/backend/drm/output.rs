@@ -733,7 +733,16 @@ impl OutputSlot {
                 cursor_count,
                 background,
             );
-            screencopy.draw(&mut batch) + capture.draw(&mut batch)
+            screencopy.draw(&mut batch)
+                + capture.draw(&mut batch, scene, |id, renderer, elements| {
+                    if active
+                        && !defer
+                        && let Some(location) = scene.capture_cursor(id, position)
+                    {
+                        cursor.prepare(renderer, location, scene.scale(), elements)?;
+                    }
+                    Ok(())
+                })
         };
         if captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)

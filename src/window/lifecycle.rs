@@ -363,6 +363,7 @@ impl Nagi {
         } else if mapped {
             let geometry = state.geometry.unwrap();
             let was_candidate = state.render_candidate.get();
+            self.capture_window_commit(id, old.unwrap().visual != geometry.visual);
             if limits != previous_limits {
                 // Reflow already resolves the stack and supersedes a content redraw.
                 self.reflow_window_limits(id, limits, old.unwrap(), geometry);
@@ -389,6 +390,7 @@ impl Nagi {
     ) {
         let previous = self.scene.layout.focused_window();
         let state = &self.scene.windows.windows[&id];
+        self.capture.window_mapped(id, state.toplevel());
         let geometry = state.geometry;
         let limits = state.limits;
         let windows = &mut self.scene.windows;
@@ -524,6 +526,7 @@ impl Nagi {
         state.refresh_geometry(true);
         let geometry = state.geometry.unwrap();
         let was_candidate = state.render_candidate.get();
+        self.capture_window_commit(id, old.visual != geometry.visual);
         let epoch = self.scene.geometry_epoch();
         let output = self.window_geometry_changed(id, old, geometry, was_candidate);
         self.refresh_window_content(output, Some(epoch));
@@ -737,6 +740,7 @@ impl Nagi {
     // a destroyed role. A null-buffer unmap keeps its registry entry.
     #[must_use]
     fn unmap_window(&mut self, id: WindowId) -> bool {
+        self.capture.window_unmapped(id);
         self.forget_window_drag(id);
         self.forget_overview_window(id);
         let state = self.scene.windows.windows.get_mut(&id).unwrap();

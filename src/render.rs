@@ -165,6 +165,27 @@ fn append_tree(
     });
 }
 
+// Import only this mapping's surface trees. The capture target clips popups
+// and subsurfaces to xdg window geometry, independent of desktop occlusion.
+pub(crate) fn append_window_capture(
+    scene: &crate::scene::Scene,
+    id: crate::window::WindowId,
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<FrameElement>,
+    scale: f64,
+) {
+    let visual = scene
+        .windows
+        .projected_window(id)
+        .geometry
+        .visual_at(Point::default(), scale);
+    let origin = Point::default() - visual.loc;
+    crate::scene::trees(scene.windows.get(id), origin, scale, |root, origin| {
+        append_tree(renderer, elements, root, origin, scale, 1.);
+        None::<()>
+    });
+}
+
 fn make_shadow(
     root: &WlSurface,
     area: Rectangle<i32, Physical>,

@@ -57,6 +57,7 @@ delegate_noop!(Events: ignore wl_data_device::WlDataDevice);
 pub(crate) struct Events {
     globals: HashMap<String, u32>,
     pub(crate) frames: usize,
+    pub(crate) toplevels: Vec<wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1>,
     pub(crate) keys: Vec<u32>,
     pub(crate) key_press: Option<u32>,
     key_states: Vec<wl_keyboard::KeyState>,

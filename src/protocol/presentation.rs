@@ -48,6 +48,9 @@ impl Nagi {
             }
             return;
         }
+        for window in self.capture.waiting_windows(&self.scene, output) {
+            window.send_frame(output, elapsed, None, |_, _| Some(output.clone()));
+        }
         for window in self.scene.callback_windows(output) {
             window.send_frame(output, elapsed, None, surface_primary_scanout_output);
         }
