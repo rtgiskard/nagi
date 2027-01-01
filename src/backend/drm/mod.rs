@@ -228,11 +228,10 @@ pub(super) fn init(
                 state.suspend_input();
                 state.cancel_absolute_input();
             }
-            Event::ActivateSession => {
-                if let Err(error) = state.activate_direct() {
-                    state.fail(error);
-                }
-            }
+            Event::ActivateSession => match state.activate_direct() {
+                Ok(()) => state.resume_input(),
+                Err(error) => state.fail(error),
+            },
         }
     })?;
     tablet::register(&state.display_handle);

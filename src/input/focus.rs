@@ -165,7 +165,13 @@ impl Nagi {
             pending.keyboard = Some(serial);
             return;
         }
-        let focus = self.keyboard_root_surface();
+        let focus = if self.ime_suspended() {
+            None
+        } else if let Some(grab) = self.popup_grab.as_ref().filter(|grab| !grab.has_ended()) {
+            grab.current_grab()
+        } else {
+            self.keyboard_root_surface()
+        };
         let keyboard = self.seat.get_keyboard().expect("keyboard device");
         if focus.is_none() {
             // Smithay reports keyboard entry but not the transition to None.

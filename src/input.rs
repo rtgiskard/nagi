@@ -679,7 +679,7 @@ impl Nagi {
         } else {
             self.cancel_touch();
         }
-        self.suspend_input();
+        self.clear_input();
         self.pointer_state.hit = None;
         let pointer = self.seat.get_pointer().expect("pointer device");
         let time = InputTime::now();
@@ -699,6 +699,29 @@ impl Nagi {
     }
 
     pub(crate) fn suspend_input(&mut self) {
+        self.clear_input();
+        if let Some(keys) = &mut self.ime_keys {
+            keys.suspended = true;
+            if !self.session_lock_active() {
+                self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+
+    fn ime_suspended(&self) -> bool {
+        self.ime_keys.as_ref().is_some_and(|keys| keys.suspended)
+    }
+
+    pub(crate) fn resume_input(&mut self) {
+        if let Some(keys) = &mut self.ime_keys
+            && std::mem::take(&mut keys.suspended)
+            && !self.session_lock_active()
+        {
+            self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    fn clear_input(&mut self) {
         self.cancel_key_repeat();
         self.overview_swipe_end(true, 0);
         self.cancel_overview_input();

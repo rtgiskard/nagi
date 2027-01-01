@@ -42,10 +42,13 @@ struct GrabEvent {
 #[derive(Default)]
 pub(crate) struct ImeKeys {
     next_press: u64,
+    pub(super) suspended: bool,
     physical: Vec<Physical>,
     held: Vec<Held>,
     pending: VecDeque<GrabEvent>,
     modifiers: Option<KeyboardSource>,
+    // At most one outstanding rejected press per live device and key.
+    rejected: Vec<(KeyboardSource, Keycode)>,
 }
 
 fn grabbed(keyboard: &KeyboardHandle<Nagi>) -> bool {
@@ -424,6 +427,9 @@ impl Nagi {
     // Client dispatch postpones wl_keyboard.leave, not revocation of input
     // authority. A live popup can legitimately own focus instead of the root.
     pub(crate) fn ime_focus_current(&self) -> bool {
+        if self.ime_suspended() {
+            return false;
+        }
         let focus = || {
             self.seat
                 .get_keyboard()
@@ -449,9 +455,7 @@ impl Nagi {
 
 impl VirtualKeyboardHandler for Nagi {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
-        if self.session_lock_active() {
-            return;
-        }
+        let locked = self.session_lock_active();
         let returning = |device: &VirtualKeyboardDevice| {
             device.client().is_some_and(|client| {
                 self.seat.input_method().keyboard_grab_client().as_ref() == Some(&client)
@@ -462,13 +466,24 @@ impl VirtualKeyboardHandler for Nagi {
             InputEvent::Keyboard { event } => {
                 let device = event.device();
                 let pressed = event.state() == KeyState::Pressed;
-                if !returning(&device)
-                    || (pressed && (!keyboard.is_focused() || !self.ime_focus_current()))
-                {
+                let code = event.key_code();
+                let id = (device.source(), code);
+                let allowed = !locked
+                    && returning(&device)
+                    && (!pressed || (keyboard.is_focused() && self.ime_focus_current()));
+                let keys = self.ime_keys.as_mut().unwrap();
+                if let Some(i) = keys.rejected.iter().position(|key| *key == id) {
+                    keys.rejected.swap_remove(i);
+                    if !pressed {
+                        return;
+                    }
+                }
+                if !allowed {
+                    if pressed {
+                        keys.rejected.push(id);
+                    }
                     return;
                 }
-                let code = event.key_code();
-                let keys = self.ime_keys.as_mut().unwrap();
                 let update = keys.update(code, event.state(), |keys| {
                     keys.forward(device.source(), code, event.state(), event.time())
                 });
@@ -493,7 +508,7 @@ impl VirtualKeyboardHandler for Nagi {
                 mods_locked,
                 group,
                 device,
-            }) if returning(&device) && self.ime_focus_current() => {
+            }) if !locked && returning(&device) && self.ime_focus_current() => {
                 // A virtual mask belongs to the editor, not physical XKB.
                 if let Some(focus) = keyboard.current_focus() {
                     self.ime_keys.as_mut().unwrap().modifiers = Some(device.source());
@@ -505,7 +520,17 @@ impl VirtualKeyboardHandler for Nagi {
                     focus.modifiers(&self.seat.clone(), self, mods, SERIAL_COUNTER.next_serial());
                 }
             }
-            InputEvent::DeviceRemoved { device } => self.release_ime_keys(Some(device.source())),
+            InputEvent::DeviceRemoved { device } => {
+                let source = device.source();
+                self.ime_keys
+                    .as_mut()
+                    .unwrap()
+                    .rejected
+                    .retain(|key| key.0 != source);
+                if !locked {
+                    self.release_ime_keys(Some(source));
+                }
+            }
             _ => (),
         }
     }

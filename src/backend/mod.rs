@@ -236,13 +236,13 @@ fn init_nested(event_loop: &mut EventLoop<Nagi>, state: &mut Nagi) -> Result<()>
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Focus(false) => state.suspend_input(),
+            WinitEvent::Focus(true) => state.resume_input(),
             WinitEvent::Redraw => {
                 if let Err(error) = frame.draw(state, &output) {
                     state.fail(error);
                 }
             }
             WinitEvent::CloseRequested => state.loop_signal.stop(),
-            _ => {}
         })?;
     Ok(())
 }

@@ -10,6 +10,52 @@ fn enable(text: &ZwpTextInputV3, app: &mut Peer, ime: &mut Peer, server: &mut Se
 }
 
 #[test]
+fn suspended_input_revokes_text_and_virtual_keys_until_reentry() {
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let (method, keyboard) = ime.input_method();
+    method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(&mut server);
+    let text = app.text_input();
+    let old = enable(&text, &mut app, &mut ime, &mut server);
+    method.commit_string("unfinished".into());
+    ime.sync(&mut server);
+    server.nagi.suspend_input();
+    server.nagi.suspend_input();
+    text.set_surrounding_text("hidden".into(), 6, 6);
+    text.commit();
+    app.sync(&mut server);
+    keyboard.key(1, 30, 1);
+    keyboard.key(2, 30, 0);
+    keyboard.modifiers(1, 0, 0, 0);
+    method.commit(old);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert!(ime.events.surrounding.is_none());
+    assert!(app.events.keys.is_empty());
+    assert_eq!(app.events.depressed, 0);
+    assert!(app.events.edits.is_empty());
+    server.nagi.resume_input();
+    app.sync(&mut server);
+    let fresh = enable(&text, &mut app, &mut ime, &mut server);
+    server.nagi.resume_input();
+    method.commit_string("late".into());
+    method.commit(old);
+    method.commit_string("fresh".into());
+    method.commit(fresh);
+    keyboard.key(3, 31, 1);
+    keyboard.key(4, 31, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [31, 31]);
+    assert!(
+        matches!(app.events.edits.as_slice(), [Edit::CommitString { text: Some(s) }, Edit::Done { serial: 3 }] if s == "fresh")
+    );
+}
+
+#[test]
 fn edits_are_atomic_and_do_not_cross_an_activation() {
     let (mut server, mut app, mut ime) = Server::new();
     let (method, _) = ime.input_method();
