@@ -62,6 +62,8 @@ enum Event {
     OverviewRemoved,
     Removed(usize),
     Finished,
+    InspectionChanged,
+    SubscriptionFailed,
 }
 
 #[derive(Default)]
@@ -207,6 +209,8 @@ impl Dispatch<NagiShellV1, ()> for Peer {
             shell::Event::OutputRemoved { identifier } => Event::OutputRemoved(identifier),
             shell::Event::Done { serial } => Event::Done(serial),
             shell::Event::Finished => Event::Finished,
+            shell::Event::InspectionChanged => Event::InspectionChanged,
+            shell::Event::SubscriptionFailed => Event::SubscriptionFailed,
             other => panic!("unexpected shell event {other:?}"),
         });
     }
@@ -264,7 +268,7 @@ fn second_output_can_be_activated_by_workspace_identity() {
     assert!(events.contains(&Event::OutputFocus(Some("B".into()))));
     assert_eq!(nagi.scene.output(), Some(&b));
     let shell = session.peer.shell.as_ref().unwrap();
-    shell.inspect(&session.queue.handle(), ());
+    shell.inspect(shell::InspectionScope::Desktop, &session.queue.handle(), ());
     session.sync(&mut nagi);
     assert!(
         session
@@ -947,7 +951,8 @@ fn shell_and_inspection_report_only_the_effective_cover_mode() {
     session.sync(&mut nagi);
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let mut check = |expected| {
-        let inspection = shell.inspect(&session.queue.handle(), ());
+        let inspection =
+            shell.inspect(shell::InspectionScope::Desktop, &session.queue.handle(), ());
         let flags = State::Focused | expected;
         assert!(
             session
@@ -982,7 +987,7 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     session.sync(&mut nagi);
     let queue = session.queue.handle();
     let shell = session.peer.shell.as_ref().unwrap().clone();
-    let initial = shell.inspect(&queue, ());
+    let initial = shell.inspect(shell::InspectionScope::Desktop, &queue, ());
     assert!(session.sync(&mut nagi).is_empty());
     let empty = std::mem::take(&mut session.peer.inspection);
     let [
@@ -1017,7 +1022,7 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     }
     assert!(session.peer.inspection.is_empty());
     initial.destroy();
-    let snapshot = shell.inspect(&queue, ());
+    let snapshot = shell.inspect(shell::InspectionScope::Desktop, &queue, ());
     session.sync(&mut nagi);
     let rows = session.peer.inspection.as_slice();
     let [
@@ -1110,7 +1115,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     let queue = session.queue.handle();
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let control = shell.control(&queue, ());
-    control.close_focused(50);
+    control.close_selected(50);
     control.workspace_index(0, 0, Transfer::Focus);
     control.workspace_index(12, 1, Transfer::Focus);
     control.workspace_index(13, u32::MAX, Transfer::Focus);
@@ -1211,7 +1216,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
 
     control.destroy();
     let next = shell.control(&queue, ());
-    next.close_focused(42);
+    next.close_selected(42);
     shell.stop();
     assert_eq!(
         session.sync(&mut nagi),
@@ -1245,8 +1250,8 @@ fn short_requests_leave_desktop_unsubscribed() {
     let shell = session.peer.shell.clone().unwrap();
     let queue = session.queue.handle();
     let control = shell.control(&queue, ());
-    control.close_focused(9);
-    let inspection = shell.inspect(&queue, ());
+    control.close_selected(9);
+    let inspection = shell.inspect(shell::InspectionScope::Desktop, &queue, ());
     assert_eq!(
         session.sync(&mut nagi),
         [
@@ -1309,15 +1314,24 @@ fn full_desktop_capacity_still_allows_controls() {
         .as_ref()
         .unwrap()
         .control(&session.queue.handle(), ());
-    control.close_focused(31);
+    let shell = session.peer.shell.clone().unwrap();
+    shell.subscribe_inspection();
+    control.close_selected(31);
     assert_eq!(
         session.sync(&mut nagi),
         [
-            Event::Capabilities(false),
+            Event::Capabilities(true),
             Event::Done(1),
+            Event::SubscriptionFailed,
             Event::Result(31, Status::NotApplied)
         ]
     );
+    let (conn, _, peer) = peers.last().unwrap();
+    peer.shell.as_ref().unwrap().destroy();
+    conn.flush().unwrap();
+    session.sync(&mut nagi);
+    shell.subscribe_inspection();
+    assert_eq!(session.sync(&mut nagi), [Event::InspectionChanged]);
 }
 
 #[test]
@@ -1331,5 +1345,97 @@ fn older_interface_is_rejected_before_use() {
     let error = session.queue.prepare_read().unwrap().read().unwrap_err();
     assert!(
         matches!(error,wayland_client::backend::WaylandError::Protocol(e) if e.code==super::nagi_shell_v1::Error::UnsupportedVersion as u32)
+    );
+}
+
+#[test]
+fn inspection_watch_coalesces_and_projects_keyboard_focus() {
+    use shell::InspectionScope::*;
+    let (mut nagi, mut session) = root();
+    nagi.scene.set_output(&monitor("nested"));
+    let shell = session.peer.shell.clone().unwrap();
+    let queue = session.queue.handle();
+    shell.subscribe_inspection();
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Capabilities(true),
+            Event::Done(1),
+            Event::InspectionChanged
+        ]
+    );
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        let (surface, buffer, top) = xdg_window(&mut nagi, &mut session);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        assert!(session.sync(&mut nagi).is_empty());
+        windows.push((surface, buffer, top));
+    }
+    let inspect = |scope, nagi: &mut Nagi, session: &mut Session| {
+        let obj = shell.inspect(scope, &queue, ());
+        assert!(session.sync(nagi).is_empty());
+        obj.destroy();
+        std::mem::take(&mut session.peer.inspection)
+    };
+    let full = inspect(Desktop, &mut nagi, &mut session);
+    assert_eq!(
+        full.iter()
+            .filter(|e| matches!(e, Inspection::Toplevel { .. }))
+            .count(),
+        2
+    );
+    windows[0].2.set_title("first".into());
+    assert_eq!(session.sync(&mut nagi), [Event::InspectionChanged]);
+    windows[0].2.set_title("second".into());
+    assert!(session.sync(&mut nagi).is_empty());
+    let workspaces = inspect(Workspaces, &mut nagi, &mut session);
+    assert!(matches!(
+        workspaces.as_slice(),
+        [
+            Inspection::Workspace { .. },
+            Inspection::Selection {
+                window_count: 2,
+                selected_window_id: Some(_)
+            },
+            Inspection::Done { .. }
+        ]
+    ));
+    let focus = inspect(FocusedWindow, &mut nagi, &mut session);
+    assert!(
+        matches!(focus.as_slice(),[Inspection::Workspace{..},Inspection::Toplevel{identifier,..},..,Inspection::Selection{window_count:2,..},Inspection::Done{..}] if *identifier==nagi.focused_window().unwrap().to_string())
+    );
+    assert_eq!(
+        focus
+            .iter()
+            .filter(|e| matches!(e, Inspection::Toplevel { .. }))
+            .count(),
+        1
+    );
+    // A later request in the same dispatch can invalidate the just-read snapshot.
+    let pending = shell.inspect(Desktop, &queue, ());
+    windows[0].2.set_title("during query".into());
+    windows[0].2.set_title("latest".into());
+    assert_eq!(session.sync(&mut nagi), [Event::InspectionChanged]);
+    pending.destroy();
+    session.peer.inspection.clear();
+    let latest = inspect(Desktop, &mut nagi, &mut session);
+    assert!(
+        latest
+            .iter()
+            .any(|row| matches!(row,Inspection::Title{title:Some(title)} if title=="latest"))
+    );
+    let control = shell.control(&queue, ());
+    control.set_overview(71, control::State::On);
+    assert!(session.sync(&mut nagi).contains(&Event::InspectionChanged));
+    assert!(matches!(
+        inspect(FocusedWindow, &mut nagi, &mut session).as_slice(),
+        [Inspection::Done { .. }]
+    ));
+    control.close_selected(72);
+    assert!(
+        session
+            .sync(&mut nagi)
+            .contains(&Event::Result(72, Status::Applied))
     );
 }

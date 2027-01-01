@@ -134,10 +134,10 @@ impl Shell {
     pub(super) fn metadata_changed(&mut self, id: WindowId) {
         let mut known = false;
         for sub in &mut self.subscriptions {
-            if let Some(item) = sub.toplevels.get_mut(&id) {
-                item.metadata_dirty = true;
-                known = true;
-            }
+            known |= match &mut sub.stream {
+                Stream::Desktop(d) => d.mark_metadata(id),
+                stream => stream.invalidate(),
+            };
         }
         // An unmapped window will publish current metadata on its first map.
         if known {
@@ -150,23 +150,38 @@ impl Shell {
     }
 
     pub(crate) fn changed(&mut self) {
-        if !self.subscriptions.is_empty() {
-            self.pending = Pending::Desktop;
+        for sub in &mut self.subscriptions {
+            if sub.stream.invalidate() || sub.overview.is_some() {
+                self.pending = Pending::Desktop;
+            }
         }
     }
-
     pub(crate) fn drag_changed(&mut self) {
-        if !self.subscriptions.is_empty() && self.pending == Pending::Idle {
-            self.pending = Pending::Drag;
+        for sub in &mut self.subscriptions {
+            if sub.stream.invalidate() && self.pending == Pending::Idle {
+                self.pending = Pending::Drag;
+            }
         }
     }
-
     pub(crate) fn flush_drag(&mut self) {
         if self.pending == Pending::Drag {
             self.pending = Pending::Sample(None);
         }
     }
 
+    fn subscription(&mut self, shell: &NagiShellV1) -> Option<&mut Subscription> {
+        let sub = self
+            .subscriptions
+            .iter_mut()
+            .find(|sub| sub.shell == *shell);
+        if sub.is_none() {
+            shell.post_error(
+                ShellError::InactiveSubscription,
+                "inactive shell subscription",
+            );
+        }
+        sub
+    }
     fn remove(&mut self, shell: &NagiShellV1) -> Option<Subscription> {
         let index = self.subscriptions.iter().position(|s| s.shell == *shell)?;
         let removed = self.subscriptions.swap_remove(index);
@@ -177,16 +192,42 @@ impl Shell {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Desktop {
-    Unavailable,
-    Available,
-    Active,
+enum Stream {
+    None,
+    Desktop(Box<desktop::Desktop>),
+    Inspection(Watch),
+}
+// One outstanding notification per root. An inspect request consumes all
+// changes up to the point at which the compositor reads the snapshot.
+#[derive(PartialEq, Eq)]
+enum Watch {
+    Ready,
+    Dirty,
+    Notified,
+}
+impl Stream {
+    fn desktop(&self) -> Option<&desktop::Desktop> {
+        if let Self::Desktop(d) = self {
+            Some(d)
+        } else {
+            None
+        }
+    }
+    fn invalidate(&mut self) -> bool {
+        match self {
+            Self::Inspection(w @ Watch::Ready) => {
+                *w = Watch::Dirty;
+                true
+            }
+            Self::Inspection(Watch::Dirty) | Self::Desktop(_) => true,
+            _ => false,
+        }
+    }
 }
 
 struct Subscription {
     shell: NagiShellV1,
-    desktop: Desktop,
+    stream: Stream,
     control: Option<NagiControlV1>,
     inspection: Option<NagiInspectV1>,
     diagnostics: Option<NagiDiagnosticsV1>,
@@ -194,93 +235,6 @@ struct Subscription {
     overview_state: Option<OverviewState>,
     inspection_serial: u32,
     serial: u32,
-    focus: Option<WindowId>,
-    workspaces: HashMap<WorkspaceId, Workspace>,
-    toplevels: HashMap<WindowId, Toplevel>,
-    outputs: HashMap<OutputId, (bool, bool)>,
-    output_focus: Option<OutputId>,
-}
-
-// A missing resource means the client opted out of this still-live object.
-struct Workspace {
-    resource: Option<NagiWorkspaceV1>,
-    seen: bool,
-    index: usize,
-    state: WorkspaceState,
-    // Only links actually sent to this subscriber, not the layout selection.
-    selected: Option<WindowId>,
-    output: Option<OutputId>,
-}
-
-impl Workspace {
-    fn update(
-        &mut self,
-        ws: &WorkspaceView<'_>,
-        urgent: bool,
-        toplevels: &HashMap<WindowId, Toplevel>,
-    ) {
-        let Some(resource) = &self.resource else {
-            return;
-        };
-        let mut flags = if ws.active {
-            WorkspaceState::Active
-        } else {
-            WorkspaceState::Hidden
-        };
-        flags.set(WorkspaceState::Urgent, urgent);
-        if self.state != flags {
-            resource.state(flags);
-            self.state = flags;
-        }
-        let selected = ws.selected();
-        if selected != self.selected {
-            let top = selected.and_then(|id| toplevels[&id].resource.as_ref());
-            if top.is_some() || self.selected.is_some() {
-                resource.selected(top);
-                self.selected = top.and(selected);
-            }
-        }
-    }
-}
-
-struct Toplevel {
-    resource: Option<NagiToplevelV1>,
-    seen: bool,
-    workspace: Option<WorkspaceId>,
-    state: ToplevelState,
-    metadata_dirty: bool,
-    app_id: Option<String>,
-    title: Option<String>,
-}
-
-impl Toplevel {
-    fn publish_metadata(&mut self, scene: &Scene, id: WindowId, new: bool) {
-        let Some(resource) = &self.resource else {
-            return;
-        };
-        self.metadata_dirty = false;
-        let surface = scene
-            .windows
-            .get(id)
-            .toplevel()
-            .expect("mapped xdg toplevel");
-        with_states(surface.wl_surface(), |states| {
-            let role = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap();
-            if new || self.app_id != role.app_id {
-                self.app_id.clone_from(&role.app_id);
-                resource.app_id(self.app_id.clone());
-            }
-            if new || self.title != role.title {
-                self.title.clone_from(&role.title);
-                resource.title(self.title.clone());
-            }
-        });
-    }
 }
 
 fn each_workspace<'a, E>(
@@ -302,18 +256,6 @@ fn each_workspace<'a, E>(
 }
 
 impl Subscription {
-    fn workspace_active(&self, id: &WorkspaceId, resource: &NagiWorkspaceV1) -> bool {
-        self.workspaces
-            .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource))
-    }
-
-    fn toplevel_active(&self, id: &WindowId, resource: &NagiToplevelV1) -> bool {
-        self.toplevels
-            .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource))
-    }
-
     fn done(&mut self) {
         self.serial = self.serial.wrapping_add(1).max(1);
         self.shell.done(self.serial);
@@ -332,13 +274,8 @@ impl Subscription {
         if let Some(overview) = self.overview.take() {
             overview.removed();
         }
-        for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
-            item.removed();
-            retired.add(&self.shell, client, Resource::id(item));
-        }
-        for item in self.workspaces.values().filter_map(|w| w.resource.as_ref()) {
-            item.removed();
-            retired.add(&self.shell, client, Resource::id(item));
+        if let Stream::Desktop(d) = &self.stream {
+            d.finish(client, retired);
         }
         self.done();
         self.shell.finished();
@@ -358,11 +295,8 @@ impl Subscription {
         if let Some(overview) = self.overview {
             let _ = handle.destroy_object::<Nagi>(&overview.id());
         }
-        for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
-            let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
-        }
-        for item in self.workspaces.values().filter_map(|w| w.resource.as_ref()) {
-            let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
+        if let Stream::Desktop(d) = &self.stream {
+            d.cancel(display);
         }
     }
 }
@@ -377,7 +311,13 @@ impl Nagi {
             return;
         }
         let pending = std::mem::take(&mut self.nagi_shell.pending);
-        let focused = self.focused_window();
+        let focused = self
+            .nagi_shell
+            .subscriptions
+            .iter()
+            .any(|s| matches!(s.stream, Stream::Desktop(_)))
+            .then(|| self.focused_window())
+            .flatten();
         let overview_state = if self.scene.overview.open() {
             OverviewState::Open
         } else {
@@ -390,39 +330,37 @@ impl Nagi {
             {
                 overview.state(overview_state);
                 sub.overview_state = Some(overview_state);
-                if sub.desktop != Desktop::Active {
+                if !matches!(sub.stream, Stream::Desktop(_)) {
                     sub.done();
                 }
             }
-            if sub.desktop == Desktop::Active
-                && let Pending::Sample(metadata) = pending
-            {
-                if let Some(id) = metadata
-                    && let Some(item) = sub.toplevels.get_mut(&id)
-                    && item.metadata_dirty
-                {
-                    item.publish_metadata(&self.scene, id, false);
+            match &mut sub.stream {
+                Stream::Inspection(w @ Watch::Dirty) => {
+                    sub.shell.inspection_changed();
+                    *w = Watch::Notified;
                 }
-                // Inspection streams also rely on empty done barriers.
-                sub.done();
-                continue;
-            }
-            if sub.desktop == Desktop::Active
-                && !sub.shell.client().is_some_and(|client| {
-                    sub.publish(
-                        &self.display_handle,
-                        &client,
-                        &self.scene,
-                        &self.capture,
-                        focused,
-                        &mut self.nagi_shell.retired,
-                    )
-                    .is_ok()
-                })
-            {
-                let sub = self.nagi_shell.subscriptions.swap_remove(i);
-                diagnostics::cancel(self, sub.diagnostics.as_ref());
-                sub.cancel(&self.display_handle);
+                Stream::Desktop(d) => {
+                    if let Pending::Sample(metadata) = pending {
+                        d.sample(&self.scene, metadata);
+                    } else if !sub.shell.client().is_some_and(|client| {
+                        d.publish(
+                            &self.display_handle,
+                            &client,
+                            &self.scene,
+                            &self.capture,
+                            focused,
+                            &mut self.nagi_shell.retired,
+                        )
+                        .is_ok()
+                    }) {
+                        let sub = self.nagi_shell.subscriptions.swap_remove(i);
+                        diagnostics::cancel(self, sub.diagnostics.as_ref());
+                        sub.cancel(&self.display_handle);
+                        continue;
+                    }
+                    sub.done();
+                }
+                _ => {}
             }
         }
     }
@@ -457,23 +395,15 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             );
             return;
         }
-        // Keep short requests usable even when every desktop stream is taken.
-        let desktop = subscriptions
-            .iter()
-            .filter(|sub| sub.desktop == Desktop::Active)
-            .count()
-            < MAX_SUBSCRIPTIONS;
-        let mut flags = Capability::Overview | Capability::Control | Capability::Inspection;
-        flags.set(Capability::Desktop, desktop);
+        let mut flags = Capability::Desktop
+            | Capability::Overview
+            | Capability::Control
+            | Capability::Inspection;
         flags.set(Capability::Diagnostics, state.direct_session());
         shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
-            desktop: if desktop {
-                Desktop::Available
-            } else {
-                Desktop::Unavailable
-            },
+            stream: Stream::None,
             control: None,
             inspection: None,
             diagnostics: None,
@@ -481,11 +411,6 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
             overview_state: None,
             inspection_serial: 0,
             serial: 0,
-            focus: None,
-            workspaces: HashMap::new(),
-            toplevels: HashMap::new(),
-            outputs: HashMap::new(),
-            output_focus: None,
         };
         sub.done();
         state.nagi_shell.subscriptions.push(sub);
@@ -503,14 +428,10 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
-            nagi_shell_v1::Request::SubscribeDesktop => {
-                let focused = state.focused_window();
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let full = subscriptions
-                    .iter()
-                    .filter(|s| s.desktop == Desktop::Active)
-                    .count()
-                    >= MAX_SUBSCRIPTIONS;
+            nagi_shell_v1::Request::SubscribeDesktop
+            | nagi_shell_v1::Request::SubscribeInspection => {
+                let watch = matches!(request, nagi_shell_v1::Request::SubscribeInspection);
+                let subscriptions = &state.nagi_shell.subscriptions;
                 let Some(index) = subscriptions.iter().position(|s| s.shell == *shell) else {
                     shell.post_error(
                         ShellError::InactiveSubscription,
@@ -518,48 +439,52 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     );
                     return;
                 };
-                let sub = &mut subscriptions[index];
-                if sub.desktop == Desktop::Active {
-                    shell.post_error(ShellError::DuplicateExtension, "desktop already subscribed");
+                if !matches!(subscriptions[index].stream, Stream::None) {
+                    shell.post_error(ShellError::DuplicateExtension, "stream already active");
                     return;
                 }
-                if sub.desktop == Desktop::Unavailable || full {
-                    shell.post_error(
-                        ShellError::SubscriptionLimit,
-                        "desktop subscription limit reached",
-                    );
-                    return;
-                }
-                if sub
-                    .publish(
-                        display,
-                        client,
-                        &state.scene,
-                        &state.capture,
-                        focused,
-                        &mut state.nagi_shell.retired,
-                    )
-                    .is_err()
+                if subscriptions
+                    .iter()
+                    .filter(|s| !matches!(s.stream, Stream::None))
+                    .count()
+                    >= MAX_SUBSCRIPTIONS
                 {
-                    let sub = subscriptions.swap_remove(index);
-                    diagnostics::cancel(state, sub.diagnostics.as_ref());
-                    sub.cancel(display);
+                    shell.subscription_failed();
+                    return;
+                }
+                if watch {
+                    state.nagi_shell.subscriptions[index].stream =
+                        Stream::Inspection(Watch::Notified);
+                    shell.inspection_changed();
                 } else {
-                    sub.desktop = Desktop::Active;
+                    let mut desktop = Box::new(desktop::Desktop::new(shell.clone()));
+                    let focused = state.focused_window();
+                    if desktop
+                        .publish(
+                            display,
+                            client,
+                            &state.scene,
+                            &state.capture,
+                            focused,
+                            &mut state.nagi_shell.retired,
+                        )
+                        .is_err()
+                    {
+                        desktop.cancel(display);
+                        let sub = state.nagi_shell.subscriptions.swap_remove(index);
+                        diagnostics::cancel(state, sub.diagnostics.as_ref());
+                        sub.cancel(display);
+                        return;
+                    }
+                    let sub = &mut state.nagi_shell.subscriptions[index];
+                    sub.stream = Stream::Desktop(desktop);
+                    sub.done();
                 }
             }
             nagi_shell_v1::Request::Overview { overview } => {
                 let overview = data_init.init(overview, ());
-                let Some(sub) = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter_mut()
-                    .find(|sub| sub.shell == *shell)
-                else {
-                    shell.post_error(
-                        ShellError::InactiveSubscription,
-                        "inactive shell subscription",
-                    );
+                let pending = state.nagi_shell.pending.ready();
+                let Some(sub) = state.nagi_shell.subscription(shell) else {
                     return;
                 };
                 if sub.overview.is_some() {
@@ -568,7 +493,7 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                         "overview object already exists",
                     );
                 } else {
-                    if !state.nagi_shell.pending.ready() {
+                    if !pending {
                         let initial = if state.scene.overview.open() {
                             OverviewState::Open
                         } else {
@@ -583,12 +508,7 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
             }
             nagi_shell_v1::Request::Control { control } => {
                 let control = data_init.init(control, ());
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(
-                        ShellError::InactiveSubscription,
-                        "inactive shell subscription",
-                    );
+                let Some(sub) = state.nagi_shell.subscription(shell) else {
                     return;
                 };
                 if sub.control.is_some() {
@@ -600,14 +520,9 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     sub.control = Some(control);
                 }
             }
-            nagi_shell_v1::Request::Inspect { inspection } => {
+            nagi_shell_v1::Request::Inspect { inspection, scope } => {
                 let inspection = data_init.init(inspection, ());
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(
-                        ShellError::InactiveSubscription,
-                        "inactive shell subscription",
-                    );
+                let Some(sub) = state.nagi_shell.subscription(shell) else {
                     return;
                 };
                 if sub.inspection.is_some() {
@@ -617,12 +532,19 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     );
                     return;
                 }
+                let Ok(scope) = scope.into_result() else {
+                    shell.post_error(ShellError::InvalidScope, "unknown inspection scope");
+                    return;
+                };
+                if let Stream::Inspection(w) = &mut sub.stream {
+                    *w = Watch::Ready;
+                }
                 // The backend finishes initializing this new_id after request
                 // dispatch returns. Neither done nor failed may destroy it here.
                 sub.inspection = Some(inspection.clone());
                 sub.inspection_serial = sub.inspection_serial.wrapping_add(1).max(1);
                 let serial = sub.inspection_serial;
-                inspect::publish(state, &inspection, serial);
+                inspect::publish(state, &inspection, serial, scope);
             }
             nagi_shell_v1::Request::Diagnostics { diagnostics } => {
                 let diagnostics = data_init.init(diagnostics, ());
@@ -633,12 +555,7 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     );
                     return;
                 }
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(
-                        ShellError::InactiveSubscription,
-                        "inactive shell subscription",
-                    );
+                let Some(sub) = state.nagi_shell.subscription(shell) else {
                     return;
                 };
                 if sub.diagnostics.is_some() {

@@ -109,7 +109,7 @@ fn request(action: Operation) -> Option<Request<'static>> {
         Operation::Focus(FocusTarget::Output(target)) => {
             output(&target, control::OutputTransfer::Focus)
         }
-        Operation::Close(WindowTarget::Focused) => Request::CloseFocused { serial },
+        Operation::Close(WindowTarget::Selected) => Request::CloseSelected { serial },
         Operation::Close(WindowTarget::Id(id)) => Request::CloseToplevel {
             serial,
             identifier: id.to_string(),

@@ -176,8 +176,8 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
             Request::CycleFloating { serial } => {
                 (serial, Some(Operation::Focus(FocusTarget::Floating)))
             }
-            Request::CloseFocused { serial } => {
-                (serial, Some(Operation::Close(WindowTarget::Focused)))
+            Request::CloseSelected { serial } => {
+                (serial, Some(Operation::Close(WindowTarget::Selected)))
             }
             Request::CloseToplevel { serial, identifier } => (
                 serial,

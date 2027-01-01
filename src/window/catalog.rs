@@ -2,7 +2,7 @@ use crate::{layout::WindowView, state::Nagi};
 use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
 
 pub(crate) struct WindowRow<'a> {
-    pub app_id: Option<&'a str>,
+    pub app_id: Option<String>,
     pub column: Option<usize>,
     pub column_display: Option<crate::layout::ColumnDisplay>,
     pub floating: bool,
@@ -29,15 +29,11 @@ pub(crate) struct WindowRow<'a> {
     pub size: [i32; 2],
     pub tags: &'a [super::Tag],
     pub target: Option<[f64; 4]>,
-    pub title: Option<&'a str>,
+    pub title: Option<String>,
 }
 
 impl Nagi {
-    pub(crate) fn with_window_row<T>(
-        &self,
-        entry: &WindowView,
-        emit: impl FnOnce(WindowRow<'_>) -> T,
-    ) -> T {
+    pub(crate) fn window_row(&self, entry: &WindowView) -> WindowRow<'_> {
         let scene = &self.scene;
         let state = &scene.windows.windows[&entry.id];
         let size = state.geometry.unwrap().visual.size;
@@ -47,43 +43,44 @@ impl Nagi {
         } else {
             entry.target
         };
-        with_states(state.toplevel().wl_surface(), |states| {
+        let (app_id, title) = with_states(state.toplevel().wl_surface(), |states| {
             let role = states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
                 .unwrap();
-            emit(WindowRow {
-                app_id: role.app_id.as_deref(),
-                column: entry.tile.map(|p| p.0),
-                column_display: entry.column_display,
-                floating: entry.tile.is_none(),
-                focused: self.focused_window() == Some(entry.id),
-                id: entry.id.0,
-                status,
-                opacity: state.policy.opacity,
-                border: state.policy.border.enabled,
-                border_width: state.policy.border.width,
-                border_color: state.policy.border.inactive.start().0,
-                clip_to_geometry: state.policy.clip_to_geometry,
-                corner_radius: state.policy.corner_radius,
-                focus_ring: state.policy.focus_ring.enabled,
-                focus_ring_width: state.policy.focus_ring.width,
-                focus_ring_active_color: state.policy.focus_ring.active.start().0,
-                focus_ring_inactive_color: state.policy.focus_ring.inactive_color.0,
-                focus_ring_urgent_color: state.policy.focus_ring.urgent.start().0,
-                shadow: state.policy.shadow.enabled,
-                shadow_softness: state.policy.shadow.softness,
-                shadow_spread: state.policy.shadow.spread,
-                shadow_offset: state.policy.shadow.offset,
-                shadow_color: state.policy.shadow.color.0,
-                row: entry.tile.map(|p| p.1),
-                size: [size.w, size.h],
-                tags: &state.tags,
-                target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
-                title: role.title.as_deref(),
-            })
-        })
+            (role.app_id.clone(), role.title.clone())
+        });
+        WindowRow {
+            app_id,
+            column: entry.tile.map(|p| p.0),
+            column_display: entry.column_display,
+            floating: entry.tile.is_none(),
+            focused: self.focused_window() == Some(entry.id),
+            id: entry.id.0,
+            status,
+            opacity: state.policy.opacity,
+            border: state.policy.border.enabled,
+            border_width: state.policy.border.width,
+            border_color: state.policy.border.inactive.start().0,
+            clip_to_geometry: state.policy.clip_to_geometry,
+            corner_radius: state.policy.corner_radius,
+            focus_ring: state.policy.focus_ring.enabled,
+            focus_ring_width: state.policy.focus_ring.width,
+            focus_ring_active_color: state.policy.focus_ring.active.start().0,
+            focus_ring_inactive_color: state.policy.focus_ring.inactive_color.0,
+            focus_ring_urgent_color: state.policy.focus_ring.urgent.start().0,
+            shadow: state.policy.shadow.enabled,
+            shadow_softness: state.policy.shadow.softness,
+            shadow_spread: state.policy.shadow.spread,
+            shadow_offset: state.policy.shadow.offset,
+            shadow_color: state.policy.shadow.color.0,
+            row: entry.tile.map(|p| p.1),
+            size: [size.w, size.h],
+            tags: &state.tags,
+            target: target.map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h]),
+            title,
+        }
     }
 }

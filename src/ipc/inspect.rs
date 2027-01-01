@@ -3,7 +3,7 @@ use crate::{
     Result,
     protocol::nagi_shell::client::{
         nagi_inspect_v1::{ColorRole, ColumnDisplay, Event, NagiInspectV1},
-        nagi_shell_v1::Capability,
+        nagi_shell_v1::{Capability, InspectionScope},
         nagi_toplevel_v1::State,
     },
 };
@@ -16,18 +16,24 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 
 // None selects the complete, continuously refreshed desktop snapshot.
 pub(super) fn run(query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
-    let mut required = Capability::Inspection;
-    required.set(Capability::Desktop, query.is_none());
-    let (mut client, mut queue) = Client::connect(required, Catalog::new(query))?;
+    let (mut client, mut queue) = Client::connect(Capability::Inspection, Catalog::new(query))?;
     if query.is_none() {
-        client.subscribe_desktop(&mut queue)?;
+        // Inspection notifications are independent of snapshot completion. The
+        // first notification is bounded by subscribe_inspection's wait; later
+        // notifications coalesce while a snapshot is being assembled.
+        client.subscribe_inspection(&mut queue)?;
     }
+    let scope = match query {
+        None | Some(DesktopQuery::Windows) => InspectionScope::Desktop,
+        Some(DesktopQuery::Workspaces) => InspectionScope::Workspaces,
+        Some(DesktopQuery::FocusedWindow) => InspectionScope::FocusedWindow,
+    };
     let mut previous = None;
     loop {
-        // Consume the shell barrier before requesting. Barriers arriving during
-        // this inspection coalesce into one refresh after its destruction.
-        client.next_batch(&mut queue)?;
-        client.shell().inspect(&queue.handle(), ());
+        if query.is_none() {
+            client.next_batch(&mut queue)?;
+        }
+        client.shell().inspect(scope, &queue.handle(), ());
         client.wait(&mut queue, |client| client.data.done)?;
         let value = mem::replace(&mut client.data, Catalog::new(query)).into_value();
         if query.is_some() {

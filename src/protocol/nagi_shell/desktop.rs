@@ -5,7 +5,163 @@ use crate::{
 };
 use wayland_server::backend::InvalidId;
 
-impl Subscription {
+pub(super) struct Desktop {
+    shell: NagiShellV1,
+    initial: bool,
+    focus: Option<WindowId>,
+    workspaces: HashMap<WorkspaceId, Workspace>,
+    toplevels: HashMap<WindowId, Toplevel>,
+    outputs: HashMap<OutputId, (bool, bool)>,
+    output_focus: Option<OutputId>,
+}
+// A missing resource means the client opted out of this still-live object.
+struct Workspace {
+    resource: Option<NagiWorkspaceV1>,
+    seen: bool,
+    index: usize,
+    state: WorkspaceState,
+    // Only links actually sent to this subscriber, not the layout selection.
+    selected: Option<WindowId>,
+    output: Option<OutputId>,
+}
+
+impl Workspace {
+    fn update(
+        &mut self,
+        ws: &WorkspaceView<'_>,
+        urgent: bool,
+        toplevels: &HashMap<WindowId, Toplevel>,
+    ) {
+        let Some(resource) = &self.resource else {
+            return;
+        };
+        let mut flags = if ws.active {
+            WorkspaceState::Active
+        } else {
+            WorkspaceState::Hidden
+        };
+        flags.set(WorkspaceState::Urgent, urgent);
+        if self.state != flags {
+            resource.state(flags);
+            self.state = flags;
+        }
+        let selected = ws.selected();
+        if selected != self.selected {
+            let top = selected.and_then(|id| toplevels[&id].resource.as_ref());
+            if top.is_some() || self.selected.is_some() {
+                resource.selected(top);
+                self.selected = top.and(selected);
+            }
+        }
+    }
+}
+
+struct Toplevel {
+    resource: Option<NagiToplevelV1>,
+    seen: bool,
+    workspace: Option<WorkspaceId>,
+    state: ToplevelState,
+    metadata_dirty: bool,
+    app_id: Option<String>,
+    title: Option<String>,
+}
+
+impl Toplevel {
+    fn publish_metadata(&mut self, scene: &Scene, id: WindowId, new: bool) {
+        let Some(resource) = &self.resource else {
+            return;
+        };
+        self.metadata_dirty = false;
+        let surface = scene
+            .windows
+            .get(id)
+            .toplevel()
+            .expect("mapped xdg toplevel");
+        let (app_changed, title_changed) = with_states(surface.wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+            let app_changed = new || self.app_id != role.app_id;
+            let title_changed = new || self.title != role.title;
+            if app_changed {
+                self.app_id.clone_from(&role.app_id);
+            }
+            if title_changed {
+                self.title.clone_from(&role.title);
+            }
+            (app_changed, title_changed)
+        });
+        if app_changed {
+            resource.app_id(self.app_id.clone());
+        }
+        if title_changed {
+            resource.title(self.title.clone());
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn new(shell: NagiShellV1) -> Self {
+        Self {
+            shell,
+            initial: true,
+            focus: None,
+            workspaces: HashMap::new(),
+            toplevels: HashMap::new(),
+            outputs: HashMap::new(),
+            output_focus: None,
+        }
+    }
+    pub(super) fn mark_metadata(&mut self, id: WindowId) -> bool {
+        let Some(item) = self.toplevels.get_mut(&id) else {
+            return false;
+        };
+        // Opting out of child properties does not suppress the root batch.
+        item.metadata_dirty = item.resource.is_some();
+        true
+    }
+    pub(super) fn sample(&mut self, scene: &Scene, metadata: Option<WindowId>) {
+        if let Some(id) = metadata
+            && let Some(item) = self.toplevels.get_mut(&id)
+            && item.metadata_dirty
+        {
+            item.publish_metadata(scene, id, false);
+        }
+    }
+    pub(super) fn finish(&self, client: &Client, retired: &mut Retired) {
+        for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
+            item.removed();
+            retired.add(&self.shell, client, Resource::id(item));
+        }
+        for item in self.workspaces.values().filter_map(|w| w.resource.as_ref()) {
+            item.removed();
+            retired.add(&self.shell, client, Resource::id(item));
+        }
+    }
+    pub(super) fn cancel(&self, display: &DisplayHandle) {
+        let handle = display.backend_handle();
+        for item in self.toplevels.values().filter_map(|t| t.resource.as_ref()) {
+            let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
+        }
+        for item in self.workspaces.values().filter_map(|w| w.resource.as_ref()) {
+            let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
+        }
+    }
+    fn workspace_active(&self, id: &WorkspaceId, resource: &NagiWorkspaceV1) -> bool {
+        self.workspaces
+            .get(id)
+            .is_some_and(|item| item.resource.as_ref() == Some(resource))
+    }
+
+    fn toplevel_active(&self, id: &WindowId, resource: &NagiToplevelV1) -> bool {
+        self.toplevels
+            .get(id)
+            .is_some_and(|item| item.resource.as_ref() == Some(resource))
+    }
+
     fn publish_workspace(
         &mut self,
         display: &DisplayHandle,
@@ -76,7 +232,7 @@ impl Subscription {
             self.shell.output_removed(id.0.to_string());
             false
         });
-        if self.desktop != Desktop::Active || self.output_focus.as_ref() != output_focus {
+        if self.initial || self.output_focus.as_ref() != output_focus {
             self.shell
                 .output_focus(output_focus.map(|id| id.0.to_string()));
             self.output_focus = output_focus.cloned();
@@ -167,7 +323,7 @@ impl Subscription {
         });
         let focus =
             focused.filter(|id| self.toplevels.get(id).is_some_and(|t| t.resource.is_some()));
-        if self.desktop != Desktop::Active || focus != self.focus {
+        if self.initial || focus != self.focus {
             self.shell
                 .focus(focus.and_then(|id| self.toplevels[&id].resource.as_ref()));
             self.focus = focus;
@@ -175,7 +331,7 @@ impl Subscription {
         // A pending publication is also a valid empty batch. This keeps the
         // shell done barrier aligned with catalog-only redraw samples used by
         // the inspection-backed event stream.
-        self.done();
+        self.initial = false;
         Ok(())
     }
 }
@@ -202,6 +358,7 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                     .nagi_shell
                     .subscriptions
                     .iter()
+                    .filter_map(|sub| sub.stream.desktop())
                     .any(|sub| sub.workspace_active(id, resource));
                 if !active || state.control_blocked() {
                     return;
@@ -210,7 +367,10 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
             }
             nagi_workspace_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
-                    if let Some(item) = sub.workspaces.get_mut(id)
+                    let Stream::Desktop(desktop) = &mut sub.stream else {
+                        continue;
+                    };
+                    if let Some(item) = desktop.workspaces.get_mut(id)
                         && item.resource.as_ref() == Some(resource)
                     {
                         item.resource = None;
@@ -244,6 +404,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                     .nagi_shell
                     .subscriptions
                     .iter()
+                    .filter_map(|sub| sub.stream.desktop())
                     .any(|sub| sub.toplevel_active(id, resource));
                 if active {
                     state.apply_control(Operation::Focus(FocusTarget::Window(*id)));
@@ -254,6 +415,7 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                     .nagi_shell
                     .subscriptions
                     .iter()
+                    .filter_map(|sub| sub.stream.desktop())
                     .any(|sub| sub.toplevel_active(id, resource));
                 if active {
                     state.apply_control(Operation::Close(WindowTarget::Id(*id)));
@@ -261,14 +423,19 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
             }
             nagi_toplevel_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
-                    if let Some(item) = sub.toplevels.get_mut(id)
+                    let Stream::Desktop(desktop) = &mut sub.stream else {
+                        continue;
+                    };
+                    if let Some(item) = desktop.toplevels.get_mut(id)
                         && item.resource.as_ref() == Some(resource)
                     {
                         item.resource = None;
                         // A local opt-out is not a desktop change. Clear only
                         // references this client has already seen.
                         let mut changed = false;
-                        if let Some(ws) = item.workspace.and_then(|ws| sub.workspaces.get_mut(&ws))
+                        if let Some(ws) = item
+                            .workspace
+                            .and_then(|ws| desktop.workspaces.get_mut(&ws))
                             && ws.selected == Some(*id)
                             && let Some(resource) = &ws.resource
                         {
@@ -276,8 +443,8 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
                             resource.selected(None);
                             changed = true;
                         }
-                        if sub.focus == Some(*id) {
-                            sub.focus = None;
+                        if desktop.focus == Some(*id) {
+                            desktop.focus = None;
                             sub.shell.focus(None);
                             changed = true;
                         }

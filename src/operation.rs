@@ -25,7 +25,7 @@ pub(crate) enum FocusTarget {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WindowTarget {
-    Focused,
+    Selected,
     Id(WindowId),
 }
 
@@ -179,7 +179,7 @@ impl Operation {
         }
         let Some(arg) = arg else {
             return Some(match name {
-                "close-window" => Self::Close(WindowTarget::Focused),
+                "close-window" => Self::Close(WindowTarget::Selected),
                 "quit" => Self::Quit,
                 "center-column" => Self::Column(ColumnOperation::Center),
                 "expand-column" => Self::Column(ColumnOperation::Expand),
@@ -614,7 +614,7 @@ impl Nagi {
                         };
                         surface
                     }
-                    WindowTarget::Focused => {
+                    WindowTarget::Selected => {
                         let Some(surface) = self
                             .scene
                             .layout

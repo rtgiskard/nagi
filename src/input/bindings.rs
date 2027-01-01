@@ -154,7 +154,7 @@ fn builtin(mods: &ModifiersState, raw: u32) -> Option<Operation> {
         state: DesiredState::Toggle,
     };
     Some(match (mods.ctrl, mods.shift, raw) {
-        (false, false, keysyms::KEY_q) => Operation::Close(WindowTarget::Focused),
+        (false, false, keysyms::KEY_q) => Operation::Close(WindowTarget::Selected),
         (false, false, keysyms::KEY_u) => Operation::Focus(FocusTarget::Urgent),
         (ctrl, shift, keysyms::KEY_Page_Up | keysyms::KEY_Page_Down) if !ctrl || !shift => {
             let target = if raw == keysyms::KEY_Page_Down {

@@ -1,10 +1,6 @@
 use crate::{
     Result,
-    protocol::nagi_shell::client::{
-        nagi_shell_v1::{self as shell, Capability, NagiShellV1},
-        nagi_toplevel_v1::{self as toplevel, NagiToplevelV1},
-        nagi_workspace_v1::{self as workspace, NagiWorkspaceV1},
-    },
+    protocol::nagi_shell::client::nagi_shell_v1::{self as shell, Capability, NagiShellV1},
 };
 use smithay::reexports::rustix::{
     event::{PollFd, PollFlags, poll},
@@ -19,7 +15,6 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    event_created_child,
     protocol::{wl_callback, wl_registry},
 };
 
@@ -73,11 +68,6 @@ impl<T: 'static> Client<T> {
         client.wait(&mut queue, |client| client.changed)?;
 
         if !client.capabilities.contains(capability) {
-            if capability.contains(Capability::Desktop)
-                && client.capabilities.contains(Capability::Inspection)
-            {
-                return Err("desktop subscription limit reached".into());
-            }
             if capability == Capability::Diagnostics {
                 return Err("DRM session required".into());
             }
@@ -135,9 +125,12 @@ impl<T: 'static> Client<T> {
         }
     }
 
-    pub(super) fn subscribe_desktop(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
+    pub(super) fn subscribe_inspection(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
         self.changed = false;
-        self.shell().subscribe_desktop();
+        self.shell().subscribe_inspection();
+        // The initial notification is deliberately bounded, just like all
+        // protocol requests. A failed subscription reports an error without a
+        // completion barrier and is therefore handled by check().
         self.wait(queue, |client| client.changed)
     }
 
@@ -200,11 +193,6 @@ impl<T: 'static> Dispatch<wl_callback::WlCallback, ()> for Client<T> {
 }
 
 impl<T: 'static> Dispatch<NagiShellV1, ()> for Client<T> {
-    event_created_child!(Client<T>, NagiShellV1, [
-        shell::EVT_WORKSPACE_OPCODE => (NagiWorkspaceV1, ()),
-        shell::EVT_TOPLEVEL_OPCODE => (NagiToplevelV1, ()),
-    ]);
-
     fn event(
         client: &mut Self,
         _: &NagiShellV1,
@@ -217,39 +205,12 @@ impl<T: 'static> Dispatch<NagiShellV1, ()> for Client<T> {
             shell::Event::Capabilities { flags } => {
                 client.capabilities = Capability::from_bits_retain(flags.into());
             }
-            shell::Event::Done { .. } => client.changed = true,
+            shell::Event::Done { .. } | shell::Event::InspectionChanged => client.changed = true,
+            shell::Event::SubscriptionFailed => {
+                client.error = Some("stream subscription limit reached")
+            }
             shell::Event::Finished => client.error = Some("nagi_shell_v1 subscription ended"),
             _ => {}
-        }
-    }
-}
-
-impl<T: 'static> Dispatch<NagiWorkspaceV1, ()> for Client<T> {
-    fn event(
-        _: &mut Self,
-        workspace: &NagiWorkspaceV1,
-        event: workspace::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if matches!(event, workspace::Event::Removed) {
-            workspace.destroy();
-        }
-    }
-}
-
-impl<T: 'static> Dispatch<NagiToplevelV1, ()> for Client<T> {
-    fn event(
-        _: &mut Self,
-        toplevel: &NagiToplevelV1,
-        event: toplevel::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if matches!(event, toplevel::Event::Removed) {
-            toplevel.destroy();
         }
     }
 }

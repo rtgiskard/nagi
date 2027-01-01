@@ -62,7 +62,6 @@ impl LayoutState {
             })
     }
 
-    #[cfg(test)]
     pub(crate) fn focused_view(&self) -> Option<WindowView> {
         let ws = &self.workspace();
         let column = ws.focused_column;

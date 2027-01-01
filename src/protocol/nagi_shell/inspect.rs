@@ -1,4 +1,5 @@
 use super::nagi_inspect_v1::{ColorRole, ColumnDisplay, NagiInspectV1, Request};
+use super::nagi_shell_v1::InspectionScope;
 use crate::{layout, state::Nagi, window::WindowRow};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 
@@ -6,22 +7,52 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 // from the borrowed catalog without keeping a copy of the desktop.
 const MAX_ROWS: usize = 4096;
 
-pub(super) fn publish(nagi: &Nagi, inspection: &NagiInspectV1, serial: u32) {
+pub(super) fn publish(
+    nagi: &Nagi,
+    inspection: &NagiInspectV1,
+    serial: u32,
+    scope: InspectionScope,
+) {
     let mut remaining = MAX_ROWS;
+    if scope == InspectionScope::FocusedWindow {
+        let layout = &nagi.scene.layout;
+        if let Some(id) = nagi.focused_window()
+            && let Some(entry) = layout.focused_view().filter(|w| w.id == id)
+        {
+            let ws = layout.workspaces().find(|ws| ws.active).unwrap();
+            inspection.workspace(
+                ws.id.0.to_string(),
+                ws.index as u32,
+                layout.active_output().map(|o| o.0.to_string()),
+                1,
+            );
+            publish_window(inspection, nagi.window_row(&entry));
+            inspection.selection(Some(id.to_string()), ws.len() as u32);
+        }
+        inspection.done(serial);
+        return;
+    }
     let result = super::each_workspace(&nagi.scene, |ws, output| {
         let count = ws.len();
-        if count >= remaining {
+        let rows = if scope == InspectionScope::Desktop {
+            count
+        } else {
+            0
+        };
+        if rows >= remaining {
             return Err(());
         }
-        remaining -= count + 1;
+        remaining -= rows + 1;
         inspection.workspace(
             ws.id.0.to_string(),
             ws.index as u32,
             output.map(|id| id.0.to_string()),
             ws.active.into(),
         );
-        for entry in ws.windows() {
-            nagi.with_window_row(&entry, |row| publish_window(inspection, row));
+        if scope == InspectionScope::Desktop {
+            for entry in ws.windows() {
+                publish_window(inspection, nagi.window_row(&entry));
+            }
         }
         inspection.selection(ws.selected().map(|id| id.to_string()), count as u32);
         Ok(())
@@ -41,8 +72,8 @@ fn publish_window(inspection: &NagiInspectV1, row: WindowRow<'_>) {
         row.size[0].into(),
         row.size[1].into(),
     );
-    inspection.app_id(row.app_id.map(str::to_owned));
-    inspection.title(row.title.map(str::to_owned));
+    inspection.app_id(row.app_id);
+    inspection.title(row.title);
     if let Some(display) = row.column_display {
         let display = match display {
             layout::ColumnDisplay::Normal => ColumnDisplay::Normal,

@@ -5,9 +5,10 @@
       Bind at version 2 using the same XML revision as the compositor. After
       release, append new messages with a higher version and since attribute;
       never change existing opcodes, argument layouts or enum values.
-      Capabilities and initial done precede any desktop subscription. Desktop
-      indicates capacity at bind, not a reservation. Up to 24 roots (one per
-      connection) and 16 desktop subscriptions can coexist.
+      Capabilities and initial done precede any desktop subscription. Capabilities
+      advertise support, not capacity. Up to 24 roots (one per connection) and
+      16 active streams can coexist. Each root can subscribe to either desktop
+      updates or inspection changes, not both.
       Each extension can have one live object per root. Destroy it before
       requesting a replacement. Boolean arguments are zero or one.
     </description>
@@ -15,7 +16,7 @@
       <entry name="desktop" value="0x01" summary="outputs, workspaces, toplevels, focus and live object actions"/>
       <entry name="overview" value="0x02" summary="overview state subscription"/>
       <entry name="control" value="0x04" summary="actions with correlated results"/>
-      <entry name="inspection" value="0x08" summary="one-shot desktop snapshots"/>
+      <entry name="inspection" value="0x08" summary="scoped snapshots and change notifications"/>
       <entry name="diagnostics" value="0x10" summary="direct DRM session diagnostics"/>
     </enum>
     <enum name="error">
@@ -24,6 +25,7 @@
       <entry name="duplicate_extension" value="2"/>
       <entry name="unsupported_extension" value="3"/>
       <entry name="inactive_subscription" value="4"/>
+      <entry name="invalid_scope" value="5"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
@@ -56,7 +58,7 @@
       <arg name="toplevel" type="object" interface="nagi_toplevel_v1" allow-null="true"/>
     </event>
     <event name="done">
-      <arg name="serial" type="uint" summary="increasing batch number starting at one, not a request acknowledgement"/>
+      <arg name="serial" type="uint" summary="batch number starting at one and skipping zero on wrap, not a request acknowledgement"/>
     </event>
     <event name="finished" type="destructor">
       <description summary="subscription ended after child removals and final done"/>
@@ -71,6 +73,11 @@
       </description>
       <arg name="control" type="new_id" interface="nagi_control_v1"/>
     </request>
+    <enum name="inspection_scope">
+      <entry name="desktop" value="0" summary="all workspace groups and windows"/>
+      <entry name="workspaces" value="1" summary="workspace groups and selections without window rows"/>
+      <entry name="focused_window" value="2" summary="keyboard focus and its group, or no rows"/>
+    </enum>
     <request name="inspect">
       <description summary="request one detailed snapshot when inspection is advertised">
         Only one inspection may be live per root. Destroy it and request
@@ -78,6 +85,7 @@
         Stopping or destroying the root also ends the inspection.
       </description>
       <arg name="inspection" type="new_id" interface="nagi_inspect_v1"/>
+      <arg name="scope" type="uint" enum="inspection_scope"/>
     </request>
     <request name="diagnostics">
       <description summary="create a diagnostics object when diagnostics is advertised">
@@ -94,10 +102,21 @@
     </request>
     <request name="subscribe_desktop">
       <description summary="start incremental desktop updates once per root">
-        Requires desktop capacity both at bind and at request time. The initial
+        Requires a free stream slot at request time. The initial
         desktop state ends at done. Later batches contain changes only.
       </description>
     </request>
+    <request name="subscribe_inspection">
+      <description summary="observe snapshot invalidation without desktop objects">
+        Sends inspection_changed immediately on success and when a snapshot may
+        be stale. Changes coalesce until the next inspect request on this root.
+        This stream is independent of the desktop done barrier.
+      </description>
+    </request>
+    <event name="inspection_changed"/>
+    <event name="subscription_failed">
+      <description summary="no free stream slot; the root remains usable and may retry"/>
+    </event>
   </interface>
 
   <interface name="nagi_workspace_v1" version="2">
@@ -304,7 +323,8 @@
     <request name="cycle_floating">
       <arg name="serial" type="uint"/>
     </request>
-    <request name="close_focused">
+    <request name="close_selected">
+      <description summary="close the active workspace selection, even while overview owns focus"/>
       <arg name="serial" type="uint"/>
     </request>
     <request name="close_toplevel">
@@ -500,14 +520,14 @@
       <arg name="alpha" type="fixed"/>
     </event>
     <event name="selection">
-      <arg name="selected_window_id" type="string" allow-null="true" summary="a preceding toplevel in this workspace, or null"/>
-      <arg name="window_count" type="uint"/>
+      <arg name="selected_window_id" type="string" allow-null="true" summary="selection ID (possibly omitted from this projection), or null"/>
+      <arg name="window_count" type="uint" summary="total in this workspace regardless of scope"/>
     </event>
     <event name="done">
       <arg name="serial" type="uint" summary="inspection number on this root, independent of shell done"/>
     </event>
     <event name="failed">
-      <description summary="the combined workspace and toplevel count exceeds 4096; discard all rows"/>
+      <description summary="the emitted workspace and toplevel count exceeds 4096; discard all rows"/>
     </event>
     <event name="removed" type="destructor">
       <description summary="the root subscription has stopped"/>
