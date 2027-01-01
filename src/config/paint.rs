@@ -62,7 +62,7 @@ impl Paint {
         }
     }
 
-    // The v1 inspection protocol has one RGBA value per color role.
+    // The inspection protocol has one RGBA value per color role.
     pub(crate) fn start(self) -> WindowColor {
         match self {
             Self::Solid(color) | Self::Linear { from: color, .. } => color,

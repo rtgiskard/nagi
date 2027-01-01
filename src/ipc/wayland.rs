@@ -72,7 +72,7 @@ impl<T: 'static> Client<T> {
         };
         client.wait(&mut queue, |client| client.changed)?;
         if !client.capabilities.contains(capability) {
-            if capability.contains(Capability::Workspaces)
+            if capability.contains(Capability::Desktop)
                 && client.capabilities.contains(Capability::Inspection)
             {
                 return Err("desktop subscription limit reached".into());
@@ -168,7 +168,10 @@ impl<T: 'static> Dispatch<wl_registry::WlRegistry, ()> for Client<T> {
             && interface == NagiShellV1::interface().name
             && client.shell.is_none()
         {
-            let version = version.min(NagiShellV1::interface().version);
+            if version != NagiShellV1::interface().version {
+                client.error = Some("incompatible nagi_shell_v1 interface version");
+                return;
+            }
             client.shell = Some(registry.bind(name, version, handle, ()));
         }
     }
@@ -183,7 +186,7 @@ impl<T: 'static> Dispatch<wl_callback::WlCallback, ()> for Client<T> {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if client.shell.is_none() {
+        if client.shell.is_none() && client.error.is_none() {
             client.error = Some("cannot bind nagi_shell_v1: global not advertised");
         }
     }

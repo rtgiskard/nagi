@@ -13,20 +13,25 @@ const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
 
 Actions:
-  close-window | quit | center-column | expand-column
-  tag add|remove|toggle NAME | tag clear
-  focus-column | move-column | consume-or-expel    left|right
   focus-window                                    up|down [--wrap] or ID|previous|urgent
+  focus-column                                    left|right
+  focus-layer toggle | focus-floating next
+  close-window
+  move-window                                     up|down
+  move-column | consume-or-expel                   left|right
+  center-column | expand-column
+  set-column-display                              normal|tabbed|toggle
+  set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
+  set-column-width | set-window-height            SIZE|next|previous|reset
+  tag add|remove|toggle NAME | tag clear
+  move-workspace                                  up|down
+  focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
   focus-output                                    NAME|left|right|up|down|next|previous
   move-window-to-output | move-column-to-output | move-workspace-to-output
-                                                   NAME|left|right|up|down|next|previous
-  move-window | move-workspace                    up|down
-  focus-layer toggle | focus-floating next
-  focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
-  set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
-  set-overview                                     on|off|toggle
-  set-column-display                              normal|tabbed|toggle
-  set-column-width | set-window-height            SIZE|next|previous|reset
+                                                  NAME|left|right|up|down|next|previous
+  set-overview                                    on|off|toggle
+  quit
+
 Examples:
   nagi msg action focus-window down --wrap
   nagi msg action set-floating toggle

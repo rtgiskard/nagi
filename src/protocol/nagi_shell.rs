@@ -5,6 +5,7 @@ use crate::{
         WorkspaceView,
     },
     output::OutputId,
+    protocol::capture::Capture,
     scene::Scene,
     state::Nagi,
     window::{Mode, TagAction, WindowId, WindowStatus},
@@ -101,19 +102,6 @@ fn toplevel_flags(status: WindowStatus, focused: bool, floating: bool) -> Toplev
         status.mode == Some(Mode::Maximize),
     );
     flags
-}
-
-fn capabilities() -> Capability {
-    Capability::Workspaces
-        | Capability::Toplevels
-        | Capability::WorkspaceToplevelLink
-        | Capability::Focus
-        | Capability::WorkspaceActivate
-        | Capability::ToplevelActivate
-        | Capability::ToplevelClose
-        | Capability::Control
-        | Capability::Inspection
-        | Capability::Overview
 }
 
 #[derive(Default)]
@@ -290,10 +278,9 @@ impl Toplevel {
 
 fn each_workspace<'a, E>(
     scene: &'a Scene,
-    version: u32,
     mut f: impl FnMut(WorkspaceView<'a>, Option<&'a OutputId>) -> Result<(), E>,
 ) -> Result<(), E> {
-    if version < 2 || scene.layout.active_output().is_none() {
+    if scene.layout.active_output().is_none() {
         for ws in scene.layout.workspaces() {
             f(ws, None)?;
         }
@@ -359,10 +346,10 @@ impl Subscription {
         };
         if item.index != ws.index {
             resource.name(ws.index.to_string());
-            resource.index(ws.index as i32);
+            resource.index(ws.index as u32);
             item.index = ws.index;
         }
-        if resource.version() >= 2 && (new || item.output.as_ref() != output) {
+        if new || item.output.as_ref() != output {
             item.output = output.cloned();
             resource.output(output.map(|id| id.0.to_string()));
         }
@@ -374,34 +361,34 @@ impl Subscription {
         display: &DisplayHandle,
         client: &Client,
         scene: &Scene,
+        capture: &Capture,
         focused: Option<WindowId>,
         retired: &mut Retired,
     ) -> Result<(), InvalidId> {
-        let version = self.shell.version();
-        if version >= 2 {
-            let focus = scene.layout.active_output();
-            for id in scene.output_ids() {
-                let state = (focus == Some(id), scene.primary_output_id() == Some(id));
-                if self.outputs.get(id) != Some(&state) {
-                    self.shell
-                        .output(id.0.to_string(), state.0.into(), state.1.into());
-                    self.outputs.insert(id.clone(), state);
-                }
-            }
-            self.outputs.retain(|id, _| {
-                if scene.layout.stack_for_output(id).is_some() {
-                    return true;
-                }
-                self.shell.output_removed(id.0.to_string());
-                false
-            });
-            if self.serial == 0 || self.output_focus.as_ref() != focus {
-                self.shell.output_focus(focus.map(|id| id.0.to_string()));
-                self.output_focus = focus.cloned();
+        let output_focus = scene.layout.active_output();
+        let primary = scene.primary_output_id();
+        for id in scene.output_ids() {
+            let state = (output_focus == Some(id), primary == Some(id));
+            if self.outputs.get(id) != Some(&state) {
+                self.shell
+                    .output(id.0.to_string(), state.0.into(), state.1.into());
+                self.outputs.insert(id.clone(), state);
             }
         }
+        self.outputs.retain(|id, _| {
+            if scene.output_ids().any(|current| current == id) {
+                return true;
+            }
+            self.shell.output_removed(id.0.to_string());
+            false
+        });
+        if self.serial == 0 || self.output_focus.as_ref() != output_focus {
+            self.shell
+                .output_focus(output_focus.map(|id| id.0.to_string()));
+            self.output_focus = output_focus.cloned();
+        }
 
-        each_workspace(scene, version, |ws, output| {
+        each_workspace(scene, |ws, output| {
             self.publish_workspace(display, client, &ws, output)?;
             let mut urgent = false;
             for (id, floating) in ws.members() {
@@ -411,10 +398,14 @@ impl Subscription {
                 let (item, new) = match self.toplevels.entry(id) {
                     Entry::Occupied(entry) => (entry.into_mut(), false),
                     Entry::Vacant(entry) => {
-                        let resource =
-                            client.create_resource::<NagiToplevelV1, _, Nagi>(display, 1, id)?;
+                        let resource = client.create_resource::<NagiToplevelV1, _, Nagi>(
+                            display,
+                            self.shell.version(),
+                            id,
+                        )?;
                         self.shell.toplevel(&resource);
                         resource.id(id.to_string());
+                        resource.foreign_identifier(capture.foreign_identifier(id));
                         let item = entry.insert(Toplevel {
                             resource: Some(resource),
                             seen: false,
@@ -588,6 +579,7 @@ impl Nagi {
                         &self.display_handle,
                         &client,
                         &self.scene,
+                        &self.capture,
                         focused,
                         &mut self.nagi_shell.retired,
                     )
@@ -612,6 +604,10 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let shell = data_init.init(resource, ());
+        if shell.version() != NagiShellV1::interface().version {
+            shell.post_error(0u32, "unsupported nagi_shell_v1 interface version");
+            return;
+        }
         let subscriptions = &state.nagi_shell.subscriptions;
         if subscriptions.len() >= MAX_ROOTS
             || subscriptions
@@ -623,13 +619,9 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
         }
         // Keep short requests usable even when every desktop stream is taken.
         let desktop = subscriptions.iter().filter(|sub| sub.desktop).count() < MAX_SUBSCRIPTIONS;
-        let mut flags = if desktop {
-            capabilities()
-        } else {
-            Capability::Control | Capability::Inspection | Capability::Overview
-        };
+        let mut flags = Capability::Overview | Capability::Control | Capability::Inspection;
+        flags.set(Capability::Desktop, desktop);
         flags.set(Capability::Diagnostics, state.direct_session());
-        flags.set(Capability::Outputs, shell.version() >= 2);
         shell.capabilities(flags);
         let mut sub = Subscription {
             shell,
@@ -654,6 +646,7 @@ impl GlobalDispatch<NagiShellV1, ()> for Nagi {
                 display,
                 client,
                 &state.scene,
+                &state.capture,
                 state.focused_window(),
                 &mut state.nagi_shell.retired,
             )
@@ -677,6 +670,64 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
+            nagi_shell_v1::Request::Overview { overview } => {
+                let overview = data_init.init(overview, ());
+                let Some(sub) = state
+                    .nagi_shell
+                    .subscriptions
+                    .iter_mut()
+                    .find(|sub| sub.shell == *shell)
+                else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if sub.overview.is_some() {
+                    shell.post_error(0u32, "overview object already exists");
+                } else {
+                    if !state.nagi_shell.pending.ready() {
+                        let initial = if state.scene.overview.open() {
+                            OverviewState::Open
+                        } else {
+                            OverviewState::Closed
+                        };
+                        overview.state(initial);
+                        sub.overview_state = Some(initial);
+                        sub.done();
+                    }
+                    sub.overview = Some(overview);
+                }
+            }
+            nagi_shell_v1::Request::Control { control } => {
+                let control = data_init.init(control, ());
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if sub.control.is_some() {
+                    shell.post_error(0u32, "control object already exists");
+                } else {
+                    sub.control = Some(control);
+                }
+            }
+            nagi_shell_v1::Request::Inspect { inspection } => {
+                let inspection = data_init.init(inspection, ());
+                let subscriptions = &mut state.nagi_shell.subscriptions;
+                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
+                    shell.post_error(0u32, "inactive shell subscription");
+                    return;
+                };
+                if sub.inspection.is_some() {
+                    shell.post_error(0u32, "inspection object already exists");
+                    return;
+                }
+                // The backend finishes initializing this new_id after request
+                // dispatch returns. Neither done nor failed may destroy it here.
+                sub.inspection = Some(inspection.clone());
+                sub.inspection_serial = sub.inspection_serial.wrapping_add(1).max(1);
+                let serial = sub.inspection_serial;
+                inspect::publish(state, &inspection, serial);
+            }
             nagi_shell_v1::Request::Diagnostics { diagnostics } => {
                 let diagnostics = data_init.init(diagnostics, ());
                 if !state.direct_session() {
@@ -694,82 +745,16 @@ impl Dispatch<NagiShellV1, ()> for Nagi {
                     sub.diagnostics = Some(diagnostics);
                 }
             }
-            nagi_shell_v1::Request::Inspect { inspection } => {
-                let inspection = data_init.init(inspection, ());
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(0u32, "inactive shell subscription");
-                    return;
-                };
-                if !capabilities().contains(Capability::Inspection) {
-                    shell.post_error(0u32, "inspection capability not advertised");
-                    return;
-                }
-                if sub.inspection.is_some() {
-                    shell.post_error(0u32, "inspection object already exists");
-                    return;
-                }
-                // The backend finishes initializing this new_id after request
-                // dispatch returns. Neither done nor failed may destroy it here.
-                sub.inspection = Some(inspection.clone());
-                sub.inspection_serial = sub.inspection_serial.wrapping_add(1).max(1);
-                let serial = sub.inspection_serial;
-                inspect::publish(state, &inspection, serial);
-            }
-            nagi_shell_v1::Request::Control { control } => {
-                let control = data_init.init(control, ());
-                let subscriptions = &mut state.nagi_shell.subscriptions;
-                let Some(sub) = subscriptions.iter_mut().find(|sub| sub.shell == *shell) else {
-                    shell.post_error(0u32, "inactive shell subscription");
-                    return;
-                };
-                if !capabilities().contains(Capability::Control) {
-                    shell.post_error(0u32, "control capability not advertised");
-                } else if sub.control.is_some() {
-                    shell.post_error(0u32, "control object already exists");
-                } else {
-                    sub.control = Some(control);
-                }
-            }
-            nagi_shell_v1::Request::Destroy => {
-                if let Some(sub) = state.nagi_shell.remove(shell) {
-                    diagnostics::cancel(state, sub.diagnostics.as_ref());
-                    sub.cancel(display);
-                }
-            }
             nagi_shell_v1::Request::Stop => {
                 if let Some(sub) = state.nagi_shell.remove(shell) {
                     diagnostics::cancel(state, sub.diagnostics.as_ref());
                     sub.finish(client, &mut state.nagi_shell.retired);
                 }
             }
-            nagi_shell_v1::Request::Overview { overview } => {
-                let overview = data_init.init(overview, ());
-                let Some(sub) = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter_mut()
-                    .find(|sub| sub.shell == *shell)
-                else {
-                    shell.post_error(0u32, "inactive shell subscription");
-                    return;
-                };
-                if !capabilities().contains(Capability::Overview) {
-                    shell.post_error(0u32, "overview capability not advertised");
-                } else if sub.overview.is_some() {
-                    shell.post_error(0u32, "overview object already exists");
-                } else {
-                    if !state.nagi_shell.pending.ready() {
-                        let initial = if state.scene.overview.open() {
-                            OverviewState::Open
-                        } else {
-                            OverviewState::Closed
-                        };
-                        overview.state(initial);
-                        sub.overview_state = Some(initial);
-                        sub.done();
-                    }
-                    sub.overview = Some(overview);
+            nagi_shell_v1::Request::Destroy => {
+                if let Some(sub) = state.nagi_shell.remove(shell) {
+                    diagnostics::cancel(state, sub.diagnostics.as_ref());
+                    sub.cancel(display);
                 }
             }
         }
@@ -787,7 +772,7 @@ impl Dispatch<NagiOverviewV1, ()> for Nagi {
         state: &mut Self,
         _: &Client,
         overview: &NagiOverviewV1,
-        request: nagi_overview_v1::Request,
+        nagi_overview_v1::Request::Destroy: nagi_overview_v1::Request,
         _: &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
@@ -800,17 +785,8 @@ impl Dispatch<NagiOverviewV1, ()> for Nagi {
         else {
             return;
         };
-        let enabled = match request {
-            nagi_overview_v1::Request::Open => Some(true),
-            nagi_overview_v1::Request::Close => Some(false),
-            nagi_overview_v1::Request::Toggle => None,
-            nagi_overview_v1::Request::Destroy => {
-                sub.overview = None;
-                sub.overview_state = None;
-                return;
-            }
-        };
-        state.apply_control(Action::SetOverview(enabled));
+        sub.overview = None;
+        sub.overview_state = None;
     }
 }
 
@@ -838,12 +814,16 @@ fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Action> {
     })
 }
 
-fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Action> {
-    let enable = match state.into_result().ok()? {
+fn enabled(state: control::State) -> Option<bool> {
+    match state {
         control::State::Off => Some(false),
         control::State::On => Some(true),
         control::State::Toggle => None,
-    };
+    }
+}
+
+fn control_mode(mode: WEnum<control::Mode>, state: WEnum<control::State>) -> Option<Action> {
+    let enable = enabled(state.into_result().ok()?);
     Some(match mode.into_result().ok()? {
         control::Mode::Fullscreen => Action::SetMode(Mode::Fullscreen, enable),
         control::Mode::Maximized => Action::SetMode(Mode::Maximize, enable),
@@ -986,35 +966,21 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
     ) {
         use control::{Direction, Request};
         let (serial, action) = match request {
-            Request::Tag {
-                serial,
-                operation,
-                name,
-            } => (serial, control_tag(operation, name)),
-            Request::SetColumnDisplay { serial, display } => (
-                serial,
-                display.into_result().ok().map(|display| {
-                    Action::SetColumnDisplay(match display {
-                        control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
-                        control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
-                        control::ColumnDisplay::Toggle => None,
-                    })
-                }),
-            ),
-            Request::SetOverview { serial, state } => (
-                serial,
-                state.into_result().ok().map(|state| {
-                    Action::SetOverview(match state {
-                        control::State::Off => Some(false),
-                        control::State::On => Some(true),
-                        control::State::Toggle => None,
-                    })
-                }),
-            ),
+            Request::FocusWindow { serial, target } => (serial, control_focus(target)),
+            Request::ActivateToplevel { serial, identifier } => {
+                let action = control_window_id(&identifier)
+                    .map(|id| Action::FocusWindow(WindowTarget::Id(id)));
+                (serial, action)
+            }
             Request::SwitchLayer { serial } => (serial, Some(Action::SwitchLayer)),
             Request::CycleFloating { serial } => (serial, Some(Action::CycleFloating)),
-            Request::CenterColumn { serial } => (serial, Some(Action::CenterColumn)),
-            Request::ExpandColumn { serial } => (serial, Some(Action::ExpandColumn)),
+            Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
+            Request::CloseToplevel { serial, identifier } => {
+                let status = control_window_id(&identifier)
+                    .map_or(Status::Rejected, |id| state.close_shell_toplevel(id));
+                control.result(serial, status);
+                return;
+            }
             Request::MoveSelection { serial, direction } => (
                 serial,
                 direction.into_result().ok().map(|direction| {
@@ -1034,6 +1000,33 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                     _ => None,
                 },
             ),
+            Request::CenterColumn { serial } => (serial, Some(Action::CenterColumn)),
+            Request::ExpandColumn { serial } => (serial, Some(Action::ExpandColumn)),
+            Request::SetColumnDisplay { serial, display } => (
+                serial,
+                display.into_result().ok().map(|display| {
+                    Action::SetColumnDisplay(match display {
+                        control::ColumnDisplay::Normal => Some(ColumnDisplay::Normal),
+                        control::ColumnDisplay::Tabbed => Some(ColumnDisplay::Tabbed),
+                        control::ColumnDisplay::Toggle => None,
+                    })
+                }),
+            ),
+            Request::SetMode {
+                serial,
+                mode,
+                state,
+            } => (serial, control_mode(mode, state)),
+            Request::Resize {
+                serial,
+                kind,
+                value,
+            } => (serial, control_resize(kind, value)),
+            Request::Tag {
+                serial,
+                operation,
+                name,
+            } => (serial, control_tag(operation, name)),
             Request::MoveWorkspace { serial, direction } => (
                 serial,
                 match direction {
@@ -1057,40 +1050,14 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                 target,
                 transfer,
             } => (serial, control_output(target, transfer)),
-            Request::CloseFocused { serial } => (serial, Some(Action::CloseFocused)),
-            Request::Quit { serial } => (serial, Some(Action::Quit)),
-            Request::ActivateWorkspace { serial, index } => {
-                let action = (index as usize)
-                    .try_into()
+            Request::SetOverview { serial, state } => (
+                serial,
+                state
+                    .into_result()
                     .ok()
-                    .map(|index| Action::Workspace {
-                        target: WorkspaceTarget::Index(index),
-                        transfer: Transfer::Focus,
-                    });
-                (serial, action)
-            }
-            Request::ActivateToplevel { serial, identifier } => {
-                let action = control_window_id(&identifier)
-                    .map(|id| Action::FocusWindow(WindowTarget::Id(id)));
-                (serial, action)
-            }
-            Request::CloseToplevel { serial, identifier } => {
-                let status = control_window_id(&identifier)
-                    .map_or(Status::Rejected, |id| state.close_shell_toplevel(id));
-                control.result(serial, status);
-                return;
-            }
-            Request::FocusWindow { serial, target } => (serial, control_focus(target)),
-            Request::SetMode {
-                serial,
-                mode,
-                state,
-            } => (serial, control_mode(mode, state)),
-            Request::Resize {
-                serial,
-                kind,
-                value,
-            } => (serial, control_resize(kind, value)),
+                    .map(|state| Action::SetOverview(enabled(state))),
+            ),
+            Request::Quit { serial } => (serial, Some(Action::Quit)),
             Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
                     if sub.control.as_ref() == Some(control) {
@@ -1139,7 +1106,7 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                         target: WorkspaceTarget::Index(index.try_into().unwrap()),
                         transfer: Transfer::Focus,
                     });
-                } else if resource.version() >= 2 {
+                } else {
                     let target = state.scene.output_ids().find_map(|target| {
                         let ws = layout.workspaces_for(target).find(|ws| ws.id == *id)?;
                         Some((target.clone(), ws.index, ws.active))

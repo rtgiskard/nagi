@@ -11,8 +11,9 @@ bindings from the same XML revision with `wayland-scanner`.
 
 == Connecting and choosing an interface
 
-Bind `nagi_shell_v1` on the normal Wayland display connection. The root sends
-`capabilities` once and ends its initial batch with `done`. A full desktop
+Bind `nagi_shell_v1` at version 2 on the normal Wayland display connection.
+The root sends `capabilities` once and ends its initial batch with `done`.
+A full desktop
 subscription provides initial state and incremental changes, enough for a
 panel that shows workspaces and the focused window. An
 <<_security_and_resource_limits,extension-only binding>> has no desktop
@@ -21,29 +22,29 @@ stream. Both kinds of root accept requests for advertised extensions.
 [cols="2,2,4",options="header"]
 |===
 |Interface |Capability |Use
-|`nagi_shell_v1` |`workspaces`, `toplevels`, `focus` |Discover live objects and track keyboard focus. Publish changes at the root's `done` event.
-|`nagi_workspace_v1` |`workspace_activate` |Track workspace order, state and selection. Request activation on the workspace itself.
-|`nagi_toplevel_v1` |`workspace_toplevel_link`, `toplevel_activate`, `toplevel_close` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
-|`nagi_overview_v1` |`overview` |Observe and control overview mode.
-|`nagi_control_v1` |`control` |Send typed actions and receive a result for each request. Setting overview mode also requires `overview`; `quit` requires interface version 3.
+|`nagi_shell_v1` |`desktop` |Track outputs, live objects and keyboard focus. Publish changes at the root's `done` event.
+|`nagi_workspace_v1` |`desktop` |Track workspace order, output, state and selection. Activate a workspace by identity.
+|`nagi_toplevel_v1` |`desktop` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
+|`nagi_overview_v1` |`overview` |Observe overview state.
+|`nagi_control_v1` |`control` |Send typed actions and receive a result for each request.
 |`nagi_inspect_v1` |`inspection` |Request one detailed workspace and window snapshot with `inspect`.
 |`nagi_diagnostics_v1` |`diagnostics` |Query DRM outputs and presentation state or sample frame statistics. Direct sessions only.
 |===
 
-Check the corresponding capability before offering an action or requesting an
-extension. For example, `workspaces` allows a client to display workspaces;
-`workspace_activate` allows it to ask for a switch. Do not probe for support
-by sending unsupported requests. Each root can have one live object of each
-extension type. Destroy it before requesting a replacement.
+Check the corresponding capability before using an interface. Each root can
+have one live object of each extension type. Destroy it before requesting a
+replacement.
 
 === Output scope and standard protocols
 
-Version 1 follows the active output's workspace stack. Version 2 reports all
-stacks, connector membership and output focus. Each new workspace reports its
-`output` in the initial batch, with a null identifier while detached. Workspace
-indices are local to each output. Use `wl_output` and XDG Output for display
-information and geometry. A DRM output record is diagnostic data, not a
-membership event.
+A desktop subscription covers all outputs. `output(identifier, active, primary)`
+announces or updates a connector, `output_removed` retires it and `output_focus`
+identifies the active output or null. Apply these changes at the same `done`
+as workspace and window updates.
+
+A workspace's `output` event names its connector or carries null while detached.
+Workspace indices are one-based and local to that output. Use `wl_output` and
+XDG Output for geometry. A DRM diagnostic record does not establish membership.
 
 Create panels and launchers with link:10_desktop.adoc#desktop-layers[Layer Shell],
 lock surfaces with `ext-session-lock-v1` and captures with
@@ -87,6 +88,11 @@ available through the leave, even if it disappears in the same batch. Do not
 infer membership from geometry, tags or the active workspace. `app_id` and
 `title` can each be null.
 
+For a window preview, match the toplevel's `foreign_identifier` to the
+`identifier` on an `ext_foreign_toplevel_handle_v1`. Wait for both objects
+rather than matching titles or application IDs. The capture handle belongs to
+one mapping: if the same Nagi window ID reappears, use the new handle.
+
 === Selection, focus and overview
 
 Each workspace's `selected` event names its selected toplevel or null. Start
@@ -117,10 +123,11 @@ root instead. Neither path closes application windows.
 
 == Actions and results
 
-Workspace activation, toplevel activation and close, and overview controls on
-their respective objects are best effort. Observe the resulting state in the
-root stream. A `wl_display.sync` round trip confirms request processing, not
-that an application closed or a focus change took effect.
+Use `activate` on a live workspace to follow it across reordering and output
+changes. A toplevel also accepts `activate` and `close`. These object requests
+are best effort. Observe the resulting state in the root stream. A
+`wl_display.sync` round trip confirms processing, not that an application
+closed or a focus change took effect.
 
 Use `nagi_control_v1` for a correlated result. Supply a serial for the action
 and match it to `result(serial, status)`, independently of root batch numbers.
@@ -131,16 +138,34 @@ confirms the window is gone. `not_applied` covers a no-op or a policy block,
 are distinct from a Wayland protocol error or a lost connection. Do not replay
 an action on timeout: it may already have taken effect.
 
-Version 3 adds `quit`. Check the control object's version before sending it.
-Nagi reports `applied` before exiting. A locked session, an active popup grab
-or a shutdown already in progress returns `not_applied`.
+=== Choosing a control request
+
+* `focus_window` navigates by direction, urgency or focus history. Use
+  `activate_toplevel` or `close_toplevel` with a decimal window ID to target
+  a specific window. `close_focused` acts on the current focus.
+* `move_selection` moves a window vertically or a column horizontally.
+  `set_column_display`, `set_mode`, `resize` and `tag` change the selection
+  without requiring a window ID.
+* `move_workspace` reorders the current workspace. `workspace` instead targets
+  `up`, `down` or an index on the active output. Choose `focus` to switch,
+  or `window` or `column` to move the selection there.
+* `output` targets a connector name, `left`, `right`, `up`, `down`, `next`
+  or `previous`. It accepts the same transfers as `workspace` and can also
+  move a whole workspace.
+* `set_overview` takes `on`, `off` or `toggle`. The `overview` subscription
+  is only needed to observe changes.
+* `quit` requests an orderly compositor exit. Nagi reports `applied` before
+  exiting. A locked session, an active popup grab or a shutdown already in
+  progress returns `not_applied`. Destroying the control object only releases it.
 
 == Detailed snapshots
 
-An `inspect` request creates a one-shot `nagi_inspect_v1` object. Each workspace
-starts a group of windows in layout order and ends with `selection`, including
-the window count and the selected window ID or null. No live proxy is needed
-to interpret a row. The snapshot adds tile and target geometry, column display
+An `inspect` request creates a one-shot `nagi_inspect_v1` object. Each
+`workspace(identifier, index, output, active)` starts a group of windows in
+layout order. Its connector name or null applies to every window in the group.
+`selection` ends the group with the window count and selected window ID or null.
+No live proxy is needed to interpret a row. The snapshot adds tile and target
+geometry, column display
 mode, ordered tags and effective appearance to the core desktop facts.
 `no_tile` and `no_target` indicate absent values, not zero coordinates.
 
@@ -165,7 +190,7 @@ server-side CLI parser is involved.
 
 * `query windows`, `query workspaces` and `query focused-window` request an
   inspection and print the requested part of the completed snapshot.
-* `event-stream` requires both `inspection` and `workspaces`. It starts with
+* `event-stream` requires both `inspection` and `desktop`. It starts with
   the same inspection, then requests fresh snapshots on shell batches. Batches
   arriving during a request can coalesce into one refresh. The CLI skips
   consecutive identical snapshots. Each link:10_desktop.adoc#event-stream[output record]
@@ -191,8 +216,8 @@ cancels its outstanding measurement.
 Each Wayland connection can bind one live root. Nagi allows 16 full desktop
 subscriptions. When those slots are occupied, up to eight additional roots
 can still use `control`, `inspection`, `overview` and, in direct sessions,
-`diagnostics`. These roots advertise no core desktop capabilities. They send
-no workspace, toplevel or focus events. After the initial `done`, clients
+`diagnostics`. These roots do not advertise `desktop` and send no output,
+workspace, toplevel or focus events. After the initial `done`, clients
 receive only the requested extension traffic and its barriers, such as
 `done` for an overview state change. A one-shot query can therefore succeed
 when a new `event-stream` cannot start.
@@ -200,35 +225,3 @@ when a new `event-stream` cannot start.
 Destroy workspace and toplevel proxies promptly after `removed`. Nagi
 disconnects a client that accumulates more than 4096 such retired objects
 across both types. This limit is independent of the inspection row limit.
-
-== Multi-output state and actions
-
-Version 2 of the shell interface advertises the `outputs` capability. A full subscription
-reports each connector with `output(identifier, active, primary)` and retires
-missing connectors with `output_removed`; `output_focus` identifies the output
-owning keyboard focus. These events are batched with workspace and toplevel
-changes and become visible at `done`. A workspace carries its owning connector
-name in its `output` event. In an inspection, `workspace_output` follows the
-corresponding `workspace` event and applies to all windows in that group. Output
-names are stable connector identifiers, not Wayland object IDs.
-
-Use the version-2 `nagi_control_v1.output` request for output operations. Its
-string target is a connector name or one of `left`, `right`, `up`, `down`,
-`next`, and `previous`; its typed transfer is `focus`, `window`, `column`, or
-`workspace`. `focus` changes keyboard focus without moving layout objects; the
-other transfers move the selected object and report their result through the
-normal serial-correlated `result` event. The CLI spells these operations
-`focus-output`, `move-window-to-output`, `move-column-to-output`, and
-`move-workspace-to-output`.
-
-Older clients may bind version 1 and continue to receive the original events
-and requests. They do not receive output events or advertise the `outputs`
-capability; clients that need multi-output state should bind version 2 or
-later and check that capability before using these members.
-
-== Versioning and compatibility
-
-Preserve the meaning of existing requests, events, enums and flags. Add
-compatible requests and events at a higher interface version and advertise
-capabilities only when implemented. Use a new interface name for a breaking
-object-model change. The package version is independent of wire versions.

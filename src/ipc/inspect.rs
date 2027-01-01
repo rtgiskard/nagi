@@ -17,7 +17,7 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 // None selects the complete, continuously refreshed desktop snapshot.
 pub(super) fn run(query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
     let mut required = Capability::Inspection;
-    required.set(Capability::Workspaces, query.is_none());
+    required.set(Capability::Desktop, query.is_none());
     let (mut client, mut queue) = Client::connect(required, Catalog::new(query))?;
     let mut previous = None;
     loop {
@@ -71,8 +71,7 @@ struct Workspace {
     index: u32,
     active: bool,
     include_window: bool,
-    // v1 omits the event; v2 can explicitly report a detached workspace.
-    output: Option<Value>,
+    output: Option<String>,
 }
 
 struct Catalog {
@@ -96,19 +95,18 @@ impl Catalog {
 
     fn event(&mut self, event: Event) -> Result<(), &'static str> {
         match event {
-            Event::Workspace { index, active, .. } => {
+            Event::Workspace {
+                index,
+                output,
+                active,
+                ..
+            } => {
                 self.workspace = Some(Workspace {
                     index,
                     active: active != 0,
                     include_window: false,
-                    output: None,
+                    output,
                 });
-            }
-            Event::WorkspaceOutput { identifier } => {
-                self.workspace
-                    .as_mut()
-                    .ok_or("workspace output outside workspace")?
-                    .output = Some(identifier.into());
             }
             Event::Toplevel {
                 identifier,
@@ -133,8 +131,9 @@ impl Catalog {
                         .map_err(|_| "invalid toplevel ID")?;
                     // wayland-client has decoded fixed arguments to f64 already.
                     // Only committed visual sizes are integer catalog fields.
-                    let mut window = json!({
+                    self.windows.push(json!({
                         "id": id,
+                        "output": workspace.output,
                         "workspace": workspace.index,
                         "size": [width as i32, height as i32],
                         "focused": focused,
@@ -143,11 +142,7 @@ impl Catalog {
                         "maximized": flags.contains(State::Maximized),
                         "urgent": flags.contains(State::Urgent),
                         "tags": [],
-                    });
-                    if let Some(output) = &workspace.output {
-                        window["output"] = output.clone();
-                    }
-                    self.windows.push(window);
+                    }));
                 }
             }
             Event::Selection {
@@ -166,9 +161,7 @@ impl Catalog {
                         "selected_window_id": selected,
                         "window_count": window_count,
                     });
-                    if let Some(output) = workspace.output {
-                        item["output"] = output;
-                    }
+                    item["output"] = workspace.output.into();
                     self.workspaces.push(item);
                 }
             }
@@ -289,10 +282,11 @@ fn window_property(window: &mut Value, event: Event) -> Result<(), &'static str>
 mod tests {
     use super::*;
 
-    fn workspace(index: u32) -> Event {
+    fn workspace(index: u32, output: Option<&str>) -> Event {
         Event::Workspace {
             identifier: (100 - index).to_string(),
             index,
+            output: output.map(str::to_owned),
             active: (index == 2).into(),
         }
     }
@@ -377,28 +371,13 @@ mod tests {
 
     fn snapshot(query: Option<DesktopQuery>) -> Value {
         let mut catalog = Catalog::new(query);
-        catalog.event(workspace(1)).unwrap();
-        catalog
-            .event(Event::WorkspaceOutput {
-                identifier: Some("DP-1".into()),
-            })
-            .unwrap();
+        catalog.event(workspace(1, Some("DP-1"))).unwrap();
         catalog.event(selection(None, 0)).unwrap();
-        catalog.event(workspace(2)).unwrap();
-        catalog
-            .event(Event::WorkspaceOutput {
-                identifier: Some("DP-1".into()),
-            })
-            .unwrap();
+        catalog.event(workspace(2, Some("DP-1"))).unwrap();
         window(&mut catalog, u64::MAX, State::Focused | State::Maximized);
         window(&mut catalog, 42, State::Floating | State::Urgent);
         catalog.event(selection(Some(u64::MAX), 2)).unwrap();
-        catalog.event(workspace(3)).unwrap();
-        catalog
-            .event(Event::WorkspaceOutput {
-                identifier: Some("DP-1".into()),
-            })
-            .unwrap();
+        catalog.event(workspace(3, Some("DP-1"))).unwrap();
         window(&mut catalog, 7, State::Fullscreen);
         catalog.event(selection(Some(7), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
@@ -468,7 +447,7 @@ mod tests {
     #[test]
     fn selection_does_not_imply_focus() {
         let mut catalog = Catalog::new(Some(DesktopQuery::FocusedWindow));
-        catalog.event(workspace(2)).unwrap();
+        catalog.event(workspace(2, None)).unwrap();
         window(&mut catalog, 42, State::Floating);
         catalog.event(selection(Some(42), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
@@ -476,30 +455,22 @@ mod tests {
     }
 
     #[test]
-    fn v1_absence_and_v2_detachment_are_distinct() {
-        for version in [1, 2] {
-            let mut catalog = Catalog::new(None);
-            catalog.event(workspace(1)).unwrap();
-            if version == 2 {
-                catalog
-                    .event(Event::WorkspaceOutput { identifier: None })
-                    .unwrap();
-            }
-            window(&mut catalog, 7, State::Focused);
-            catalog.event(selection(Some(7), 1)).unwrap();
-            catalog.event(Event::Done { serial: 1 }).unwrap();
-            let value = catalog.into_value();
-            let expected = (version == 2).then_some(&Value::Null);
-            assert_eq!(value["windows"][0].get("output"), expected);
-            assert_eq!(value["workspaces"][0].get("output"), expected);
-        }
+    fn detached_workspace_and_its_windows_report_null_output() {
+        let mut catalog = Catalog::new(None);
+        catalog.event(workspace(1, None)).unwrap();
+        window(&mut catalog, 7, State::Focused);
+        catalog.event(selection(Some(7), 1)).unwrap();
+        catalog.event(Event::Done { serial: 1 }).unwrap();
+        let value = catalog.into_value();
+        assert_eq!(value["windows"][0].get("output"), Some(&Value::Null));
+        assert_eq!(value["workspaces"][0].get("output"), Some(&Value::Null));
     }
 
     #[test]
     fn failed_or_removed_inspection_rejects_preceding_complete_groups() {
         for event in [Event::Failed, Event::Removed] {
             let mut catalog = Catalog::new(None);
-            catalog.event(workspace(1)).unwrap();
+            catalog.event(workspace(1, None)).unwrap();
             catalog.event(selection(None, 0)).unwrap();
             assert!(catalog.event(event).is_err());
         }

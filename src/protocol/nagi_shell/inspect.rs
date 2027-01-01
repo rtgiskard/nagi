@@ -1,6 +1,6 @@
 use super::nagi_inspect_v1::{ColorRole, ColumnDisplay, NagiInspectV1, Request};
 use crate::{layout, state::Nagi, window::WindowRow};
-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 
 // Each row has a fixed set of events plus at most 64 tags. Stream directly
 // from the borrowed catalog without keeping a copy of the desktop.
@@ -8,16 +8,18 @@ const MAX_ROWS: usize = 4096;
 
 pub(super) fn publish(nagi: &Nagi, inspection: &NagiInspectV1, serial: u32) {
     let mut remaining = MAX_ROWS;
-    let result = super::each_workspace(&nagi.scene, inspection.version(), |ws, output| {
+    let result = super::each_workspace(&nagi.scene, |ws, output| {
         let count = ws.len();
         if count >= remaining {
             return Err(());
         }
         remaining -= count + 1;
-        inspection.workspace(ws.id.0.to_string(), ws.index as u32, ws.active.into());
-        if inspection.version() >= 2 {
-            inspection.workspace_output(output.map(|id| id.0.to_string()));
-        }
+        inspection.workspace(
+            ws.id.0.to_string(),
+            ws.index as u32,
+            output.map(|id| id.0.to_string()),
+            ws.active.into(),
+        );
         for entry in ws.windows() {
             nagi.with_window_row(&entry, |row| publish_window(inspection, row));
         }

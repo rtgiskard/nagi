@@ -118,6 +118,10 @@ impl Capture {
         });
     }
 
+    pub(in crate::protocol) fn foreign_identifier(&self, id: WindowId) -> String {
+        self.toplevels.handles[&id].identifier()
+    }
+
     pub(crate) fn window_unmapped(&mut self, id: WindowId) {
         if let Some(handle) = self.toplevels.handles.remove(&id) {
             self.toplevels.list.remove_toplevel(&handle);

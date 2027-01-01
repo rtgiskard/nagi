@@ -17,7 +17,13 @@ use wayland_client::{
         wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
     },
 };
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base::XdgWmBase};
+use wayland_protocols::{
+    ext::foreign_toplevel_list::v1::client::{
+        ext_foreign_toplevel_handle_v1::{self as foreign, ExtForeignToplevelHandleV1},
+        ext_foreign_toplevel_list_v1::{self as list, ExtForeignToplevelListV1},
+    },
+    xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base::XdgWmBase},
+};
 use wayland_server::{Display, Resource};
 
 use super::client::{
@@ -41,7 +47,7 @@ enum Event {
     Focus(usize),
     Id(usize, String),
     Name(usize, String),
-    Index(usize, i32),
+    Index(usize, u32),
     State(usize, workspace::State),
     Selected(usize, Option<usize>),
     ToplevelId(usize, String),
@@ -63,11 +69,12 @@ enum Event {
 
 #[derive(Default)]
 struct Peer {
-    version: u32,
     globals: HashMap<String, u32>,
     shell: Option<NagiShellV1>,
     workspaces: Vec<NagiWorkspaceV1>,
     toplevels: Vec<NagiToplevelV1>,
+    foreign_ids: Vec<String>,
+    shell_foreign_ids: Vec<String>,
     delay_destroy: bool,
     events: Vec<Event>,
     inspection: Vec<Inspection>,
@@ -86,6 +93,39 @@ delegate_noop!(Peer: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Peer: ignore wl_buffer::WlBuffer);
 delegate_noop!(Peer: ignore XdgWmBase);
 delegate_noop!(Peer: ignore xdg_toplevel::XdgToplevel);
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for Peer {
+    event_created_child!(Peer, ExtForeignToplevelListV1, [
+        list::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+
+    fn event(
+        _: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        _: list::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for Peer {
+    fn event(
+        peer: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: foreign::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            foreign::Event::Identifier { identifier } => peer.foreign_ids.push(identifier),
+            foreign::Event::Closed => handle.destroy(),
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<xdg_surface::XdgSurface, ()> for Peer {
     fn event(
@@ -112,11 +152,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Peer {
         queue: &QueueHandle<Self>,
     ) {
         if let wl_registry::Event::Global {
-            name, interface, ..
+            name,
+            interface,
+            version,
         } = event
         {
             if interface == NagiShellV1::interface().name {
-                peer.shell = Some(registry.bind(name, peer.version, queue, ()));
+                peer.shell = Some(registry.bind(name, version, queue, ()));
             }
             peer.globals.insert(interface, name);
         }
@@ -141,15 +183,11 @@ impl Dispatch<NagiShellV1, ()> for Peer {
             shell::Event::Capabilities {
                 flags: WEnum::Value(flags),
             } => {
-                assert!(flags.contains(shell::Capability::Workspaces | shell::Capability::Focus));
+                assert!(flags.contains(shell::Capability::Desktop));
                 assert!(flags.contains(shell::Capability::Control));
                 assert!(flags.contains(shell::Capability::Inspection));
                 assert!(!flags.contains(shell::Capability::Diagnostics));
                 assert!(flags.contains(shell::Capability::Overview));
-                assert_eq!(
-                    flags.contains(shell::Capability::Outputs),
-                    peer.version >= 2
-                );
                 Event::Capabilities
             }
             shell::Event::Workspace { workspace } => {
@@ -212,7 +250,7 @@ impl Dispatch<NagiOverviewV1, ()> for Peer {
 
 #[test]
 fn second_output_can_be_activated_by_workspace_identity() {
-    let (mut nagi, mut session) = setup_version(2);
+    let (mut nagi, mut session) = setup();
     nagi.scene.set_output(&monitor("A"));
     let b = monitor("B");
     nagi.attach_secondary_output(&b);
@@ -237,7 +275,7 @@ fn second_output_can_be_activated_by_workspace_identity() {
             .peer
             .inspection
             .iter()
-            .any(|e| matches!(e, Inspection::WorkspaceOutput {identifier:Some(name)} if name=="B"))
+            .any(|e| matches!(e, Inspection::Workspace { output: Some(name), .. } if name == "B"))
     );
     nagi.scene.remove_output(&b);
     nagi.nagi_shell.changed();
@@ -250,7 +288,7 @@ fn second_output_can_be_activated_by_workspace_identity() {
 
 #[test]
 fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
-    let (mut nagi, mut session) = setup_version(2);
+    let (mut nagi, mut session) = setup();
     nagi.set_output(&monitor("A"));
     nagi.attach_secondary_output(&monitor("B"));
     let events = session.sync(&mut nagi);
@@ -277,7 +315,13 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
         nagi.focused_window().unwrap()
     };
     let destination = map(&mut nagi, &mut session);
-    control.activate_workspace(2, 2);
+    control.workspace(
+        2,
+        control::WorkspaceTarget::Index,
+        0,
+        2,
+        control::Transfer::Focus,
+    );
     session.sync(&mut nagi);
     let old = map(&mut nagi, &mut session);
     control.output(3, "A".into(), control::OutputTransfer::Focus);
@@ -290,8 +334,8 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
 }
 
 #[test]
-fn v2_reports_detached_workspace_output() {
-    let (mut nagi, mut session) = setup_version(2);
+fn detached_workspace_reports_output_on_attachment() {
+    let (mut nagi, mut session) = setup();
     let events = session.sync(&mut nagi);
     assert!(events.contains(&Event::OnOutput(0, None)));
     nagi.nagi_shell.changed();
@@ -306,7 +350,7 @@ fn v2_reports_detached_workspace_output() {
 
 #[test]
 fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
-    let (mut nagi, mut session) = setup_version(2);
+    let (mut nagi, mut session) = setup();
     nagi.set_output(&monitor("A"));
     session.sync(&mut nagi);
     let control = session
@@ -361,17 +405,26 @@ fn overview_state_is_batched_and_destroy_does_not_close_it() {
     session.sync(&mut nagi);
     let shell = session.peer.shell.clone().unwrap();
     let obj = shell.overview(&session.queue.handle(), ());
+    let control = shell.control(&session.queue.handle(), ());
     assert_eq!(
         session.sync(&mut nagi),
         [Event::Overview(overview::State::Closed), Event::Done(2)]
     );
-    obj.open();
+    control.set_overview(1, control::State::On);
     assert_eq!(
         session.sync(&mut nagi),
-        [Event::Overview(overview::State::Open), Event::Done(3)]
+        [
+            Event::Result(1, Status::Applied),
+            Event::Overview(overview::State::Open),
+            Event::Done(3)
+        ]
     );
-    obj.open();
-    assert!(session.sync(&mut nagi).is_empty());
+    control.set_overview(2, control::State::On);
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Result(2, Status::NotApplied)]
+    );
+    control.destroy();
     obj.destroy();
     let _obj = shell.overview(&session.queue.handle(), ());
     assert_eq!(
@@ -453,6 +506,10 @@ impl Dispatch<NagiToplevelV1, ()> for Peer {
         let top = object(&peer.toplevels, resource);
         peer.events.push(match event {
             toplevel::Event::Id { identifier } => Event::ToplevelId(top, identifier),
+            toplevel::Event::ForeignIdentifier { identifier } => {
+                peer.shell_foreign_ids.push(identifier);
+                return;
+            }
             toplevel::Event::AppId { app_id } => Event::AppId(top, app_id),
             toplevel::Event::Title { title } => Event::Title(top, title),
             toplevel::Event::State {
@@ -509,10 +566,6 @@ impl Session {
 }
 
 fn setup() -> (Nagi, Session) {
-    setup_version(1)
-}
-
-fn setup_version(version: u32) -> (Nagi, Session) {
     let display = Display::<Nagi>::new().unwrap();
     let mut handle = display.handle();
     let events = EventLoop::try_new().unwrap();
@@ -535,10 +588,7 @@ fn setup_version(version: u32) -> (Nagi, Session) {
         connection,
         registry,
         queue,
-        peer: Peer {
-            version,
-            ..Peer::default()
-        },
+        peer: Peer::default(),
     };
     assert!(session.sync(&mut nagi).is_empty());
     (nagi, session)
@@ -552,10 +602,12 @@ fn shell_workspace_object_survives_reorder() {
         session.sync(&mut nagi),
         [
             Event::Capabilities,
+            Event::OutputFocus(None),
             Event::Workspace(0),
             Event::Id(0, first.0.to_string()),
             Event::Name(0, "1".into()),
             Event::Index(0, 1),
+            Event::OnOutput(0, None),
             Event::State(0, workspace::State::Active),
             Event::NoFocus,
             Event::Done(1),
@@ -798,6 +850,7 @@ fn opted_out_selection_stays_null_when_the_application_unmaps() {
 #[test]
 fn shell_remap_replaces_removed_proxies_before_destroy() {
     let (mut nagi, mut session) = setup();
+    let _list = session.bind::<ExtForeignToplevelListV1>();
     let (surface, buffer, leading, window) = unmap_with_pending_destroy(&mut nagi, &mut session);
     // Start another configure cycle without replacing the XDG role.
     surface.commit();
@@ -810,6 +863,11 @@ fn shell_remap_replaces_removed_proxies_before_destroy() {
     assert!(remapped.contains(&Event::Index(2, 1)));
     assert!(remapped.contains(&Event::Toplevel(1)));
     assert!(remapped.contains(&Event::ToplevelId(1, window)));
+    let [first, second] = session.peer.foreign_ids.as_slice() else {
+        panic!("expected one capture handle per mapping");
+    };
+    assert_ne!(first, second);
+    assert_eq!(session.peer.shell_foreign_ids, session.peer.foreign_ids);
     assert!(remapped.contains(&Event::ToplevelState(1, toplevel::State::Focused)));
     let links = remapped.iter().filter(|event| {
         matches!(
@@ -920,6 +978,7 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
         Workspace {
             identifier,
             index: 1,
+            output: None,
             active: 1,
         },
         Selection {
@@ -951,6 +1010,7 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
         Workspace {
             identifier: workspace,
             index: 1,
+            output: None,
             active: 1,
         },
         Toplevel {
@@ -1010,8 +1070,8 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
 }
 
 #[test]
-fn version_three_quit_reports_applied_before_exit() {
-    let (mut nagi, mut session) = setup_version(3);
+fn quit_reports_applied_before_exit() {
+    let (mut nagi, mut session) = setup();
     session.sync(&mut nagi);
     let queue = session.queue.handle();
     let shell = session.peer.shell.as_ref().unwrap().clone();
@@ -1037,9 +1097,9 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let control = shell.control(&queue, ());
     control.close_focused(50);
-    control.activate_workspace(0, 0);
-    control.activate_workspace(12, 1);
-    control.activate_workspace(13, u32::MAX);
+    control.workspace(0, WorkspaceTarget::Index, 0, 0, Transfer::Focus);
+    control.workspace(12, WorkspaceTarget::Index, 0, 1, Transfer::Focus);
+    control.workspace(13, WorkspaceTarget::Index, 0, u32::MAX, Transfer::Focus);
     control.activate_toplevel(14, u64::MAX.to_string());
     control.activate_toplevel(15, "18446744073709551616".into());
     control.close_toplevel(16, "+1".into());

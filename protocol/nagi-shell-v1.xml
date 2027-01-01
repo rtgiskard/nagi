@@ -1,34 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="nagi_shell_v1">
-  <interface name="nagi_shell_v1" version="3">
+  <interface name="nagi_shell_v1" version="2">
     <description summary="batched desktop state and actions">
-      On bind, the compositor sends capabilities once, creates objects before
-      referencing them, and sends properties, memberships and focus followed
-      by done. Subsequent batches contain only changes. Clients publish state
-      only at done. Requests require the corresponding capability and do not
-      imply that the requested change will take place.
-      When desktop subscriptions are full, a root may advertise only control,
-      one-shot inspection, overview and (since version 2) output actions, plus
-      (on DRM) diagnostics. In this case the initial done follows capabilities
-      without desktop objects or focus. Check for workspaces before waiting for
-      incremental desktop batches.
+      Bind at version 2. Capabilities and the initial desktop state precede done.
+      Subsequent batches contain changes only. Publish state at done, not
+      at individual events. A root without the desktop capability receives
+      the initial done and can still use the advertised extensions.
+      Each extension can have one live object per root. Destroy it before
+      requesting a replacement. Boolean arguments are zero or one.
     </description>
     <enum name="capability" bitfield="true">
-      <entry name="workspaces" value="0x01"/>
-      <entry name="toplevels" value="0x02"/>
-      <entry name="workspace_toplevel_link" value="0x04"/>
-      <entry name="focus" value="0x08"/>
-      <entry name="workspace_activate" value="0x10"/>
-      <entry name="toplevel_activate" value="0x20"/>
-      <entry name="toplevel_close" value="0x40"/>
-      <entry name="overview" value="0x80"/>
-      <entry name="control" value="0x100"/>
-      <entry name="inspection" value="0x200"/>
-      <entry name="diagnostics" value="0x400" summary="direct DRM session diagnostics"/>
-      <entry name="outputs" value="0x800" summary="output membership, focus and actions" since="2"/>
+      <entry name="desktop" value="0x01" summary="outputs, workspaces, toplevels, focus and live object actions"/>
+      <entry name="overview" value="0x02" summary="overview state subscription"/>
+      <entry name="control" value="0x04" summary="actions with correlated results"/>
+      <entry name="inspection" value="0x08" summary="one-shot desktop snapshots"/>
+      <entry name="diagnostics" value="0x10" summary="direct DRM session diagnostics"/>
     </enum>
     <event name="capabilities">
       <arg name="flags" type="uint" enum="capability"/>
+    </event>
+    <event name="output">
+      <description summary="published output and its focus state">
+        The identifier is the connector name. Active identifies the seat's
+        output; primary identifies the compositor's primary output.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="active" type="uint"/>
+      <arg name="primary" type="uint"/>
+    </event>
+    <event name="output_removed">
+      <arg name="identifier" type="string"/>
+    </event>
+    <event name="output_focus">
+      <arg name="identifier" type="string" allow-null="true" summary="output owning keyboard focus"/>
     </event>
     <event name="workspace">
       <arg name="workspace" type="new_id" interface="nagi_workspace_v1"/>
@@ -50,12 +54,6 @@
     </event>
     <request name="overview">
       <arg name="overview" type="new_id" interface="nagi_overview_v1"/>
-    </request>
-    <request name="stop">
-      <description summary="stop publishing new state and end with finished"/>
-    </request>
-    <request name="destroy" type="destructor">
-      <description summary="cancel this subscription and its children without waiting for finished"/>
     </request>
     <request name="control">
       <description summary="create a control object when the control capability is advertised">
@@ -79,21 +77,12 @@
       </description>
       <arg name="diagnostics" type="new_id" interface="nagi_diagnostics_v1"/>
     </request>
-    <event name="output" since="2">
-      <description summary="published output and its focus state">
-        The identifier is the connector name. Active identifies the seat's
-        output; primary identifies the compositor's primary output.
-      </description>
-      <arg name="identifier" type="string"/>
-      <arg name="active" type="uint"/>
-      <arg name="primary" type="uint"/>
-    </event>
-    <event name="output_removed" since="2">
-      <arg name="identifier" type="string"/>
-    </event>
-    <event name="output_focus" since="2">
-      <arg name="identifier" type="string" allow-null="true" summary="output owning keyboard focus"/>
-    </event>
+    <request name="stop">
+      <description summary="stop publishing new state and end with finished"/>
+    </request>
+    <request name="destroy" type="destructor">
+      <description summary="cancel this subscription and its children without waiting for finished"/>
+    </request>
   </interface>
 
   <interface name="nagi_workspace_v1" version="2">
@@ -109,7 +98,10 @@
       <arg name="name" type="string" summary="display name"/>
     </event>
     <event name="index">
-      <arg name="index" type="int" summary="current display order"/>
+      <arg name="index" type="uint" summary="one-based position on this output"/>
+    </event>
+    <event name="output">
+      <arg name="identifier" type="string" allow-null="true" summary="connector name, or null while detached"/>
     </event>
     <event name="state">
       <arg name="flags" type="uint" enum="state"/>
@@ -120,24 +112,30 @@
     <event name="removed">
       <description summary="the object is no longer part of the desktop; destroy it after receiving this event"/>
     </event>
-    <request name="activate"/>
+    <request name="activate">
+      <description summary="activate this workspace on its owning output regardless of its current index"/>
+    </request>
     <request name="destroy" type="destructor"/>
-    <event name="output" since="2">
-      <arg name="identifier" type="string" allow-null="true" summary="connector name, or null while detached"/>
-    </event>
   </interface>
 
-  <interface name="nagi_toplevel_v1" version="1">
+  <interface name="nagi_toplevel_v1" version="2">
     <enum name="state" bitfield="true">
       <entry name="focused" value="0x01"/>
       <entry name="urgent" value="0x02"/>
       <entry name="maximized" value="0x04"/>
       <entry name="fullscreen" value="0x08"/>
-      <entry name="minimized" value="0x10"/>
-      <entry name="floating" value="0x20"/>
+      <entry name="floating" value="0x10"/>
     </enum>
     <event name="id">
       <arg name="identifier" type="string" summary="immutable machine identifier"/>
+    </event>
+    <event name="foreign_identifier">
+      <description summary="identifier of the mapped ext_foreign_toplevel_handle_v1">
+        Match this value to the handle's identifier event, not its title or
+        app_id. The handle is valid for this mapping only. A new mapping of
+        the same window has a new foreign identifier.
+      </description>
+      <arg name="identifier" type="string"/>
     </event>
     <event name="app_id">
       <arg name="app_id" type="string" allow-null="true"/>
@@ -163,13 +161,27 @@
     <request name="destroy" type="destructor"/>
   </interface>
 
-  <interface name="nagi_control_v1" version="3">
+  <interface name="nagi_overview_v1" version="2">
+    <description summary="observe overview state at the root's done barrier"/>
+    <enum name="state">
+      <entry name="closed" value="0"/>
+      <entry name="open" value="1"/>
+    </enum>
+    <event name="state">
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+    <event name="removed" type="destructor">
+      <description summary="root subscription stopped"/>
+    </event>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="nagi_control_v1" version="2">
     <description summary="typed compositor actions with correlated results">
       Each action gets one result with the supplied serial, independent of
       shell done serials. Applied reports action dispatch, not a subsequent
       client response or state change. For instance, a close sends a request
-      to the application; only a toplevel removal confirms it closed. The
-      version-3 quit request reports applied before the compositor exits.
+      to the application; only a toplevel removal confirms it closed.
     </description>
     <enum name="status">
       <entry name="applied" value="0" summary="the compositor applied the action"/>
@@ -186,6 +198,17 @@
       <entry name="down_wrap" value="5"/>
       <entry name="urgent" value="6"/>
       <entry name="previous" value="7"/>
+    </enum>
+    <enum name="direction">
+      <entry name="up" value="0"/>
+      <entry name="down" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+    </enum>
+    <enum name="column_display">
+      <entry name="normal" value="0"/>
+      <entry name="tabbed" value="1"/>
+      <entry name="toggle" value="2"/>
     </enum>
     <enum name="mode">
       <entry name="fullscreen" value="0"/>
@@ -218,17 +241,6 @@
       <entry name="toggle" value="2"/>
       <entry name="clear" value="3"/>
     </enum>
-    <enum name="column_display">
-      <entry name="normal" value="0"/>
-      <entry name="tabbed" value="1"/>
-      <entry name="toggle" value="2"/>
-    </enum>
-    <enum name="direction">
-      <entry name="up" value="0"/>
-      <entry name="down" value="1"/>
-      <entry name="left" value="2"/>
-      <entry name="right" value="3"/>
-    </enum>
     <enum name="workspace_target">
       <entry name="up" value="0"/>
       <entry name="down" value="1"/>
@@ -239,7 +251,7 @@
       <entry name="window" value="1"/>
       <entry name="column" value="2"/>
     </enum>
-    <enum name="output_transfer" since="2">
+    <enum name="output_transfer">
       <entry name="focus" value="0"/>
       <entry name="window" value="1"/>
       <entry name="column" value="2"/>
@@ -252,24 +264,48 @@
     <event name="removed" type="destructor">
       <description summary="the root subscription has stopped"/>
     </event>
-    <request name="close_focused">
+
+    <!-- Focus and window lifetime -->
+    <request name="focus_window">
       <arg name="serial" type="uint"/>
-    </request>
-    <request name="activate_workspace">
-      <arg name="serial" type="uint"/>
-      <arg name="index" type="uint" summary="one-based workspace number, including the next empty slot"/>
+      <arg name="target" type="uint" enum="focus_target"/>
     </request>
     <request name="activate_toplevel">
       <arg name="serial" type="uint"/>
       <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
     </request>
+    <request name="switch_layer">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="cycle_floating">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="close_focused">
+      <arg name="serial" type="uint"/>
+    </request>
     <request name="close_toplevel">
       <arg name="serial" type="uint"/>
       <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
     </request>
-    <request name="focus_window">
+
+    <!-- Window and column layout -->
+    <request name="move_selection">
       <arg name="serial" type="uint"/>
-      <arg name="target" type="uint" enum="focus_target"/>
+      <arg name="direction" type="uint" enum="direction" summary="up/down moves a window, left/right moves a column"/>
+    </request>
+    <request name="consume_or_expel">
+      <arg name="serial" type="uint"/>
+      <arg name="direction" type="uint" enum="direction" summary="left or right"/>
+    </request>
+    <request name="center_column">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="expand_column">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="set_column_display">
+      <arg name="serial" type="uint"/>
+      <arg name="display" type="uint" enum="column_display"/>
     </request>
     <request name="set_mode">
       <arg name="serial" type="uint"/>
@@ -287,42 +323,19 @@
       <arg name="kind" type="uint" enum="resize_kind"/>
       <arg name="value" type="int"/>
     </request>
-    <request name="destroy" type="destructor"/>
     <request name="tag">
       <arg name="serial" type="uint"/>
       <arg name="operation" type="uint" enum="tag_operation"/>
       <arg name="name" type="string" allow-null="true" summary="null for clear, otherwise 1–128 bytes without surrounding whitespace or control characters"/>
     </request>
-    <request name="set_column_display">
-      <arg name="serial" type="uint"/>
-      <arg name="display" type="uint" enum="column_display"/>
-    </request>
-    <request name="switch_layer">
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="cycle_floating">
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="move_selection">
-      <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="direction" summary="up/down moves a window, left/right moves a column"/>
-    </request>
-    <request name="consume_or_expel">
-      <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="direction" summary="left or right"/>
-    </request>
-    <request name="center_column">
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="expand_column">
-      <arg name="serial" type="uint"/>
-    </request>
+
+    <!-- Workspaces and outputs -->
     <request name="move_workspace">
       <arg name="serial" type="uint"/>
       <arg name="direction" type="uint" enum="direction" summary="up or down"/>
     </request>
     <request name="workspace">
-      <description summary="focus or transfer to a workspace">
+      <description summary="focus or transfer to a workspace on the active output">
         For index targets the high and low words form a one-based unsigned
         workspace number. For relative targets both words must be zero.
       </description>
@@ -332,12 +345,7 @@
       <arg name="index_lo" type="uint"/>
       <arg name="transfer" type="uint" enum="transfer"/>
     </request>
-    <request name="set_overview">
-      <description summary="requires the overview capability"/>
-      <arg name="serial" type="uint"/>
-      <arg name="state" type="uint" enum="state"/>
-    </request>
-    <request name="output" since="2">
+    <request name="output">
       <description summary="focus or transfer the selection to an output">
         The target is an output connector name, left, right, up, down, next,
         or previous. Focus transfers the keyboard focus; window, column and
@@ -347,7 +355,13 @@
       <arg name="target" type="string"/>
       <arg name="transfer" type="uint" enum="output_transfer"/>
     </request>
-    <request name="quit" since="3">
+
+    <!-- Session -->
+    <request name="set_overview">
+      <arg name="serial" type="uint"/>
+      <arg name="state" type="uint" enum="state"/>
+    </request>
+    <request name="quit">
       <description summary="request an orderly compositor exit">
         The result is sent before the compositor stops. The request is not
         applied while the session is locked, a popup grab is active or the
@@ -355,6 +369,7 @@
       </description>
       <arg name="serial" type="uint"/>
     </request>
+    <request name="destroy" type="destructor"/>
   </interface>
 
   <interface name="nagi_inspect_v1" version="2">
@@ -386,6 +401,7 @@
     <event name="workspace">
       <arg name="identifier" type="string"/>
       <arg name="index" type="uint" summary="one-based workspace number"/>
+      <arg name="output" type="string" allow-null="true" summary="connector name, or null while detached"/>
       <arg name="active" type="uint"/>
     </event>
     <event name="toplevel">
@@ -462,12 +478,9 @@
       <description summary="the root subscription has stopped"/>
     </event>
     <request name="destroy" type="destructor"/>
-    <event name="workspace_output" since="2">
-      <arg name="identifier" type="string" allow-null="true" summary="connector name owning this workspace"/>
-    </event>
   </interface>
 
-  <interface name="nagi_diagnostics_v1" version="1">
+  <interface name="nagi_diagnostics_v1" version="2">
     <description summary="direct session output snapshots and presentation statistics">
       Each request uses a client cookie unique among outstanding requests.
       Replies are contiguous batches ending in done(cookie), or a single
@@ -666,24 +679,6 @@
       <arg name="cookie" type="uint"/>
       <arg name="reason" type="uint" enum="failure"/>
     </event>
-    <event name="removed" type="destructor">
-      <description summary="root subscription stopped"/>
-    </event>
-  </interface>
-
-  <interface name="nagi_overview_v1" version="1">
-    <description summary="optional overview controls requiring the overview capability"/>
-    <enum name="state">
-      <entry name="closed" value="0"/>
-      <entry name="open" value="1"/>
-    </enum>
-    <event name="state">
-      <arg name="state" type="uint" enum="state"/>
-    </event>
-    <request name="open"/>
-    <request name="close"/>
-    <request name="toggle"/>
-    <request name="destroy" type="destructor"/>
     <event name="removed" type="destructor">
       <description summary="root subscription stopped"/>
     </event>
