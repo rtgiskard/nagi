@@ -1,4 +1,20 @@
 use serde_json::Value;
+use std::{error::Error, fmt};
+
+#[derive(Debug)]
+pub(crate) struct UsageError(pub(crate) &'static str);
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Error for UsageError {}
+
+pub(crate) fn usage(message: &'static str) -> Box<dyn Error> {
+    Box::new(UsageError(message))
+}
 
 pub(crate) const MAX_MILLIS: u64 = 60_000;
 

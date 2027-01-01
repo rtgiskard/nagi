@@ -40,14 +40,21 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("-h" | "--help") if args.next().is_none() => {
+            let benchmark_usage = if cfg!(feature = "benchmark") {
+                "\n  nagi benchmark ..."
+            } else {
+                ""
+            };
+            let benchmark_command = if cfg!(feature = "benchmark") {
+                "\n  benchmark      Measure compositor behavior"
+            } else {
+                ""
+            };
             println!(
-                "{}\n\nUsage: nagi [--session]\n       nagi [-c|--command COMMAND ...]\n       nagi validate [PATH]\n       nagi msg --help{}\n\n  --session      Start a display-manager desktop session\n  -h, --help     Show help\n  -V, --version  Show version",
+                "{}\n\nUsage:\n  nagi\n  nagi --session\n  nagi --command COMMAND [ARGS...]\n  nagi validate [PATH]\n  nagi msg COMMAND ...{}\n\nCommands:\n  validate       Validate a configuration without starting Nagi\n  msg            Send actions or inspect a running Nagi session{}\n\nOptions:\n  -c, --command COMMAND [ARGS...]\n                 Start Nagi and launch COMMAND on its Wayland display\n      --session  Start a display-manager desktop session\n  -h, --help     Show help\n  -V, --version  Show version",
                 env!("CARGO_PKG_DESCRIPTION"),
-                if cfg!(feature = "benchmark") {
-                    "\n       nagi benchmark --help"
-                } else {
-                    ""
-                }
+                benchmark_usage,
+                benchmark_command,
             );
             return ExitCode::SUCCESS;
         }
@@ -92,7 +99,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("nagi: {error}");
-            ExitCode::FAILURE
+            if error.downcast_ref::<cli::UsageError>().is_some() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

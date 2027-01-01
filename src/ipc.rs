@@ -3,11 +3,11 @@ mod diagnostics;
 mod inspect;
 mod wayland;
 
-use crate::{Result, action::Action, cli::millis};
+use crate::{Result, action::Action, cli};
 use serde_json::json;
 use std::{env, ffi::OsStr};
 
-const HELP: &str = "Usage: nagi msg action NAME [ARGUMENTS...] [--wrap] [--json]
+const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
@@ -27,11 +27,27 @@ Actions:
   set-overview                                     on|off|toggle
   set-column-display                              normal|tabbed|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
+Examples:
+  nagi msg action focus-window down --wrap
+  nagi msg action set-floating toggle
+  nagi msg action tag add work
+  nagi msg query windows --json
+
+Options:
+  --json       Print machine-readable JSON
+  --wrap       Wrap focus-window up/down at the edge
+
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
 ID: positive decimal window ID from query windows.
 INDEX: one-based workspace number from query workspaces or the next empty workspace.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
+
+const INVALID: &str = "invalid arguments; try 'nagi msg --help'";
+
+fn invalid() -> Box<dyn std::error::Error> {
+    cli::usage(INVALID)
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DesktopQuery {
@@ -50,7 +66,7 @@ fn parse_query(name: &str) -> Option<DesktopQuery> {
 }
 
 pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
-    let command = args.next().ok_or(HELP)?;
+    let command = args.next().ok_or_else(invalid)?;
     let mut json_out = false;
     match command.to_str() {
         Some("-h" | "--help") => {
@@ -58,38 +74,38 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
             Ok(())
         }
         Some("action") => {
-            let name = args.next().ok_or(HELP)?;
-            let name = name.to_str().ok_or(HELP)?;
+            let name = args.next().ok_or_else(invalid)?;
+            let name = name.to_str().ok_or_else(invalid)?;
             let arg_value = args.next();
             let arg = match arg_value.as_deref() {
                 Some(v) if v == "--json" => {
                     json_out = true;
                     None
                 }
-                Some(v) => Some(v.to_str().ok_or(HELP)?),
+                Some(v) => Some(v.to_str().ok_or_else(invalid)?),
                 None => None,
             };
             let mut second = None;
             let mut wrap = None;
             while let Some(option) = args.next() {
-                match option.to_str().ok_or(HELP)? {
+                match option.to_str().ok_or_else(invalid)? {
                     "--wrap" if wrap.is_none() => wrap = Some(true),
                     "--json" if !json_out => json_out = true,
                     "--" if name == "tag" && second.is_none() => {
-                        second = Some(args.next().ok_or(HELP)?);
+                        second = Some(args.next().ok_or_else(invalid)?);
                         if args.next().is_some() {
-                            return Err(HELP.into());
+                            return Err(invalid());
                         }
                     }
                     value if !value.starts_with("--") && second.is_none() => second = Some(option),
-                    _ => return Err(HELP.into()),
+                    _ => return Err(invalid()),
                 }
             }
             let second = second
                 .as_deref()
-                .map(|s| s.to_str().ok_or(HELP))
+                .map(|s| s.to_str().ok_or_else(invalid))
                 .transpose()?;
-            let action = Action::parse(name, arg, second, wrap).ok_or(HELP)?;
+            let action = Action::parse(name, arg, second, wrap).ok_or_else(invalid)?;
             let request = control::request(action).ok_or("action is not supported by Wayland")?;
             let applied = control::send(request)?;
             print_response(&json!({"applied": applied}), json_out)
@@ -97,48 +113,59 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         Some("event-stream") => {
             for arg in args {
                 if arg != "--json" {
-                    return Err(HELP.into());
+                    return Err(invalid());
                 }
                 json_out = true;
             }
             inspect::run(None, json_out)
         }
         Some("query") => {
-            let name = args.next().and_then(|v| v.into_string().ok()).ok_or(HELP)?;
+            let name = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .ok_or_else(invalid)?;
             for arg in args {
                 if arg != "--json" {
-                    return Err(HELP.into());
+                    return Err(invalid());
                 }
                 json_out = true;
             }
             match name.as_str() {
                 "drm" => diagnostics::run(diagnostics::Query::Drm, json_out),
                 "outputs" => diagnostics::run(diagnostics::Query::Outputs, json_out),
-                _ => inspect::run(Some(parse_query(&name).ok_or(HELP)?), json_out),
+                _ => inspect::run(Some(parse_query(&name).ok_or_else(invalid)?), json_out),
             }
         }
         Some("stats") => {
             let mut warm = 0;
             let mut duration = 5000;
+            let mut warm_seen = false;
+            let mut duration_seen = false;
             while let Some(arg) = args.next() {
                 let field = match arg.to_str() {
-                    Some("--json") => {
+                    Some("--json") if !json_out => {
                         json_out = true;
                         continue;
                     }
-                    Some("--warmup") => &mut warm,
-                    Some("--duration") => &mut duration,
-                    _ => return Err(HELP.into()),
+                    Some("--warmup") if !warm_seen => {
+                        warm_seen = true;
+                        &mut warm
+                    }
+                    Some("--duration") if !duration_seen => {
+                        duration_seen = true;
+                        &mut duration
+                    }
+                    _ => return Err(invalid()),
                 };
                 *field = args
                     .next()
                     .as_deref()
                     .and_then(OsStr::to_str)
-                    .and_then(millis)
-                    .ok_or(HELP)?;
+                    .and_then(cli::millis)
+                    .ok_or_else(invalid)?;
             }
             if duration == 0 {
-                return Err("duration must be positive".into());
+                return Err(cli::usage("duration must be positive"));
             }
             diagnostics::run(
                 diagnostics::Query::Stats {
@@ -148,7 +175,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 json_out,
             )
         }
-        _ => Err(HELP.into()),
+        _ => Err(invalid()),
     }
 }
 
@@ -179,7 +206,7 @@ mod tests {
 
     #[test]
     fn millisecond_bounds_remain_shared_with_diagnostics() {
-        assert_eq!(millis("60s"), Some(crate::cli::MAX_MILLIS));
-        assert_eq!(millis("60001ms"), None);
+        assert_eq!(crate::cli::millis("60s"), Some(crate::cli::MAX_MILLIS));
+        assert_eq!(crate::cli::millis("60001ms"), None);
     }
 }
