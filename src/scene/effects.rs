@@ -3,8 +3,22 @@ use crate::config::layout::AnimationCurve;
 
 #[derive(Default)]
 pub(super) struct Effects {
-    opening: HashMap<WindowId, Fade>,
+    opening: HashMap<WindowId, Opening>,
     focus: HashMap<WindowId, Fade>,
+}
+
+struct Opening {
+    fade: Fade,
+    buffer: crate::render::OpeningBuffer,
+}
+
+impl Opening {
+    fn new(start: Instant, duration: u32) -> Self {
+        Self {
+            fade: Fade::new(start, duration, 0., 1.),
+            buffer: Default::default(),
+        }
+    }
 }
 
 struct Fade {
@@ -42,12 +56,14 @@ impl Effects {
     }
 
     pub(super) fn advance(&mut self, at: Instant) {
-        self.opening.retain(|_, fade| fade.advance(at));
+        self.opening.retain(|_, opening| opening.fade.advance(at));
         self.focus.retain(|_, fade| fade.advance(at));
     }
 
-    pub(super) fn opacity(&self, id: WindowId) -> f32 {
-        self.opening.get(&id).map_or(1., |fade| fade.value)
+    pub(super) fn opening(&self, id: WindowId) -> Option<(&crate::render::OpeningBuffer, f32)> {
+        self.opening
+            .get(&id)
+            .map(|opening| (&opening.buffer, opening.fade.value))
     }
 
     pub(super) fn emphasis(&self, id: WindowId) -> Option<f32> {
@@ -75,10 +91,9 @@ impl Scene {
                 .projected_anchor(id, self.view_x())
                 .is_some()
         {
-            // Start legible. The strip may already be moving beneath the new window.
             self.effects
                 .opening
-                .insert(id, Fade::new(Instant::now(), duration, 0.65, 1.));
+                .insert(id, Opening::new(Instant::now(), duration));
         }
     }
 
@@ -132,15 +147,13 @@ mod tests {
         let mut scene = Scene::default();
         let id = WindowId::from_raw(1);
         let start = Instant::now();
-        scene
-            .effects
-            .opening
-            .insert(id, Fade::new(start, 150, 0.65, 1.));
+        scene.effects.opening.insert(id, Opening::new(start, 150));
         let epoch = scene.geometry_epoch();
         scene.advance(start + Duration::from_millis(50));
-        assert!((0.65..1.).contains(&scene.effects.opacity(id)));
+        let (_, progress) = scene.effects.opening(id).unwrap();
+        assert!(progress > 0. && progress < 1.);
         scene.advance(start + Duration::from_millis(150));
-        assert_eq!(scene.effects.opacity(id), 1.);
+        assert!(scene.effects.opening(id).is_none());
         assert_eq!(scene.geometry_epoch(), epoch);
         assert!(!scene.animating());
     }

@@ -1,6 +1,7 @@
 mod blur;
 pub(crate) mod capture;
 mod cursor;
+mod opening;
 mod round;
 mod shadow;
 mod surface;
@@ -9,6 +10,7 @@ use crate::config::paint::Paint;
 use crate::config::windows::Shadow;
 pub(crate) use blur::init_blur_shader;
 pub(crate) use cursor::PhysicalCursorElement;
+pub(crate) use opening::OpeningBuffer;
 pub(crate) use round::init_round_shaders;
 pub(crate) use shadow::init_shadow_shaders;
 use smithay::{
@@ -86,6 +88,7 @@ render_elements! {
     pub(crate) FrameElement<=GlesRenderer>;
     Surface=surface::Surface,
     Rounded = round::RoundedSurface,
+    Opening = opening::OpeningElement,
     Border = round::Border,
     Shadow = shadow::Shadow,
     Blur = blur::Blur,
@@ -93,17 +96,9 @@ render_elements! {
     Default=PhysicalCursorElement,
 }
 
-// Feedback and frame callbacks look up wl_surface IDs, not the mask-specific
-// IDs used during composition. Reuse the renderer's final state map.
 pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut RenderElementStates) {
     blur::mark_sampled(elements, states);
-    for element in elements.iter() {
-        if let FrameElement::Rounded(masked) = element
-            && let Some(state) = states.states.remove(masked.id())
-        {
-            states.states.insert(masked.id().unnamespaced(), state);
-        }
-    }
+    WindowRenderPass::finish(elements, states);
     elements.clear();
 }
 
@@ -115,8 +110,8 @@ pub(crate) fn background(scene: &crate::scene::Scene, output: &Output) -> [f32; 
     }
 }
 
-// Import in hit-test order, directly into the frame. Smithay needs the
-// unrounded origin; masks and effects need the final shared pixel edges.
+// Import in hit-test order. Smithay needs the unrounded origin; masks and
+// effects need the final shared pixel edges.
 fn import_tree(
     renderer: &mut GlesRenderer,
     root: &WlSurface,
@@ -353,9 +348,39 @@ pub(crate) fn append_scene(
         elements.extend(marker.map(FrameElement::Border));
     }
     let selection = scene.overview.options.selection;
+    let mut pass = WindowRenderPass::default();
     for item in scene.render_candidates_for(output) {
+        pass.render(renderer, &item, overview, selection, elements);
+    }
+    let mut background_start = None;
+    scene.lower_panels(output, |panel| {
+        if panel.is_background() {
+            background_start.get_or_insert(elements.len());
+        }
+        append_panel(panel, &mut layers, renderer, elements, scale);
+    });
+    let start = background_start.unwrap_or(elements.len());
+    layers.finish(elements, start, background(scene, output));
+}
+
+// Reuse the group's storage between windows, never their client buffers.
+#[derive(Default)]
+struct WindowRenderPass {
+    elements: Vec<FrameElement>,
+}
+
+impl WindowRenderPass {
+    fn render(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        item: &crate::scene::Placement<'_>,
+        overview: bool,
+        selection: Option<Paint>,
+        frame: &mut Vec<FrameElement>,
+    ) {
+        let elements = &mut self.elements;
         let scale = item.scale;
-        let opacity = item.policy.opacity * item.reveal * if item.dragging { 0.76 } else { 1. };
+        let opacity = item.policy.opacity * if item.dragging { 0.76 } else { 1. };
         let radius = item.policy.corner_radius * scale as f32;
         let clip = item.bounds;
         let selected =
@@ -440,16 +465,34 @@ pub(crate) fn append_scene(
             elements.extend(shadow.map(FrameElement::Shadow));
             None
         });
-    }
-    let mut background_start = None;
-    scene.lower_panels(output, |panel| {
-        if panel.is_background() {
-            background_start.get_or_insert(elements.len());
+        if let Some((buffer, progress)) = item.opening {
+            match buffer.compose(renderer, elements, item, progress) {
+                Ok(opening) => {
+                    frame.extend(opening.map(FrameElement::Opening));
+                    elements.clear();
+                    return;
+                }
+                Err(error) => eprintln!("nagi: failed to composite opening window: {error}"),
+            }
         }
-        append_panel(panel, &mut layers, renderer, elements, scale);
-    });
-    let start = background_start.unwrap_or(elements.len());
-    layers.finish(elements, start, background(scene, output));
+        frame.append(elements);
+    }
+
+    // Resolve mask IDs against the pass that drew them. Only an aggregate
+    // visible in its parent pass can promote the resulting surface states.
+    fn finish(elements: &[FrameElement], states: &mut RenderElementStates) {
+        for element in elements {
+            match element {
+                FrameElement::Rounded(masked) => {
+                    if let Some(state) = states.states.remove(masked.id()) {
+                        states.states.insert(masked.id().unnamespaced(), state);
+                    }
+                }
+                FrameElement::Opening(opening) => opening.finish(states),
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
