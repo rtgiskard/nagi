@@ -1309,6 +1309,67 @@ fn only_private_keyboard_can_return_keys_and_does_not_change_physical_modifiers(
 }
 
 #[test]
+fn delayed_launcher_echo_does_not_type_or_authorize_input_in_the_editor() {
+    use smithay::backend::input::{KeyState, Keycode};
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let editor = server.nagi.keyboard_root_surface();
+    server.nagi.scene.layer_rules =
+        Config::for_test("layers { rule { focus-on-type-in-overview; } }").layers;
+    let _launcher = app.on_demand(&mut server, Layer::Top, "launcher");
+    let (method, keyboard) = ime.input_method();
+    let grab = method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(&mut server);
+    assert!(server.nagi.set_overview(Some(true)));
+    let physical = |server: &mut Server, time, state| {
+        server.nagi.process_keyboard_event(
+            Keycode::from(38u32),
+            state,
+            InputTime::from_millis(time),
+        );
+    };
+    physical(&mut server, u32::MAX, KeyState::Pressed);
+    physical(&mut server, 0, KeyState::Released);
+    assert!(server.nagi.scene.overview.launcher.is_some());
+    assert!(server.nagi.set_overview(Some(false)));
+    assert_eq!(server.nagi.keyboard_root_surface(), editor);
+    keyboard.key(u32::MAX, 30, 1);
+    keyboard.key(0, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert!(app.events.keys.is_empty());
+    assert!(server.nagi.input_trigger.is_none());
+
+    // Independent virtual input and a timely echo of the same key still work.
+    keyboard.key(1, 30, 1);
+    keyboard.key(2, 30, 0);
+    ime.sync(&mut server);
+    physical(&mut server, 3, KeyState::Pressed);
+    physical(&mut server, 4, KeyState::Released);
+    keyboard.key(3, 30, 1);
+    keyboard.key(4, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(std::mem::take(&mut app.events.keys), [30, 30, 30, 30]);
+    assert!(server.nagi.input_trigger.is_some());
+
+    // A fresh grab cannot inherit the previous grab's unreturned events.
+    physical(&mut server, 5, KeyState::Pressed);
+    physical(&mut server, 6, KeyState::Released);
+    app.editor(&mut server);
+    grab.release();
+    method.grab_keyboard(&ime.queue.handle(), ());
+    keyboard.key(5, 30, 1);
+    keyboard.key(6, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [30, 30]);
+}
+
+#[test]
 fn keyboard_removal_after_ungrab_retires_only_authorized_holds() {
     let (mut server, mut app, mut ime) = Server::new();
     app.bind::<wl_seat::WlSeat>()

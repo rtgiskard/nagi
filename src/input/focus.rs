@@ -23,9 +23,19 @@ struct ImeKey {
     delivered_by: Option<KeyboardSource>,
 }
 
+// The virtual keyboard carries no focus serial. Only an unchanged wire
+// event can be correlated with the grab; a synthetic key has its own clock.
+struct GrabEvent {
+    code: Keycode,
+    state: KeyState,
+    millis: u32,
+    stale: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct ImeKeys {
     keys: Vec<ImeKey>,
+    pending: std::collections::VecDeque<GrabEvent>,
     pub(crate) modifiers: Option<KeyboardSource>,
 }
 
@@ -50,7 +60,27 @@ impl ImeKeys {
         true
     }
 
-    pub(super) fn physical(&mut self, code: Keycode, state: KeyState, grabbed: bool) {
+    pub(super) fn physical(
+        &mut self,
+        code: Keycode,
+        state: KeyState,
+        time: InputTime,
+        grabbed: bool,
+    ) {
+        if grabbed {
+            // Consumed events never receive an acknowledgement. Keep a bounded
+            // burst of in-flight transitions, without retaining any surfaces.
+            const MAX_PENDING: usize = 64;
+            if self.pending.len() == MAX_PENDING {
+                self.pending.pop_front();
+            }
+            self.pending.push_back(GrabEvent {
+                code,
+                state,
+                millis: time.millis(),
+                stale: false,
+            });
+        }
         if state == KeyState::Pressed {
             self.press(ImeKey {
                 code,
@@ -71,7 +101,19 @@ impl ImeKeys {
         source: KeyboardSource,
         code: Keycode,
         state: KeyState,
+        time: InputTime,
     ) -> bool {
+        // Prefer a fresh physical transition if two presses share a timestamp.
+        // Test before touching a newer hold or issuing an activation serial.
+        let echo = self.pending.iter().rposition(|event| {
+            event.code == code && event.state == state && event.millis == time.millis()
+        });
+        if echo
+            .and_then(|i| self.pending.remove(i))
+            .is_some_and(|event| event.stale)
+        {
+            return false;
+        }
         let index = self.keys.iter().position(|key| key.code == code);
         if state == KeyState::Released {
             let Some(i) = index else { return false };
@@ -100,7 +142,19 @@ impl ImeKeys {
         true
     }
 
+    pub(crate) fn end_grab(&mut self) {
+        self.pending.clear();
+    }
+
     pub(crate) fn entered(&mut self) {
+        for event in self
+            .pending
+            .iter_mut()
+            .rev()
+            .take_while(|event| !event.stale)
+        {
+            event.stale = true;
+        }
         self.modifiers = None;
         self.keys.retain_mut(|key| {
             // wl_keyboard.enter carries keys still down across a focus transfer.
@@ -314,17 +368,35 @@ mod tests {
         let letter = Keycode::from(38u32);
         let ctrl = Keycode::from(37u32);
         let source = KeyboardSource::new_auxiliary();
-        keys.physical(ctrl, KeyState::Pressed, true);
-        assert!(keys.forward(source, ctrl, KeyState::Pressed));
-        keys.physical(letter, KeyState::Pressed, true);
-        assert!(!keys.forward(source, letter, KeyState::Released));
-        assert!(keys.forward(source, ctrl, KeyState::Released));
-        keys.physical(letter, KeyState::Pressed, true);
-        assert!(keys.forward(source, letter, KeyState::Pressed));
-        assert!(keys.forward(source, letter, KeyState::Released));
-        keys.physical(ctrl, KeyState::Pressed, true);
+        let time = InputTime::from_millis(42);
+        keys.physical(ctrl, KeyState::Pressed, time, true);
+        assert!(keys.forward(source, ctrl, KeyState::Pressed, time));
+        keys.physical(letter, KeyState::Pressed, time, true);
+        assert!(!keys.forward(source, letter, KeyState::Released, time));
+        assert!(keys.forward(source, ctrl, KeyState::Released, time));
+        keys.physical(letter, KeyState::Pressed, time, true);
+        assert!(keys.forward(source, letter, KeyState::Pressed, time));
+        assert!(keys.forward(source, letter, KeyState::Released, time));
+        keys.physical(ctrl, KeyState::Pressed, time, true);
         keys.entered();
-        assert!(keys.forward(source, ctrl, KeyState::Released));
+        assert!(keys.forward(source, ctrl, KeyState::Released, time));
+    }
+
+    #[test]
+    fn old_echo_cannot_release_a_repress_in_the_new_focus() {
+        let mut keys = ImeKeys::default();
+        let source = KeyboardSource::new_auxiliary();
+        let code = Keycode::from(38u32);
+        let time = InputTime::from_millis;
+        keys.physical(code, KeyState::Pressed, time(10), true);
+        keys.physical(code, KeyState::Released, time(11), true);
+        keys.entered();
+        keys.physical(code, KeyState::Pressed, time(12), true);
+        assert!(keys.forward(source, code, KeyState::Pressed, time(12)));
+        assert!(!keys.forward(source, code, KeyState::Pressed, time(10)));
+        assert!(!keys.forward(source, code, KeyState::Released, time(11)));
+        keys.physical(code, KeyState::Released, time(13), true);
+        assert!(keys.forward(source, code, KeyState::Released, time(13)));
     }
 
     #[test]
@@ -334,14 +406,15 @@ mod tests {
         let other = KeyboardSource::new_auxiliary();
         let released = Keycode::from(38u32);
         let held = Keycode::from(39u32);
+        let time = InputTime::from_millis(42);
         for code in [released, held] {
-            keys.physical(code, KeyState::Pressed, true);
-            assert!(keys.forward(source, code, KeyState::Pressed));
+            keys.physical(code, KeyState::Pressed, time, true);
+            assert!(keys.forward(source, code, KeyState::Pressed, time));
         }
-        keys.physical(released, KeyState::Released, true);
+        keys.physical(released, KeyState::Released, time, true);
         keys.entered();
-        assert!(!keys.forward(source, released, KeyState::Released));
-        assert!(!keys.forward(other, held, KeyState::Released));
-        assert!(keys.forward(source, held, KeyState::Released));
+        assert!(!keys.forward(source, released, KeyState::Released, time));
+        assert!(!keys.forward(other, held, KeyState::Released, time));
+        assert!(keys.forward(source, held, KeyState::Released, time));
     }
 }

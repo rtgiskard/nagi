@@ -280,9 +280,9 @@ impl VirtualKeyboardHandler for Nagi {
         if self.session_lock_active() {
             return;
         }
-        // This endpoint only echoes keys from the seat's keymap. The physical
-        // event already advanced XKB and ran the shortcut filter. Doing either
-        // again would eat key presses or feed them back to the IME indefinitely.
+        // The trusted grab owner can return unhandled keys or synthesize
+        // input. Neither should advance physical XKB, run compositor bindings
+        // or feed back into the grab.
         let returning = |device: &VirtualKeyboardDevice| {
             device.client().is_some_and(|client| {
                 self.seat.input_method().keyboard_grab_client().as_ref() == Some(&client)
@@ -294,7 +294,12 @@ impl VirtualKeyboardHandler for Nagi {
                 let device = event.device();
                 if !returning(&device)
                     || !self.ime_keys.as_mut().is_some_and(|keys| {
-                        keys.forward(device.source(), event.key_code(), event.state())
+                        keys.forward(
+                            device.source(),
+                            event.key_code(),
+                            event.state(),
+                            event.time(),
+                        )
                     })
                 {
                     return;

@@ -854,7 +854,7 @@ impl Nagi {
                 let grabbed = keyboard.with_grab(|_, g| {
                     g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
                 }) == Some(true);
-                keys.physical(code, key_state, grabbed);
+                keys.physical(code, key_state, time, grabbed);
                 if grabbed {
                     return;
                 }

@@ -109,6 +109,14 @@ second Fcitx instance on the same session bus. Select a Chinese engine in
 Fcitx and use its trigger key (normally Ctrl+Space) in a `text-input-v3`
 client such as foot. Omit `input-method` to run without an input method.
 
+The trusted input method can also send independent virtual keys to the
+current focus. When returning unhandled keys, preserve the original key
+code, press or release state and millisecond timestamp. Nagi uses this
+combination to reject late replies after a focus change, tracking up to 64
+unmatched events per keyboard grab. The virtual keyboard protocol carries
+no focus serial. A reply with a new timestamp or one no longer tracked
+cannot reliably be distinguished from new input.
+
 == Keyboard shortcuts
 
 Default window shortcuts use Super so applications receive ordinary arrows
@@ -259,8 +267,10 @@ and the output blur budget. The following options modify an active blur:
 `block-out-from "capture"` replaces each matching surface, subsurface and
 popup with an opaque black rectangle at its stacking position in both WLR
 screencopy and EXT image-copy captures. Its shadows and effects are omitted.
-The input method's candidate window follows its current parent: it is masked
-while editing this layer, not when reused by an unprotected application.
+The input method's candidate window is masked while editing a protected
+layer. Switching to another application does not reveal old candidates.
+Each surface that submitted private content stays masked until the input
+method attaches a buffer with full damage for an unprotected target.
 Xray also samples private backgrounds as black. Higher surfaces remain visible.
 This does not affect local display or input.
 
@@ -275,8 +285,9 @@ longer receives input. Other layers and zones are unaffected.
 `focus-on-type-in-overview #true` lets the first unbound printable key in the
 overview focus the topmost eligible launcher and reach it as input. The
 launcher must already be mapped on the active output and request `on-demand`
-keyboard interaction. It can relinquish focus by committing `none`. Use a
-bound overview toggle to exit while the launcher handles editing keys.
+keyboard interaction. A new match above it does not interrupt an edit, even
+on reload. If the launcher unmaps, loses eligibility or commits `none`, the
+next eligible launcher waits for a new printable key.
 
 == Window rules
 

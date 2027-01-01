@@ -199,8 +199,10 @@ While browsing, the overview takes keyboard focus, not the selected application.
 Layout shortcuts still act on the selection. Enter, Escape and Super+V return
 to the selected window without undoing changes. If a
 link:12_configuration.adoc#layer-rules[launcher takes focus on typing],
-it receives editing keys including Enter and Escape instead. Its input-method
-candidate window remains available. Use Super+V to leave the overview.
+it receives editing keys including Enter and Escape instead. You can click
+or tap the launcher, its menus and input-method candidates without leaving
+the overview. Window previews still take precedence over launchers on the
+bottom and background layers. Use Super+V to leave the overview.
 Opening the overview alone does not end fullscreen or maximization.
 
 === Moving, resizing and floating
@@ -380,7 +382,8 @@ activation token tied to its latest key press, pointer press or touch down.
 The token must be requested and used within five seconds of that input.
 A newer press or a keyboard focus change cancels the handoff. An invalid
 serial is not treated as a bell, and a handoff cannot bypass a popup grab
-or an exclusive layer.
+or an exclusive layer. A successful handoff leaves the overview and gives
+the target window keyboard focus, including on another output.
 
 To select a window from a panel, pass its current session ID to
 `nagi msg action focus-window ID --json`. This uses the typed

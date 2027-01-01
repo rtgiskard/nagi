@@ -137,6 +137,9 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
         if (data as &dyn Any).is::<InputMethodKeyboardUserData<Self>>() {
             // The keyboard may outlive the grab, but can no longer return
             // releases or restore the editor's modifier mask.
+            if let Some(keys) = &mut state.ime_keys {
+                keys.end_grab();
+            }
             state.release_ime_keys(None);
         }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
