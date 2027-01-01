@@ -269,15 +269,16 @@ pub(crate) fn append_scene(
             );
         }
         if let Some((root, origin)) = scene.input_popup_tree() {
-            if scene.input_popup_private() {
-                import_tree(renderer, root, origin, scale, 1., |element, _, _| {
+            let private = scene.input_popup_private();
+            import_tree(renderer, root, origin, scale, 1., |element, states, _| {
+                if private || crate::protocol::ime::private_pixels(states) {
                     elements.push(FrameElement::Private(PrivateElement::Surface(
                         element.into(),
                     )));
-                });
-            } else {
-                append_tree(renderer, elements, root, origin, scale, 1.0);
-            }
+                } else {
+                    elements.push(element.into());
+                }
+            });
         }
     }
     for panel in scene.panels_for(output, true) {

@@ -1483,6 +1483,21 @@ fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
     assert_eq!(hit.surface, candidate);
     assert!(hit.target.is_none());
 
+    let private = ime.buffer();
+    popup.attach(Some(&private), 0, 0);
+    popup.damage(0, 0, 128, 64);
+    popup.commit();
+    let child = ime
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&ime.queue.handle(), ());
+    let sub = ime
+        .bind::<wl_subcompositor::WlSubcompositor>()
+        .get_subsurface(&child, &popup, &ime.queue.handle(), ());
+    child.attach(Some(&ime.buffer()), 0, 0);
+    child.damage(0, 0, 128, 64);
+    child.commit(); // The transaction is applied only after focus changes.
+    ime.sync(&mut server);
+
     let finish = |server: &mut Server| {
         server
             .nagi
@@ -1502,6 +1517,43 @@ fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
     finish(&mut server);
     assert_eq!(server.nagi.scene.input_popup_tree().unwrap().0, &candidate);
     assert!(!server.nagi.scene.input_popup_private());
+    let protected = || {
+        let mut surfaces = Vec::new();
+        smithay::desktop::utils::with_surfaces_surface_tree(&candidate, |s, states| {
+            if super::private_pixels(states) {
+                surfaces.push(s.clone());
+            }
+        });
+        surfaces
+    };
+    assert_eq!(protected(), std::slice::from_ref(&candidate));
+    popup.frame(&ime.queue.handle(), true);
+    popup.set_input_region(None);
+    popup.commit();
+    ime.sync(&mut server);
+    assert_eq!(protected().len(), 2);
+    popup.attach(None, 0, 0);
+    popup.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.scene.input_popup_tree().is_none());
+    popup.attach(Some(&private), 0, 0);
+    popup.damage(0, 0, 64, 64);
+    popup.commit();
+    ime.sync(&mut server);
+    assert_eq!(protected().len(), 2);
+    popup.attach(Some(&ime.buffer()), 0, 0);
+    popup.damage(0, 0, 128, 64);
+    popup.commit();
+    ime.sync(&mut server);
+    let remaining = protected();
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0], candidate);
+    sub.set_desync();
+    child.attach(Some(&ime.buffer()), 0, 0);
+    child.damage(0, 0, 128, 64);
+    child.commit();
+    ime.sync(&mut server);
+    assert!(protected().is_empty());
 }
 
 #[test]

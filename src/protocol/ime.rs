@@ -5,7 +5,7 @@ use crate::{scene::PopupChange, state::Nagi, window::SubsurfaceCount};
 use smithay::{
     backend::{
         input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
-        renderer::utils::with_renderer_surface_state,
+        renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     },
     desktop::utils::surface_primary_scanout_output,
     input::keyboard::KeyboardTarget,
@@ -15,12 +15,15 @@ use smithay::{
     },
     utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::{
-        compositor::{Cacheable, SurfaceAttributes, with_states},
+        compositor::{
+            BufferAssignment, Cacheable, Damage, SurfaceAttributes, SurfaceData, with_states,
+        },
         input_method::{
             InputMethodHandler, InputMethodManagerState, InputMethodSeat, PopupSurface,
         },
         presentation::PresentationFeedbackCachedState,
         text_input::{TextInputActivation, TextInputManagerState},
+        viewporter::ViewportCachedState,
         virtual_keyboard::{
             VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
             VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent,
@@ -35,6 +38,9 @@ use smithay::{
 struct PopupRequests {
     input: bool,
     repaint: bool,
+    // None leaves the previous content classification intact, including
+    // across a temporary detach. A sync child can outlive its input focus.
+    private_pixels: Option<bool>,
 }
 
 impl Cacheable for PopupRequests {
@@ -45,11 +51,77 @@ impl Cacheable for PopupRequests {
     fn merge_into(self, current: &mut Self, _: &DisplayHandle) {
         current.input |= self.input;
         current.repaint |= self.repaint;
+        if self.private_pixels.is_some() {
+            current.private_pixels = self.private_pixels;
+        }
     }
 }
 
-pub(super) fn track_popup_request(client: &Client, surface: &WlSurface, request: &Request) {
+pub(crate) fn private_pixels(states: &SurfaceData) -> bool {
+    states
+        .cached_state
+        .get::<PopupRequests>()
+        .current()
+        .private_pixels
+        == Some(true)
+}
+
+// Capture the owner at wl_surface.commit, not when the transaction becomes
+// visible. A new attachment alone may reuse every pixel outside its damage.
+fn classify_pixels(scene: &crate::scene::Scene, surface: &WlSurface) {
+    let Some(role) = scene.input_popup_role() else {
+        return;
+    };
+    if crate::window::tree_root(surface).as_ref() != role.wl_surface() {
+        return;
+    }
+    let private = scene.input_popup_private();
+    with_states(surface, |states| {
+        let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+        let attrs = attrs.pending();
+        let Some(BufferAssignment::NewBuffer(buffer)) = &attrs.buffer else {
+            return;
+        };
+        if !private {
+            let Some(size) = buffer_dimensions(buffer) else {
+                return;
+            };
+            let logical = size.to_logical(attrs.buffer_scale, attrs.buffer_transform.into());
+            let mut viewport = states.cached_state.get::<ViewportCachedState>();
+            let viewport = viewport.pending();
+            // A cropped repaint says nothing about pixels a later viewport
+            // can reveal. Only a complete refresh retires the previous mask.
+            let full = attrs.damage.iter().any(|damage| match damage {
+                Damage::Buffer(rect) => rect.contains_rect(Rectangle::from_size(size)),
+                Damage::Surface(rect) => {
+                    viewport
+                        .src
+                        .is_none_or(|src| src == Rectangle::from_size(logical.to_f64()))
+                        && rect.contains_rect(Rectangle::from_size(viewport.dst.unwrap_or(logical)))
+                }
+            });
+            if !full {
+                return;
+            }
+        }
+        states
+            .cached_state
+            .get::<PopupRequests>()
+            .pending()
+            .private_pixels = Some(private);
+    });
+}
+
+pub(super) fn track_popup_request(
+    scene: &crate::scene::Scene,
+    client: &Client,
+    surface: &WlSurface,
+    request: &Request,
+) {
     let input = match request {
+        Request::Commit if super::client::is_input_method(client) => {
+            return classify_pixels(scene, surface);
+        }
         Request::SetInputRegion { .. } => true,
         Request::SetOpaqueRegion { .. }
         | Request::SetBufferScale { .. }
@@ -79,7 +151,10 @@ impl PopupCommit {
     // Smithay consumes buffer assignments and damage in on_commit_buffer_handler.
     pub(super) fn take(surface: &WlSurface) -> Self {
         with_states(surface, |states| {
-            let changes = std::mem::take(states.cached_state.get::<PopupRequests>().current());
+            let mut requests = states.cached_state.get::<PopupRequests>();
+            let changes = requests.current();
+            let input = std::mem::take(&mut changes.input);
+            let repaint = std::mem::take(&mut changes.repaint);
             if states
                 .data_map
                 .get::<SubsurfaceCount>()
@@ -90,8 +165,8 @@ impl PopupCommit {
             let mut attrs = states.cached_state.get::<SurfaceAttributes>();
             let attrs = attrs.current();
             Self::Root {
-                input: changes.input,
-                repaint: changes.repaint
+                input,
+                repaint: repaint
                     || attrs.buffer.is_some()
                     || attrs.buffer_delta.is_some()
                     || !attrs.damage.is_empty()
