@@ -2,10 +2,24 @@
 :toc:
 :toclevels: 2
 
-These decisions describe design intent, not a feature list. *Retained* means
-preferred, *proposed* means under consideration, and *deferred* means outside
-current scope. For current behavior, see link:10_desktop.adoc[Using Nagi]
-and the link:12_configuration.adoc[configuration reference].
+These decisions record stable intent, ownership, constraints and scope. They
+are not a copy of the source tree or a feature checklist. Keep implementation
+details in code, comments and tests; update this document when a decision,
+observable contract, ownership boundary or invariant changes. For current user
+behavior, see link:10_desktop.adoc[Using Nagi] and the
+link:12_configuration.adoc[configuration reference].
+
+[cols="1,3",options="header"]
+|===
+|Status |Meaning
+|`implemented` |The stated behavior exists now. This label does not replace the current-behavior documents or tests.
+|`invariant` |An implementation-independent property that must remain true when the implementation changes.
+|`direction` |An accepted design preference or target; it is not a claim that every part is implemented.
+|`deferred` |Explicitly outside the current scope until a concrete workflow, owner and validation path exist.
+|===
+
+Use one of these labels for new or revised decisions. A status describes the
+claim in that decision, not the maturity of the whole subsystem.
 
 == Current implementation boundary
 
@@ -31,7 +45,7 @@ User-supplied shaders are not supported.
 [[DEC-001]]
 === DEC-001: Build a focused compositor rather than a feature-parity fork
 
-Status: retained.
+Status: invariant.
 
 Nagi is a Rust and Smithay Wayland compositor shaped around a personal desktop
 workflow. Its baseline is niri's scrolling-tiling interaction, not niri's full
@@ -51,7 +65,7 @@ expressed within the current model.
 [[DEC-002]]
 === DEC-002: Reuse mature behavior, not historical structure
 
-Status: retained.
+Status: invariant.
 
 Niri is the primary behavioral reference for scrolling layout, focus, outputs,
 workspaces, input semantics, and Wayland integration. The local fork is the
@@ -72,7 +86,7 @@ configuration-level compatibility with niri.
 [[DEC-003]]
 === DEC-003: Separate policy, presentation, and platform responsibilities
 
-Status: retained.
+Status: invariant.
 
 The long-term module boundaries are:
 
@@ -109,7 +123,7 @@ and failure paths.
 [[DEC-017]]
 === DEC-017: Project the workspace once for rendering and input
 
-Status: retained. Rendering and input share placement and stacking. The scene
+Status: invariant. Rendering and input share placement and stacking. The scene
 can change between draws; only a render result establishes which surfaces
 are eligible for frame callbacks. See <<DEC-016>> for the scope of independent
 output views.
@@ -269,7 +283,7 @@ Send leave before withdrawing the output global.
 [[DEC-004]]
 === DEC-004: Scrolling tiling is the core layout, not one plug-in among many
 
-Status: retained.
+Status: invariant.
 
 Each workspace has a horizontal scrolling strip of columns and a floating
 layer. Layout uses logical coordinates. Focus movement, column movement,
@@ -284,7 +298,7 @@ are deferred.
 [[DEC-005]]
 === DEC-005: Window tags are window policy, not a second workspace model
 
-Status: manual tags and link:12_configuration.adoc#_window_rules[window rules] are supported.
+Status: implemented. Manual tags and link:12_configuration.adoc#_window_rules[window rules] are supported.
 
 Tags belong to a mapped window, not its workspace or column. Bindings and IPC
 modify the same set. Rules read tags but do not write them, so changing a tag
@@ -297,7 +311,7 @@ Rule-derived labels and persistent tags are outside this model.
 [[DEC-006]]
 === DEC-006: Vector cursors are a first-class rendering capability
 
-Status: direct sessions rasterize named SVG shapes at the output scale.
+Status: implemented. Direct sessions rasterize named SVG shapes at the output scale.
 The pointer and tablet tools share the same theme and raster cache.
 See link:12_configuration.adoc#_cursor[cursor settings].
 
@@ -317,7 +331,7 @@ counts remain implementation details.
 [[DEC-007]]
 === DEC-007: Textures and shaders are part of the rendering foundation
 
-Status: retained.
+Status: direction.
 
 GPU textures and built-in shaders are the foundation for surface composition,
 rounded clipping and opacity, and the intended path for further effects.
@@ -345,7 +359,7 @@ initial user-facing model.
 [[DEC-008]]
 === DEC-008: Animation changes presentation, not layout facts
 
-Status: retained.
+Status: invariant.
 
 Layout produces target geometry. Animation derives the current presentation
 geometry, opacity, and effect parameters. Rendering consumes that presentation
@@ -367,7 +381,7 @@ static compositor stops scheduling animation work when the transitions finish.
 [[DEC-009]]
 === DEC-009: Group configuration by user-facing domain
 
-Status: retained.
+Status: invariant.
 
 The link:12_configuration.adoc[configuration reference] describes the
 accepted KDL v2 blocks. Group settings by what the user controls, not by the
@@ -422,7 +436,7 @@ link:12_configuration.adoc#_appearance[clipping and appearance settings].
 [[DEC-010]]
 === DEC-010: Keep animation configuration expressive but shallow
 
-Status: retained.
+Status: direction.
 
 The current focus scroll does not require configuration. The following is a
 design example, not valid input to `nagi validate`. It groups events under
@@ -457,7 +471,7 @@ internal shader or animation implementation.
 [[DEC-011]]
 === DEC-011: Prefer one operation model across input, IPC, and CLI
 
-Status: retained.
+Status: invariant.
 
 Keyboard and wheel bindings share the same
 link:10_desktop.adoc#window-actions[window actions] as `nagi msg action`.
@@ -475,7 +489,7 @@ opt-in so the ordinary compositor has no benchmark state or sampling branches.
 [[DEC-018]]
 === DEC-018: Use one Wayland protocol for desktop IPC
 
-Status: retained and implemented.
+Status: implemented.
 
 Shell clients and `nagi msg` use the same
 link:92_nagi_wayland_protocol.adoc[Wayland protocol] in nested and direct
@@ -529,7 +543,7 @@ invariants.
 [[DEC-013]]
 === DEC-013: Optimize for coherence rather than feature count
 
-Status: retained.
+Status: invariant.
 
 Nagi should be a coherent subset of the behavior familiar from niri, not a
 smaller Umbriel and not a compatibility container for every feature in the
@@ -545,7 +559,7 @@ changes are preferable to compatibility aliases that preserve an awkward model.
 [[DEC-014]]
 === DEC-014: Use Smithay and GLES as the initial platform foundation
 
-Status: retained.
+Status: direction.
 
 Nagi's platform foundation is Rust + Smithay with GPU rendering through
 Smithay's GLES path. Winit nested operation is the safe development and
@@ -561,7 +575,7 @@ exists.
 [[DEC-015]]
 === DEC-015: Make efficiency and coordinate handling explicit invariants
 
-Status: retained.
+Status: invariant.
 
 Layout uses logical coordinates. Conversion to physical pixels has one clear
 owner, shared edges are rounded consistently, and pointer hit testing and
@@ -577,7 +591,7 @@ thread or process structure.
 [[DEC-016]]
 === DEC-016: Keep output and configuration composition deterministic
 
-Status: retained direction. Independent workspace stacks and views are
+Status: direction. Independent workspace stacks and views are
 implemented for output projection; configuration intentionally remains one file
 without includes.
 

@@ -47,6 +47,23 @@ link:12_configuration.adoc#_configuration_file[configuration reference].
   Record the backend, output scale and hardware when they affect the result.
   Never take over a running desktop or its seat without explicit permission.
 
+== Change-to-verification map
+
+Use this map to select evidence after a change. It points to the external
+contract and the smallest suitable verification path; it is not an inventory
+of implementation files.
+
+[cols="1,2,2",options="header"]
+|===
+|Change area |Contract to preserve |Primary verification
+|`layout` / `window` |Focus, workspace, column and window behavior; logical geometry and stable ownership. See link:10_desktop.adoc[desktop behavior] and link:91_design_decisions.adoc#DEC-003[architecture]. |Deterministic layout/state tests, then focused nested behavior for mapping, focus or resize changes.
+|`scene` / `input` |Rendering and hit testing use the same placement, stacking, rounding and grab rules. See link:91_design_decisions.adoc#DEC-017[scene projection]. |Pure geometry/input tests; nested session checks for pointer, touch, popup and drag paths.
+|`config` |Accepted KDL syntax, defaults, duplicate policy, validation and reload boundaries. See link:12_configuration.adoc[configuration reference]. |Focused config tests and `nagi validate PATH`; reload checks when live behavior changes.
+|`protocol` / shell IPC |XML request/event types, versioning, object identity, batch barriers and result semantics. See link:../protocol/nagi-shell-v1.xml[protocol XML] and link:92_nagi_wayland_protocol.adoc[protocol guide]. |Protocol tests and a client smoke path for the affected capability or lifecycle.
+|`backend/frame` / `render` |Callback/presentation distinctions, damage, idle behavior and bounded work. See link:91_design_decisions.adoc#DEC-017[output scheduling]. |Focused frame/render tests; nested session for visible pacing; benchmark only for a performance claim.
+|`backend/drm` / outputs and devices |Output ownership, hotplug, VT recovery, scanout, VRR and direct-session diagnostics. See link:10_desktop.adoc#multiple-outputs[multi-output behavior]. |Direct-session checks on an isolated seat; record backend, scale and hardware.
+|===
+
 === Popup and drag checks
 
 While a popup holds the keyboard grab, shortcuts go to the popup instead.

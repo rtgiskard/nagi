@@ -36,6 +36,29 @@ Super+Left and Super+Right. Close the outer window to exit Nagi.
 
 == Documentation
 
+=== Reading order and authority
+
+Read the document that owns the question instead of searching all details into
+one copy:
+
+. User-visible sessions, windows, outputs and desktop behavior:
+  link:doc/10_desktop.adoc[Using Nagi].
+. Configuration syntax and accepted settings:
+  link:doc/12_configuration.adoc[Configuration].
+. Wire-level requests, events, versions and argument types:
+  link:protocol/nagi-shell-v1.xml[protocol XML]. Its explanatory companion is
+  link:doc/92_nagi_wayland_protocol.adoc[the shell protocol guide].
+. Project boundaries, ownership and invariants:
+  link:doc/91_design_decisions.adoc[design decisions].
+. Build, test, diagnostics and performance evidence:
+  link:doc/28_development.adoc[Development].
+
+These documents describe stable contracts and user-relevant behavior; they do
+not mirror source files or repeat every implementation detail. When a detail
+changes without changing a contract, update neither the contract nor the user
+document. `AGENTS.md` contains repository working constraints rather than
+product behavior.
+
 * link:doc/10_desktop.adoc[Using Nagi] — sessions, shortcuts, window actions and IPC
 * link:doc/12_configuration.adoc[Configuration] — KDL reference, examples, window rules, input and outputs
 * link:resources/config/example.kdl[Copyable example configuration]
