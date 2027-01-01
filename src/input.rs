@@ -1,5 +1,6 @@
 mod bindings;
 mod focus;
+mod ime;
 mod interactive;
 mod keybinds;
 mod lock;
@@ -7,7 +8,7 @@ mod overview;
 mod press;
 mod touch;
 
-pub(crate) use focus::ImeKeys;
+pub(crate) use ime::ImeKeys;
 pub(crate) use keybinds::{Binding, Chord, Key, Keybinds, Program};
 pub(crate) use press::ButtonGrab;
 use smithay::{
@@ -17,7 +18,7 @@ use smithay::{
         PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, ModifiersState, keysyms},
+        keyboard::{FilterResult, KeyboardSource, ModifiersState, keysyms},
         pointer::{
             AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent, PointerHandle,
             RelativeMotionEvent,
@@ -711,7 +712,7 @@ impl Nagi {
             }
             self.process_keyboard_event(code, KeyState::Released, time);
         }
-        self.release_ime_keys(None);
+        self.suspend_ime_keys();
         self.consumed_keys.clear();
         let pointer = self.seat.get_pointer().expect("pointer device");
         while let Some(button) = self.pointer_state.buttons.pop() {
@@ -754,9 +755,9 @@ impl Nagi {
         }
         let serial = SERIAL_COUNTER.next_serial();
         let direct = self.direct_session();
-        let mut filtered = false;
         let mut overview_key = None;
-        let action = keyboard.input(self, code, key_state, serial, time, |state, mods, key| {
+        let source = KeyboardSource::MAIN;
+        let action = keyboard.input_intercept(source, self, code, key_state, |state, mods, key| {
             // Smithay calls the filter only for actual key transitions.
             if state
                 .key_repeat
@@ -771,7 +772,6 @@ impl Nagi {
                 }
                 return FilterResult::Intercept(None);
             }
-            filtered = true;
             if !pressed {
                 return FilterResult::Forward;
             }
@@ -812,11 +812,11 @@ impl Nagi {
                 FilterResult::Intercept(Some((binding, *mods)))
             } else if state.scene.overview.open() && state.keyboard_root.is_none() {
                 let sym = key.modified_sym();
-                let launcher = || state.scene.overview_launchers().next();
-                if sym.is_modifier_key() && launcher().is_some() {
+                if sym.is_modifier_key() {
                     // Include held modifiers in enter and forward their releases.
                     return FilterResult::Forward;
                 }
+                let launcher = || state.scene.overview_launchers().next();
                 if !(mods.logo || mods.alt || mods.ctrl)
                     && sym.key_char().is_some_and(|ch| !ch.is_control())
                     && let Some(root) = launcher()
@@ -847,26 +847,26 @@ impl Nagi {
             self.overview_key(raw);
             return;
         }
-        // A popup keyboard grab can change focus while forwarding this key.
-        // Absorbed repeats never ran our filter; don't mint a serial for them.
-        if filtered && action.is_none() {
-            if let Some(keys) = &mut self.ime_keys {
-                let grabbed = keyboard.with_grab(|_, g| {
-                    g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
-                }) == Some(true);
-                keys.physical(code, key_state, time, grabbed);
-                if grabbed {
-                    return;
+        let Some((result, changed)) = action else {
+            return;
+        };
+        if let FilterResult::Forward = result {
+            let grabbed = self.ime_keys.is_some() && ime::grabbed(&keyboard);
+            if let Some(keys) = &mut self.ime_keys
+                && !keys.physical(code, key_state, time, grabbed)
+            {
+                // A grab consumed the press and disappeared before key-up.
+                if changed {
+                    keyboard.advertise_modifier_state(self);
                 }
+                return;
             }
-            if pressed {
-                self.input_trigger = keyboard
-                    .current_focus()
-                    .and_then(|surface| self.scene.owner(&surface))
-                    .map(|target| InputTrigger::new(serial, target));
+            keyboard.input_forward(self, code, key_state, serial, time, changed);
+            // A popup grab can change focus while forwarding this key.
+            if pressed && !grabbed {
+                self.keyboard_trigger(&keyboard, serial);
             }
-        }
-        if let Some((binding, mods)) = action.flatten() {
+        } else if let FilterResult::Intercept(Some((binding, mods))) = result {
             if binding.repeat {
                 self.trigger(binding.clone());
                 self.start_key_repeat(code, mods, binding);

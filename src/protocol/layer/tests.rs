@@ -134,7 +134,7 @@ impl Peer {
         let surface = self
             .bind::<wl_compositor::WlCompositor>()
             .create_surface(&q, ());
-        let panel = self.bind_version::<ZwlrLayerShellV1>(2).get_layer_surface(
+        let panel = self.bind_version::<ZwlrLayerShellV1>(4).get_layer_surface(
             &surface,
             None,
             layer,
@@ -205,6 +205,29 @@ fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
     assert!(server.nagi.keyboard_root_surface().is_none());
     tap(&mut server, 45);
     assert!(!server.nagi.scene.overview.open());
+}
+
+#[test]
+fn launcher_inherits_and_releases_shift_held_before_mapping() {
+    let (mut server, mut app, _) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    server.nagi.scene.layer_rules =
+        crate::config::Config::for_test("layers { rule { focus-on-type-in-overview; } }").layers;
+    assert!(server.nagi.set_overview(Some(true)));
+    key(&mut server, 42, KeyState::Pressed);
+    app.on_demand(&mut server, Layer::Top, "launcher");
+    tap(&mut server, 30);
+    app.sync(&mut server);
+    assert_eq!(
+        app.events.entered_keys.as_deref(),
+        Some(42u32.to_ne_bytes().as_slice())
+    );
+    assert_ne!(app.events.depressed, 0);
+    key(&mut server, 42, KeyState::Released);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [30, 30, 42]);
+    assert_eq!(app.events.depressed, 0);
 }
 
 #[test]

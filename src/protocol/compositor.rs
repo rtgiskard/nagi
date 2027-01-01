@@ -130,17 +130,17 @@ impl<I: Resource<Request: 'static> + Any, U: Dispatch2<I, Self> + Any> Dispatch<
                 let child = data.surface();
                 get_parent(child).map(|parent| (child, parent))
             });
+        // Both the method and its child can end a grab. A superseded or
+        // unavailable object owns nothing, even on the same connection.
+        let had_grab = ((data as &dyn Any).is::<InputMethodKeyboardUserData<Self>>()
+            || (data as &dyn Any).is::<InputMethodUserData<Self>>())
+            && state.seat.input_method().keyboard_grabbed();
         data.destroyed(state, client, resource);
         if (data as &dyn Any).is::<ExtLockSurfaceUserData>() {
             state.lock_role_destroyed();
         }
-        if (data as &dyn Any).is::<InputMethodKeyboardUserData<Self>>() {
-            // The keyboard may outlive the grab, but can no longer return
-            // releases or restore the editor's modifier mask.
-            if let Some(keys) = &mut state.ime_keys {
-                keys.end_grab();
-            }
-            state.release_ime_keys(None);
+        if had_grab && !state.seat.input_method().keyboard_grabbed() {
+            state.end_ime_grab();
         }
         if let Some(source) = (resource as &dyn Any).downcast_ref::<WlDataSource>() {
             state.selection_source_destroyed(source.id());

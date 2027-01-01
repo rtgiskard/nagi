@@ -45,39 +45,45 @@ impl Nagi {
         handle.insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
             |_, display, state| {
-                state.deferred_focus = Some(DeferredFocus::default());
                 // Dispatch does not replace or close the registered display fd.
-                unsafe { display.get_mut().dispatch_clients(state)? };
-                let pending = state.deferred_focus.take().unwrap();
-                if state.popup_grab.is_none() {
-                    if let Some((serial, time)) = pending.popup_end {
-                        state.unset_popup_pointer(serial, time);
-                    }
-                    if let Some(serial) = pending.keyboard {
-                        state.restore_keyboard_root(serial);
-                    }
-                }
-                state.sync_pointer_drag();
-                state.cancel_dead_touch_drag();
-                // A client may destroy a whole menu chain in one dispatch.
-                // Restore only the surviving parent, not intermediate popups.
-                if let Some(grab) = &state.popup_grab
-                    && !grab.has_ended()
-                    && let Some(keyboard) = state.seat.get_keyboard()
-                    && let Some(parent) = grab.current_grab()
-                    && keyboard.current_focus().as_ref() != Some(&parent)
-                {
-                    keyboard.set_focus(
-                        state,
-                        Some(parent),
-                        smithay::utils::SERIAL_COUNTER.next_serial(),
-                    );
-                }
+                state.dispatch_wayland(unsafe { display.get_mut() })?;
                 Ok(PostAction::Continue)
             },
         )?;
 
         Ok(socket_name)
+    }
+
+    pub(super) fn dispatch_wayland(&mut self, display: &mut Display<Self>) -> std::io::Result<()> {
+        self.deferred_focus = Some(DeferredFocus::default());
+        let result = display.dispatch_clients(self);
+        let pending = self.deferred_focus.take().unwrap();
+        result?;
+        if self.popup_grab.is_none() {
+            if let Some((serial, time)) = pending.popup_end {
+                self.unset_popup_pointer(serial, time);
+            }
+            if let Some(serial) = pending.keyboard {
+                self.restore_keyboard_root(serial);
+            }
+        }
+        self.sync_pointer_drag();
+        self.cancel_dead_touch_drag();
+        // A client may destroy a whole menu chain in one dispatch.
+        // Restore only the surviving parent, not intermediate popups.
+        if let Some(grab) = &self.popup_grab
+            && !grab.has_ended()
+            && let Some(keyboard) = self.seat.get_keyboard()
+            && let Some(parent) = grab.current_grab()
+            && keyboard.current_focus().as_ref() != Some(&parent)
+        {
+            keyboard.set_focus(
+                self,
+                Some(parent),
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            );
+        }
+        Ok(())
     }
 }
 

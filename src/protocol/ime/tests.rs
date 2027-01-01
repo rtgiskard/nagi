@@ -62,7 +62,7 @@ pub(crate) struct Events {
     pub(crate) key_press: Option<u32>,
     key_states: Vec<wl_keyboard::KeyState>,
     pub(crate) entered_keys: Option<Vec<u8>>,
-    depressed: u32,
+    pub(crate) depressed: u32,
     pub(crate) touch: Vec<TouchNotice>,
     membership: Vec<(wl_surface::WlSurface, bool)>,
     toplevel_states: Vec<u8>,
@@ -305,12 +305,16 @@ impl Peer {
         let method = self
             .bind::<ZwpInputMethodManagerV2>()
             .get_input_method(&seat, &q, ());
+        (method, self.virtual_keyboard(&seat))
+    }
+
+    fn virtual_keyboard(&self, seat: &wl_seat::WlSeat) -> ZwpVirtualKeyboardV1 {
         let keyboard = self
             .bind::<ZwpVirtualKeyboardManagerV1>()
-            .create_virtual_keyboard(&seat, &q, ());
+            .create_virtual_keyboard(seat, &self.queue.handle(), ());
         let fd = memfd_create("seat-keymap", MemfdFlags::CLOEXEC).unwrap();
         keyboard.keymap(0, fd.as_fd(), 0);
-        (method, keyboard)
+        keyboard
     }
 
     pub(crate) fn track_scale(&self, surface: &wl_surface::WlSurface) {
@@ -1421,6 +1425,202 @@ fn delayed_launcher_echo_does_not_type_or_authorize_input_in_the_editor() {
     assert_eq!(app.events.keys, [30, 30]);
 }
 
+fn grabbed_editor(
+    server: &mut Server,
+    app: &mut Peer,
+    ime: &mut Peer,
+) -> (ZwpInputMethodKeyboardGrabV2, ZwpVirtualKeyboardV1) {
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(server);
+    let (method, keyboard) = ime.input_method();
+    let grab = method.grab_keyboard(&ime.queue.handle(), ());
+    ime.sync(server);
+    (grab, keyboard)
+}
+
+fn physical(server: &mut Server, time: u32, code: u32, state: smithay::backend::input::KeyState) {
+    server
+        .nagi
+        .process_keyboard_event((code + 8).into(), state, InputTime::from_millis(time));
+}
+
+#[test]
+fn an_echo_after_both_physical_edges_releases_only_its_own_entered_key() {
+    use smithay::backend::input::KeyState;
+    use wl_keyboard::KeyState::{Pressed, Released};
+
+    let (mut server, mut app, mut ime) = Server::new();
+    let (_, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
+    for repressed in [false, true] {
+        physical(&mut server, 10, 30, KeyState::Pressed);
+        physical(&mut server, 11, 30, KeyState::Released);
+        keyboard.key(10, 30, 1);
+        ime.sync(&mut server);
+        app.editor(&mut server);
+        assert_eq!(app.events.key_states, [Pressed]);
+        assert_eq!(app.events.entered_keys, Some(30u32.to_ne_bytes().to_vec()));
+        if repressed {
+            physical(&mut server, 12, 30, KeyState::Pressed);
+            keyboard.key(12, 30, 1);
+        }
+        keyboard.key(11, 30, 0);
+        ime.sync(&mut server);
+        app.sync(&mut server);
+        if repressed {
+            assert_eq!(app.events.key_states, [Pressed, Released, Pressed]);
+            physical(&mut server, 13, 30, KeyState::Released);
+            keyboard.key(13, 30, 0);
+            ime.sync(&mut server);
+            app.sync(&mut server);
+            assert_eq!(
+                app.events.key_states,
+                [Pressed, Released, Pressed, Released]
+            );
+        } else {
+            assert_eq!(app.events.key_states, [Pressed, Released]);
+            assert!(server.nagi.input_trigger.is_none());
+        }
+        app.events.key_states.clear();
+        app.editor(&mut server);
+        assert_eq!(app.events.entered_keys, Some(vec![]));
+    }
+}
+
+#[test]
+fn independent_keyboards_share_one_logical_press_across_a_grabbed_tap() {
+    use smithay::backend::input::KeyState;
+    use wl_keyboard::KeyState::{Pressed, Released};
+
+    let (mut server, mut app, mut ime) = Server::new();
+    let (_, first) = grabbed_editor(&mut server, &mut app, &mut ime);
+    let second = ime.virtual_keyboard(&ime.bind());
+    first.key(1, 30, 1);
+    second.key(2, 30, 1);
+    second.key(3, 30, 0);
+    ime.sync(&mut server);
+    app.editor(&mut server);
+    assert_eq!(app.events.entered_keys, Some(30u32.to_ne_bytes().to_vec()));
+    physical(&mut server, 4, 30, KeyState::Pressed);
+    physical(&mut server, 5, 30, KeyState::Released);
+    first.key(5, 30, 0); // Consumed press; not the release of key(1).
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.key_states, [Pressed]);
+    first.key(6, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.key_states, [Pressed, Released]);
+    app.editor(&mut server);
+    assert_eq!(app.events.entered_keys, Some(vec![]));
+}
+
+#[test]
+fn grab_end_distinguishes_consumed_keys_from_entered_modifiers() {
+    use smithay::backend::input::KeyState;
+    use wl_keyboard::KeyState::{Pressed, Released};
+
+    let (mut server, mut app, mut ime) = Server::new();
+    let (grab, _) = grabbed_editor(&mut server, &mut app, &mut ime);
+    physical(&mut server, 1, 42, KeyState::Pressed);
+    app.editor(&mut server);
+    assert_eq!(app.events.entered_keys, Some(42u32.to_ne_bytes().to_vec()));
+    assert_ne!(app.events.depressed, 0);
+    physical(&mut server, 2, 42, KeyState::Released);
+    physical(&mut server, 3, 30, KeyState::Pressed);
+    grab.release();
+    ime.sync(&mut server);
+    physical(&mut server, 4, 30, KeyState::Released);
+    physical(&mut server, 5, 31, KeyState::Pressed);
+    physical(&mut server, 6, 31, KeyState::Released);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [42, 31, 31]);
+    assert_eq!(app.events.key_states, [Released, Pressed, Released]);
+    assert_eq!(app.events.depressed, 0);
+    assert!(
+        !server
+            .nagi
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .modifier_state()
+            .shift
+    );
+}
+
+#[test]
+fn suspend_invalidates_echoes_without_a_focus_change() {
+    use smithay::backend::input::KeyState;
+    use wl_keyboard::KeyState::{Pressed, Released};
+
+    let (mut server, mut app, mut ime) = Server::new();
+    let (_, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
+    keyboard.key(1, 31, 1);
+    ime.sync(&mut server);
+    physical(&mut server, 2, 30, KeyState::Pressed);
+    server.nagi.suspend_input();
+    keyboard.key(2, 30, 1);
+    keyboard.key(0, 30, 0);
+    ime.sync(&mut server);
+    app.sync(&mut server);
+    assert_eq!(app.events.keys, [31, 31]);
+    assert_eq!(app.events.key_states, [Pressed, Released]);
+    assert!(server.nagi.input_trigger.is_none());
+}
+
+#[test]
+fn deferred_focus_allows_cleanup_but_no_new_input_to_the_old_layer() {
+    use crate::scene::Target;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use wl_keyboard::KeyState::{Pressed, Released};
+
+    let (mut server, mut app, mut ime) = Server::new();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    let _panel = app.on_demand(&mut server, Layer::Top, "launcher");
+    let layer = server
+        .nagi
+        .scene
+        .layers
+        .mapped()
+        .next()
+        .unwrap()
+        .root()
+        .clone();
+    server.nagi.focus_input_target(
+        Some(Target::Layer(layer)),
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
+    let q = ime.queue.handle();
+    let (method, keyboard) = ime.input_method();
+    method.grab_keyboard(&q, ());
+    keyboard.key(1, 31, 1);
+    ime.bind::<wl_seat::WlSeat>().get_keyboard(&q, ());
+    let surface = ime
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let xdg = ime.bind::<XdgWmBase>().get_xdg_surface(&surface, &q, ());
+    xdg.get_toplevel(&q, ());
+    surface.commit();
+    ime.sync(&mut server);
+    assert!(server.nagi.input_trigger.is_some());
+    // Use one connection to guarantee map -> return ordering within dispatch.
+    surface.attach(Some(&ime.buffer()), 0, 0);
+    surface.commit();
+    keyboard.key(2, 31, 0);
+    keyboard.key(3, 30, 1);
+    ime.connection.flush().unwrap();
+    server.nagi.dispatch_wayland(&mut server.display).unwrap();
+    app.sync(&mut server);
+    ime.sync(&mut server);
+    assert!(server.nagi.focused_window().is_some());
+    assert_eq!(app.events.keys, [31, 31]);
+    assert_eq!(app.events.key_states, [Pressed, Released]);
+    assert_eq!(ime.events.entered_keys, Some(vec![]));
+    assert!(ime.events.keys.is_empty());
+    assert!(server.nagi.input_trigger.is_none());
+}
+
 #[test]
 fn keyboard_removal_after_ungrab_retires_only_authorized_holds() {
     let (mut server, mut app, mut ime) = Server::new();
@@ -1454,12 +1654,7 @@ fn repress_finishes_the_previous_editor_key_before_a_delayed_ime_release() {
     use smithay::backend::input::{KeyState, Keycode};
     use wl_keyboard::KeyState::{Pressed, Released};
     let (mut server, mut app, mut ime) = Server::new();
-    app.bind::<wl_seat::WlSeat>()
-        .get_keyboard(&app.queue.handle(), ());
-    app.editor(&mut server);
-    let (method, keyboard) = ime.input_method();
-    method.grab_keyboard(&ime.queue.handle(), ());
-    ime.sync(&mut server);
+    let (_, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
     let physical = |server: &mut Server, state| {
         server
             .nagi
@@ -1493,12 +1688,7 @@ fn repress_finishes_the_previous_editor_key_before_a_delayed_ime_release() {
 fn physical_and_returned_keys_release_once_in_either_teardown_order() {
     use smithay::backend::input::{KeyState, Keycode};
     let (mut server, mut app, mut ime) = Server::new();
-    app.bind::<wl_seat::WlSeat>()
-        .get_keyboard(&app.queue.handle(), ());
-    app.editor(&mut server);
-    let (method, keyboard) = ime.input_method();
-    let grab = method.grab_keyboard(&ime.queue.handle(), ());
-    ime.sync(&mut server);
+    let (grab, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
     let physical = |server: &mut Server, code: u32, state| {
         server
             .nagi

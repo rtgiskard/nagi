@@ -3,31 +3,22 @@ pub(crate) mod tests;
 
 use crate::{scene::PopupChange, state::Nagi, window::SubsurfaceCount};
 use smithay::{
-    backend::{
-        input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
-        renderer::{buffer_dimensions, utils::with_renderer_surface_state},
-    },
+    backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     desktop::utils::surface_primary_scanout_output,
-    input::keyboard::KeyboardTarget,
     reexports::wayland_server::{
         Client, DisplayHandle,
         protocol::wl_surface::{Request, WlSurface},
     },
-    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Rectangle},
     wayland::{
         compositor::{
             BufferAssignment, Cacheable, Damage, SurfaceAttributes, SurfaceData, with_states,
         },
-        input_method::{
-            InputMethodHandler, InputMethodManagerState, InputMethodSeat, PopupSurface,
-        },
+        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
         presentation::PresentationFeedbackCachedState,
         text_input::{TextInputActivation, TextInputManagerState},
         viewporter::ViewportCachedState,
-        virtual_keyboard::{
-            VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
-            VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent,
-        },
+        virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
 
@@ -272,75 +263,5 @@ impl InputMethodHandler for Nagi {
             .flatten()
             .unwrap_or_default();
         Rectangle::new(mapping.global(Default::default()).to_i32_round(), size)
-    }
-}
-
-impl VirtualKeyboardHandler for Nagi {
-    fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
-        if self.session_lock_active() {
-            return;
-        }
-        // The trusted grab owner can return unhandled keys or synthesize
-        // input. Neither should advance physical XKB, run compositor bindings
-        // or feed back into the grab.
-        let returning = |device: &VirtualKeyboardDevice| {
-            device.client().is_some_and(|client| {
-                self.seat.input_method().keyboard_grab_client().as_ref() == Some(&client)
-            })
-        };
-        let keyboard = self.seat.get_keyboard().expect("keyboard device");
-        match event {
-            InputEvent::Keyboard { event } => {
-                let device = event.device();
-                if !returning(&device)
-                    || !self.ime_keys.as_mut().is_some_and(|keys| {
-                        keys.forward(
-                            device.source(),
-                            event.key_code(),
-                            event.state(),
-                            event.time(),
-                        )
-                    })
-                {
-                    return;
-                }
-                let serial = SERIAL_COUNTER.next_serial();
-                keyboard.input_forward_bypassing_grab(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    event.time(),
-                    false,
-                );
-                if event.state() == KeyState::Pressed {
-                    self.input_trigger = keyboard
-                        .current_focus()
-                        .and_then(|surface| self.scene.owner(&surface))
-                        .map(|target| crate::input::InputTrigger::new(serial, target));
-                }
-            }
-            InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {
-                mods_depressed,
-                mods_latched,
-                mods_locked,
-                group,
-                device,
-            }) if returning(&device) => {
-                // A delayed virtual mask belongs to the client, not to the
-                // physical keyboard used to resolve the next shortcut.
-                if let Some(focus) = keyboard.current_focus() {
-                    self.ime_keys.as_mut().unwrap().modifiers = Some(device.source());
-                    let mut mods = keyboard.modifier_state();
-                    mods.serialized.depressed = mods_depressed;
-                    mods.serialized.latched = mods_latched;
-                    mods.serialized.locked = mods_locked;
-                    mods.serialized.layout_effective = group;
-                    focus.modifiers(&self.seat.clone(), self, mods, SERIAL_COUNTER.next_serial());
-                }
-            }
-            InputEvent::DeviceRemoved { device } => self.release_ime_keys(Some(device.source())),
-            _ => (),
-        }
     }
 }
