@@ -1,3 +1,5 @@
+mod authority;
+
 use crate::{
     protocol::ime::tests::{Events, Peer, Server},
     scene::Target,
@@ -15,7 +17,11 @@ use wayland_protocols::xdg::{
         xdg_activation_token_v1::{self as token, XdgActivationTokenV1},
         xdg_activation_v1::XdgActivationV1,
     },
-    shell::client::{xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_wm_base::XdgWmBase},
+    shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::XdgPositioner,
+        xdg_wm_base::XdgWmBase,
+    },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -24,8 +30,22 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 delegate_noop!(Events: ignore ZwlrLayerShellV1);
 delegate_noop!(Events: ignore XdgPositioner);
-delegate_noop!(Events: ignore XdgPopup);
 delegate_noop!(Events: ignore XdgActivationV1);
+
+impl Dispatch<XdgPopup, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::PopupDone = event {
+            events.popup_done = true;
+        }
+    }
+}
 
 type Grant = std::sync::Arc<std::sync::Mutex<Option<String>>>;
 impl Dispatch<XdgActivationTokenV1, Grant> for Events {
@@ -322,23 +342,7 @@ fn lower_launcher_menu_is_interactive_only_outside_previews() {
     server.nagi.refresh_pointer();
     let root = server.nagi.keyboard_root_surface().unwrap();
     assert_eq!(pointer.current_focus(), Some(root.clone()));
-    let q = app.queue.handle();
-    let shell = app.bind::<XdgWmBase>();
-    let positioner = shell.create_positioner(&q, ());
-    positioner.set_size(128, 64);
-    positioner.set_anchor_rect(0, 0, 128, 64);
-    let menu = app
-        .bind::<wl_compositor::WlCompositor>()
-        .create_surface(&q, ());
-    let xdg = shell.get_xdg_surface(&menu, &q, ());
-    let role = xdg.get_popup(None, &positioner, &q, ());
-    panel.get_popup(&role);
-    role.grab(&app.bind(), app.events.key_press.unwrap());
-    menu.commit();
-    app.sync(&mut server);
-    menu.attach(Some(&app.buffer()), 0, 0);
-    menu.commit();
-    app.sync(&mut server);
+    let role = grab_menu(&mut app, &mut server, &panel);
     let popup = server
         .nagi
         .seat
@@ -383,12 +387,87 @@ fn lower_launcher_menu_is_interactive_only_outside_previews() {
     assert!(server.nagi.scene.hit((15., 15.).into()).is_some());
 }
 
+fn grab_menu(app: &mut Peer, server: &mut Server, panel: &ZwlrLayerSurfaceV1) -> XdgPopup {
+    let q = app.queue.handle();
+    let shell = app.bind::<XdgWmBase>();
+    let positioner = shell.create_positioner(&q, ());
+    positioner.set_size(128, 64);
+    positioner.set_anchor_rect(0, 0, 128, 64);
+    let menu = app
+        .bind::<wl_compositor::WlCompositor>()
+        .create_surface(&q, ());
+    let xdg = shell.get_xdg_surface(&menu, &q, ());
+    let role = xdg.get_popup(None, &positioner, &q, ());
+    panel.get_popup(&role);
+    app.events.popup_done = false;
+    role.grab(&app.bind(), app.events.press_serial.unwrap());
+    menu.commit();
+    app.sync(server);
+    if !app.events.popup_done {
+        menu.attach(Some(&app.buffer()), 0, 0);
+        menu.commit();
+        app.sync(server);
+    }
+    role
+}
+
+fn activation_token(
+    app: &mut Peer,
+    server: &mut Server,
+    surface: &wl_surface::WlSurface,
+) -> String {
+    let activation = app.bind::<XdgActivationV1>();
+    let grant = Grant::default();
+    let token = activation.get_activation_token(&app.queue.handle(), grant.clone());
+    token.set_serial(app.events.press_serial.unwrap(), &app.bind());
+    token.set_surface(surface);
+    token.commit();
+    app.sync(server);
+    grant.lock().unwrap().take().unwrap()
+}
+
+#[test]
+fn overview_press_revokes_launcher_grants_even_without_a_client_hit() {
+    use smithay::backend::input::ButtonState;
+    let (mut server, mut app, _) = Server::new();
+    server.nagi.seat.add_touch();
+    let editor = app.editor(&mut server);
+    let (surface, _) = launcher(&mut server, &mut app);
+    let activation = app.bind::<XdgActivationV1>();
+    let now = InputTime::now();
+    let outside = (10., 10.).into();
+    server.nagi.pointer_absolute(now, outside);
+    assert!(server.nagi.scene.hit(outside).is_none());
+    for touch in [false, true] {
+        tap(&mut server, 30);
+        app.sync(&mut server);
+        let token = if touch {
+            server.nagi.touch_down(1, 0, outside, now);
+            activation_token(&mut app, &mut server, &surface)
+        } else {
+            let token = activation_token(&mut app, &mut server, &surface);
+            server.nagi.pointer_button(0x111, ButtonState::Pressed, now);
+            token
+        };
+        activation.activate(token, &editor);
+        app.sync(&mut server);
+        assert!(server.nagi.scene.overview.open());
+        assert!(matches!(server.nagi.keyboard_root, Some(Target::Layer(_))));
+        if !touch {
+            server
+                .nagi
+                .pointer_button(0x111, ButtonState::Released, now);
+        }
+    }
+}
+
 #[test]
 fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
     for remote in [false, true] {
         let (mut server, mut app, _) = Server::new();
         let editor = app.editor(&mut server);
         let original = server.nagi.keyboard_root_surface().unwrap();
+        let blocker = remote.then(|| app.on_demand(&mut server, Layer::Overlay, "bar"));
         if remote {
             let other = Output::new("other".into(), server.output.physical_properties());
             other.change_current_state(
@@ -404,19 +483,32 @@ fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
         }
         let (surface, _panel) = launcher(&mut server, &mut app);
         let activation = app.bind::<XdgActivationV1>();
-        let grant = Grant::default();
+        if let Some((bar, role)) = blocker {
+            tap(&mut server, 30);
+            app.sync(&mut server);
+            let token = activation_token(&mut app, &mut server, &surface);
+            let output = server.nagi.scene.output().cloned();
+            let focus = server.nagi.keyboard_root_surface();
+            role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            bar.commit();
+            activation.activate(token.clone(), &editor);
+            app.sync(&mut server);
+            assert_eq!(server.nagi.scene.output(), output.as_ref());
+            assert_eq!(server.nagi.keyboard_root_surface(), focus);
+            assert!(server.nagi.scene.overview.open());
+            role.destroy();
+            activation.activate(token, &editor);
+            app.sync(&mut server);
+            assert!(server.nagi.scene.overview.open());
+        }
         for stale in [true, false] {
             tap(&mut server, 30);
             app.sync(&mut server);
-            let token = activation.get_activation_token(&app.queue.handle(), grant.clone());
-            token.set_serial(app.events.key_press.unwrap(), &app.bind());
-            token.set_surface(&surface);
-            token.commit();
-            app.sync(&mut server);
+            let token = activation_token(&mut app, &mut server, &surface);
             if stale {
                 tap(&mut server, 31);
             }
-            activation.activate(grant.lock().unwrap().take().unwrap(), &editor);
+            activation.activate(token, &editor);
             app.sync(&mut server);
             if stale {
                 assert!(server.nagi.scene.overview.open());

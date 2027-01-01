@@ -84,7 +84,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
                     state.scene.invalidate_surface_input();
                     state.invalidate_pointer();
                 }
-                state.refresh_layer_input();
+                state.refresh_keyboard_root(smithay::utils::SERIAL_COUNTER.next_serial());
             }
             if change.redraw {
                 state.request_output_redraw(output);

@@ -528,6 +528,7 @@ impl Nagi {
             time,
         };
         if event.state == ButtonState::Pressed {
+            self.input_trigger = None;
             self.settle_overview_swipe();
         }
         if self.scene.overview.open()

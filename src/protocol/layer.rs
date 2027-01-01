@@ -112,18 +112,6 @@ impl Nagi {
             self.invalidate_pointer();
             self.request_output_redraw(output);
         }
-        self.refresh_layer_input();
-    }
-
-    pub(crate) fn refresh_layer_input(&mut self) {
-        if let Some(InputTrigger::Client {
-            target: Target::Layer(root),
-            ..
-        }) = &self.input_trigger
-            && self.scene.layer_input(root).is_none()
-        {
-            self.input_trigger = None;
-        }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
     }
 }

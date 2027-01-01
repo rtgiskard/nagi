@@ -628,6 +628,16 @@ impl Nagi {
     }
 
     pub(crate) fn focus_window_by_id(&mut self, id: WindowId) -> bool {
+        self.select_window(id, false)
+    }
+
+    pub(crate) fn activate_window_by_id(&mut self, id: WindowId) {
+        if self.select_window(id, true) {
+            self.set_overview(Some(false));
+        }
+    }
+
+    fn select_window(&mut self, id: WindowId, require_keyboard: bool) -> bool {
         if self
             .popup_grab
             .as_ref()
@@ -639,6 +649,10 @@ impl Nagi {
         if let Some(output) = self.scene.layout.output_for_window(id)
             && self.scene.layout.active_output() != Some(output)
         {
+            // Reject a blocked handoff before changing either desktop's selection.
+            if require_keyboard && self.scene.exclusive_layer_on(output).is_some() {
+                return false;
+            }
             return self.focus_other_output(&output.clone(), |layout| {
                 layout.focus_window(id) || layout.focus_hidden_window(id)
             });

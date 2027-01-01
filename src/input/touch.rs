@@ -215,6 +215,9 @@ impl Nagi {
                 None
             }
         } else if first || self.popup_grab.is_some() {
+            if first {
+                self.input_trigger = None;
+            }
             let hit = self.scene.hit(location);
             if self.dismiss_outside_popup(hit.as_ref().map(|h| &h.surface), event.serial, time) {
                 return;
@@ -538,6 +541,27 @@ mod tests {
         let mapping = server.nagi.scene.surface_mapping(&root).unwrap();
         let point = mapping.global((24., 24.).into());
         server.nagi.touch_down(1, slot, point, InputTime::now());
+    }
+
+    #[test]
+    fn empty_first_contact_revokes_the_previous_press_without_retargeting() {
+        let (mut server, mut app, root) = touch_editor();
+        press(&mut server, 0);
+        server.nagi.touch_up(0, InputTime::now());
+        server.nagi.finish_touch_frame();
+        let empty = app
+            .bind::<WlCompositor>()
+            .create_region(&app.queue.handle(), ());
+        root.set_input_region(Some(&empty));
+        root.commit();
+        app.sync(&mut server);
+        assert!(server.nagi.input_trigger.is_some());
+        let editor = server.nagi.keyboard_root_surface().unwrap();
+        press(&mut server, 1);
+        assert!(server.nagi.input_trigger.is_none());
+        assert_eq!(server.nagi.keyboard_root_surface(), Some(editor));
+        app.sync(&mut server);
+        assert_eq!(app.events.touch, [Down, Up, Frame]);
     }
 
     #[test]

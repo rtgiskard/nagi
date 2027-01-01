@@ -981,9 +981,7 @@ impl Nagi {
                     .scanout
                     .as_ref()
                     .map_or(period, |scanout| scanout.presentation_delay(period));
-            if self.scene.advance(at) {
-                self.invalidate_pointer();
-            }
+            self.advance_animations(at);
         }
     }
 

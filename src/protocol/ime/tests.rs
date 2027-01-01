@@ -59,7 +59,9 @@ pub(crate) struct Events {
     pub(crate) frames: usize,
     pub(crate) toplevels: Vec<wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1>,
     pub(crate) keys: Vec<u32>,
-    pub(crate) key_press: Option<u32>,
+    pub(crate) press_serial: Option<u32>,
+    pub(crate) popup_done: bool,
+    pub(crate) button_releases: usize,
     key_states: Vec<wl_keyboard::KeyState>,
     pub(crate) entered_keys: Option<Vec<u8>>,
     pub(crate) depressed: u32,
@@ -216,7 +218,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
             } => {
                 let state = state.into_result().unwrap();
                 if state == wl_keyboard::KeyState::Pressed {
-                    s.key_press = Some(serial);
+                    s.press_serial = Some(serial);
                 }
                 s.keys.push(key);
                 s.key_states.push(state);
@@ -419,8 +421,7 @@ impl Server {
 
     pub(crate) fn settle_motion(&mut self) {
         self.nagi
-            .scene
-            .advance(Instant::now() + Duration::from_secs(1));
+            .advance_animations(Instant::now() + Duration::from_secs(1));
     }
 
     pub(crate) fn dispatch_tick(&mut self) {

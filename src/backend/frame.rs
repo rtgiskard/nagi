@@ -3,10 +3,24 @@ use std::time::Instant;
 use smithay::{
     backend::renderer::damage::OutputDamageTracker,
     output::Output,
-    utils::{Clock, Monotonic},
+    utils::{Clock, Monotonic, SERIAL_COUNTER},
 };
 
 use crate::state::Nagi;
+
+impl Nagi {
+    pub(crate) fn advance_animations(&mut self, at: Instant) {
+        let overview = self.scene.overview.visible();
+        if self.scene.advance(at) {
+            self.invalidate_pointer();
+            // Panels can accept presses until the last frame of overview,
+            // when fullscreen starts hiding them again.
+            if overview && !self.scene.overview.visible() {
+                self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+}
 
 pub(super) struct WinitFrame {
     damage: OutputDamageTracker,
@@ -37,9 +51,7 @@ impl WinitFrame {
 
     pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) -> crate::Result<()> {
         let started = Instant::now();
-        if state.scene.advance(started + state.scene.period()) {
-            state.invalidate_pointer();
-        }
+        state.advance_animations(started + state.scene.period());
         let locked = state.session_lock_active();
         let request = state.session_lock.frame_request(output);
         let lock_surface = state.session_lock.surface_for(output);

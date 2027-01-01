@@ -523,7 +523,12 @@ impl Scene {
     }
 
     pub(crate) fn exclusive_layer(&self) -> Option<&WlSurface> {
-        self.panels(true)
+        self.exclusive_layer_on(self.outputs.active.as_ref()?)
+    }
+
+    pub(crate) fn exclusive_layer_on(&self, id: &super::OutputId) -> Option<&WlSurface> {
+        let output = &self.outputs.states.iter().find(|s| &s.id == id)?.output;
+        self.panels_for(output, true)
             .find(|p| p.state.unwrap().keyboard_interactivity == KeyboardInteractivity::Exclusive)
             .map(Panel::root)
     }

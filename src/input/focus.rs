@@ -1,3 +1,4 @@
+use super::InputTrigger;
 use crate::{scene::Target, state::Nagi, window::WindowId};
 use smithay::{
     input::SeatHandler, reexports::wayland_server::protocol::wl_surface::WlSurface, utils::Serial,
@@ -57,8 +58,16 @@ impl Nagi {
             self.set_keyboard_root(None, serial);
             return;
         }
-        // A non-focusable panel can own a menu grab without changing the
-        // keyboard root. Fullscreen can hide it while keeping the same window.
+        // A panel can lose input while the keyboard stays on the same window.
+        // Neither its press serial nor its menu may survive that transition.
+        if let Some(InputTrigger::Client {
+            target: Target::Layer(root),
+            ..
+        }) = &self.input_trigger
+            && self.scene.layer_input(root).is_none()
+        {
+            self.input_trigger = None;
+        }
         if let Some(root) = self
             .popup_grab
             .as_ref()
