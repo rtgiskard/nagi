@@ -42,10 +42,11 @@ Examples:
 Options:
   --json       Print machine-readable JSON
   --wrap       Wrap focus-window up/down at the edge
+  --           Treat the final argument as a literal, even if it starts with --
 
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
 ID: positive decimal window ID from query windows.
-INDEX: one-based workspace number from query workspaces or the next empty workspace.
+INDEX: one-based 32-bit workspace number from query workspaces or the next empty workspace.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
 
@@ -85,36 +86,35 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
             if name == "quit" {
                 return Err(invalid());
             }
-            let arg_value = args.next();
-            let arg = match arg_value.as_deref() {
-                Some(v) if v == "--json" => {
-                    json_out = true;
-                    None
-                }
-                Some(v) => Some(v.to_str().ok_or_else(invalid)?),
-                None => None,
-            };
-            let mut second = None;
+            let mut values = [None, None];
+            let mut count = 0;
             let mut wrap = None;
             while let Some(option) = args.next() {
-                match option.to_str().ok_or_else(invalid)? {
-                    "--wrap" if wrap.is_none() => wrap = Some(true),
-                    "--json" if !json_out => json_out = true,
-                    "--" if name == "tag" && second.is_none() => {
-                        second = Some(args.next().ok_or_else(invalid)?);
+                let option = match option.to_str().ok_or_else(invalid)? {
+                    "--wrap" if wrap.is_none() => {
+                        wrap = Some(true);
+                        continue;
+                    }
+                    "--json" if !json_out => {
+                        json_out = true;
+                        continue;
+                    }
+                    "--" => {
+                        let literal = args.next().ok_or_else(invalid)?;
                         if args.next().is_some() {
                             return Err(invalid());
                         }
+                        literal
                     }
-                    value if !value.starts_with("--") && second.is_none() => second = Some(option),
+                    value if !value.starts_with("--") => option,
                     _ => return Err(invalid()),
-                }
+                };
+                *values.get_mut(count).ok_or_else(invalid)? =
+                    Some(option.into_string().map_err(|_| invalid())?);
+                count += 1;
             }
-            let second = second
-                .as_deref()
-                .map(|s| s.to_str().ok_or_else(invalid))
-                .transpose()?;
-            let action = Operation::parse(name, arg, second, wrap).ok_or_else(invalid)?;
+            let action = Operation::parse(name, values[0].as_deref(), values[1].as_deref(), wrap)
+                .ok_or_else(invalid)?;
             print_control(action, json_out)
         }
         Some(name @ ("reload" | "quit")) => {
@@ -132,7 +132,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         }
         Some("event-stream") => {
             for arg in args {
-                if arg != "--json" {
+                if json_out || arg != "--json" {
                     return Err(invalid());
                 }
                 json_out = true;
@@ -145,7 +145,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 .and_then(|v| v.into_string().ok())
                 .ok_or_else(invalid)?;
             for arg in args {
-                if arg != "--json" {
+                if json_out || arg != "--json" {
                     return Err(invalid());
                 }
                 json_out = true;
@@ -202,16 +202,13 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
 fn print_control(action: Operation, json_out: bool) -> Result<()> {
     use crate::protocol::nagi_shell::client::nagi_control_v1::Status;
     let status = control::send(action)?;
-    let mut value = json!({"applied":status==Status::Applied});
-    if json_out {
-        value["status"] = match status {
-            Status::Applied => "applied",
-            Status::NotApplied => "not_applied",
-            Status::Rejected => "rejected",
-            Status::NotFound => "not_found",
-        }
-        .into();
-    }
+    let label = match status {
+        Status::Applied => "applied",
+        Status::NotApplied => "not_applied",
+        Status::Rejected => "rejected",
+        Status::NotFound => "not_found",
+    };
+    let value = json!({"applied":status==Status::Applied,"status":label});
     print_response(&value, json_out)
 }
 

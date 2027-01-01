@@ -222,7 +222,7 @@ fn request(action: Operation) -> Option<Request<'static>> {
 }
 
 pub(super) fn send(action: Operation) -> Result<Status> {
-    let request = request(action).ok_or("action is not supported by Wayland")?;
+    let request = request(action).ok_or_else(super::invalid)?;
     let (mut client, mut queue) = Client::connect(Capability::Control, None)?;
     let control = client.shell().control(&queue.handle(), ());
     // Never retry an unacknowledged action: it may already have taken effect.
