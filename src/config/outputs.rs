@@ -6,6 +6,17 @@ use smithay::utils::Transform;
 
 use super::decode::{Decoder, Setting, duplicate, error};
 
+const TRANSFORMS: &[(&str, Transform)] = &[
+    ("normal", Transform::Normal),
+    ("90", Transform::_90),
+    ("180", Transform::_180),
+    ("270", Transform::_270),
+    ("flipped", Transform::Flipped),
+    ("flipped-90", Transform::Flipped90),
+    ("flipped-180", Transform::Flipped180),
+    ("flipped-270", Transform::Flipped270),
+];
+
 pub(super) fn output_name(name: &str) -> Result<&str, &'static str> {
     if name.is_empty() || name.trim() != name {
         Err("expected a connector or monitor name without surrounding whitespace")
@@ -61,7 +72,7 @@ pub(crate) struct Rule {
     pub off: bool,
     pub mode: Option<Mode>,
     scale: Option<f64>,
-    pub transform: OutputTransform,
+    pub transform: Transform,
     pub position: Option<Position>,
     pub variable_refresh_rate: bool,
 }
@@ -83,9 +94,7 @@ impl Rule {
                 }
                 "mode" => rule.mode = Some(setting.parse()?),
                 "scale" => rule.scale = Some(setting.number(0.1..=10.0)?),
-                "transform" => {
-                    rule.transform = OutputTransform(setting.choice(OutputTransform::VALUES)?)
-                }
+                "transform" => rule.transform = setting.choice(TRANSFORMS)?,
                 "position" => rule.position = Some(Position::decode(setting)?),
                 "variable-refresh-rate" => rule.variable_refresh_rate = setting.flag()?,
                 _ => return Err(setting.unknown()),
@@ -154,22 +163,6 @@ impl Position {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OutputTransform(pub Transform);
-
-impl OutputTransform {
-    const VALUES: &'static [(&'static str, Transform)] = &[
-        ("normal", Transform::Normal),
-        ("90", Transform::_90),
-        ("180", Transform::_180),
-        ("270", Transform::_270),
-        ("flipped", Transform::Flipped),
-        ("flipped-90", Transform::Flipped90),
-        ("flipped-180", Transform::Flipped180),
-        ("flipped-270", Transform::Flipped270),
-    ];
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mode {
     pub size: (u16, u16),
@@ -234,7 +227,7 @@ mod tests {
         assert_eq!(first.name, "DEL Wide Panel 42");
         assert_eq!(first.mode.unwrap().refresh_mhz, Some(59940));
         assert_eq!(first.scale(), 160.0 / 120.0);
-        assert_eq!(first.transform.0, Transform::Flipped90);
+        assert_eq!(first.transform, Transform::Flipped90);
         assert_eq!(first.position, Some(Position { x: -1200, y: 400 }));
         assert!(first.variable_refresh_rate);
         assert_eq!(rules[1].mode.unwrap().refresh_mhz, None);
@@ -258,7 +251,7 @@ mod tests {
         };
         assert_eq!(first.name, "DP-1");
         assert_eq!(first.position, Some(Position { x: -16, y: 0 }));
-        assert_eq!(first.transform.0, Transform::Flipped90);
+        assert_eq!(first.transform, Transform::Flipped90);
         assert_eq!(first.scale(), 0.1);
         assert_eq!(second.name, "eDP-1");
         assert_eq!(second.scale(), 10.0);

@@ -550,8 +550,8 @@ fn shadow_offset(setting: Setting<'_>) -> Result<[f32; 2]> {
 
 #[derive(Debug, Default, PartialEq)]
 struct Selector {
-    app_id: Option<Box<Pattern>>,
-    title: Option<Box<Pattern>>,
+    app_id: Option<Pattern>,
+    title: Option<Pattern>,
     floating: Option<bool>,
     tag: Option<Tag>,
 }

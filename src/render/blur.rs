@@ -63,7 +63,6 @@ pub(super) struct Layers<'a> {
     pixels: i64,
     xray_pixels: i64,
     xray_count: usize,
-    xray: bool,
 }
 
 impl<'a> Layers<'a> {
@@ -75,7 +74,6 @@ impl<'a> Layers<'a> {
             pixels: 0,
             xray_pixels: 0,
             xray_count: 0,
-            xray: false,
         }
     }
 
@@ -125,7 +123,7 @@ impl<'a> Layers<'a> {
     }
 
     pub(super) fn finish(self, elements: &mut [FrameElement], start: usize, color: [f32; 4]) {
-        if !self.xray {
+        if self.xray_count == 0 {
             return;
         }
         let background = Backdrop::new(elements, start, self.scale, color);
@@ -216,7 +214,6 @@ impl<'a> Layers<'a> {
             self.xray_count += 1;
         }
         self.count += 1;
-        self.xray |= policy.xray;
         Some(effect)
     }
 }

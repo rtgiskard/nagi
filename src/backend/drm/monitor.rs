@@ -484,7 +484,7 @@ pub(super) fn candidates(
             name,
             variable_refresh_rate: rule.variable_refresh_rate,
             scale: rule.scale(),
-            transform: rule.transform.0,
+            transform: rule.transform,
             position: rule.position.unwrap_or_default(),
             auto_position: rule.position.is_none(),
             size: info.size().unwrap_or_default(),

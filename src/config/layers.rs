@@ -221,7 +221,7 @@ impl LayerRule {
 
 #[derive(Debug, Default, PartialEq)]
 struct Selector {
-    namespace: Option<Box<Pattern>>,
+    namespace: Option<Pattern>,
     layer: Option<Layer>,
 }
 

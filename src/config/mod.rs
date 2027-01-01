@@ -54,7 +54,7 @@ impl PartialEq for Pattern {
 }
 
 impl Pattern {
-    fn compile(entry: &kdl::KdlEntry) -> miette::Result<Box<Self>> {
+    fn compile(entry: &kdl::KdlEntry) -> miette::Result<Self> {
         let source = string(entry)?;
         // Build only the forward DFA. Matching needs no captures, scratch cache or allocation.
         const LIMIT: usize = 4 * 1024 * 1024;
@@ -69,10 +69,10 @@ impl Pattern {
             .build(source)
             .into_diagnostic()
             .map_err(|err| error(entry.span(), format!("invalid regular expression: {err:#}")))?;
-        Ok(Box::new(Self {
+        Ok(Self {
             source: source.into(),
             dfa,
-        }))
+        })
     }
 
     fn matches(&self, value: Option<&str>) -> bool {
