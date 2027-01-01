@@ -13,11 +13,14 @@ bindings from the same XML revision with `wayland-scanner`.
 
 Bind `nagi_shell_v1` at version 2 on the normal Wayland display connection.
 The root first sends `capabilities` and then an initial `done`; this initial
-barrier never contains desktop objects. A root advertises `desktop` when a
-full desktop stream is available, but desktop publication starts only after
-an explicit `subscribe_desktop` request. That request is followed by the
-initial desktop snapshot and its own `done`. Other extensions do not require
-a desktop subscription. Capacity advertised at bind is not a reservation.
+barrier never contains desktop objects. The root always advertises `desktop`;
+this means that the subscription can be requested, not that a slot is reserved. Desktop and
+inspection subscriptions are mutually exclusive on one root and share a pool
+of 16 slots. `subscribe_desktop` starts the full desktop snapshot and its own
+`done`; `subscribe_inspection` enables snapshot change notifications. A full pool is reported by the root event
+`subscription_failed()` (with no `done`); the root remains usable, and the
+client may retry after a slot is released. Other extensions do not require a
+subscription.
 Build both endpoints from the same XML: unreleased revisions of version 2
 may have incompatible request layouts.
 
@@ -29,7 +32,7 @@ may have incompatible request layouts.
 |`nagi_toplevel_v1` |`desktop` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
 |`nagi_overview_v1` |`overview` |Observe overview state.
 |`nagi_control_v1` |`control` |Send typed actions and receive a result for each request.
-|`nagi_inspect_v1` |`inspection` |Request one detailed workspace and window snapshot with `inspect`.
+|`nagi_inspect_v1` |`inspection` |Request detailed snapshots with `inspect`; use its watch notifications to follow changes without a desktop stream.
 |`nagi_diagnostics_v1` |`diagnostics` |Query DRM outputs and presentation state or sample frame statistics. Direct sessions only.
 |===
 
@@ -75,7 +78,7 @@ referencing them and sends initial properties, membership, selection and focus
 before the desktop subscription’s first `done(serial)`. Publish the model only at `done`. Later batches
 carry changes, not a fresh object list. A batch can have no core property
 changes, for example when only inspection data changed. The serial counts
-batches on this root starting at one; it is not a request acknowledgement.
+batches on this root starting at one and skips zero on wrap; it is not a request acknowledgement.
 
 Use live Wayland objects for links within a subscription. A workspace or
 toplevel also has an immutable decimal identifier scoped to the session. These
@@ -142,9 +145,9 @@ an action on timeout: it may already have taken effect.
 
 === Choosing a control request
 
-* `focus_window` navigates by direction, urgency or focus history. Use
-  `activate_toplevel` or `close_toplevel` with a decimal window ID to target
-  a specific window. `close_focused` acts on the current focus.
+* `focus_window` navigates by direction, urgency or focus history. Use `activate_toplevel` or `close_toplevel` with a decimal window ID to target
+  a specific window. `close_selected` acts on the current selection; focus and
+  selection are distinct, so the selected window need not own keyboard focus.
 * `move_selection` moves a window vertically or a column horizontally.
   `set_column_display`, `set_mode`, `resize` and `tag` change the selection
   without requiring a window ID.
@@ -165,10 +168,15 @@ an action on timeout: it may already have taken effect.
 
 == Detailed snapshots
 
-An `inspect` request creates a one-shot `nagi_inspect_v1` object. Each
-`workspace(identifier, index, output, active)` starts a group of windows in
-layout order. Its connector name or null applies to every window in the group.
+An `inspect(scope, new_id)` request creates a one-shot `nagi_inspect_v1` object.
+`scope` is the root enum `Desktop`, `Workspaces` or `FocusedWindow`. `Desktop`
+returns the complete snapshot; `Workspaces` returns workspace and selection
+records without window details; `FocusedWindow` returns only the focused window
+and its containing workspace, including the actual window count (or no group
+when there is no focused window). Each `workspace(identifier, index, output,
+active)` starts a group of windows in layout order. Its connector name or null applies to every window in the group.
 `selection` ends the group with the window count and selected window ID or null.
+The selection can name a window omitted by the requested scope.
 No live proxy is needed to interpret a row. The snapshot adds tile and target
 geometry, column display
 mode, ordered tags and effective appearance to the core desktop facts.
@@ -182,9 +190,14 @@ link:10_desktop.adoc#_focus_and_selection[the query fields] for how the CLI
 represents these values.
 
 Publish only on the inspection's own `done`. Its serial counts inspections on
-this root, not shell batches. If the snapshot exceeds 4096 workspace and
-toplevel rows combined, `failed` invalidates all rows received so far. Destroy
-the inspection after either outcome; request another for a fresh view.
+this root, not shell batches; serials start at one and skip zero. Inspection
+watch sends one initial `inspection_changed()` and later notifications for
+invalidations, independently of `done`; the initial notification has no root
+`done`. Coalesce notifications until the next `inspect` request of any scope;
+that request acknowledges the prior notification. If the
+requested projection exceeds 4096 workspace and toplevel rows combined, `failed`
+invalidates all rows received so far. Destroy the inspection after either
+outcome; request another for a fresh view.
 
 == How `nagi msg` uses the protocol
 
@@ -195,9 +208,8 @@ server-side CLI parser is involved.
 
 * `query windows`, `query workspaces` and `query focused-window` request an
   inspection and print the requested part of the completed snapshot.
-* `event-stream` requires both `inspection` and `desktop`. It starts with
-  the same inspection, then requests fresh snapshots on shell batches. Batches
-  arriving during a request can coalesce into one refresh. The CLI skips
+* `event-stream` subscribes to inspection changes and requests a desktop
+  snapshot on each notification, including the first. The CLI skips
   consecutive identical snapshots. Each link:10_desktop.adoc#event-stream[output record]
   replaces the previous snapshot; it is not a delta or a replay of actions.
 * Every `action` sends one typed control request and waits for its matching
@@ -218,17 +230,17 @@ nagi still applies desktop policy to requests: for example, session lock blocks
 control actions except `reload`. Disconnecting releases the client's protocol resources and
 cancels its outstanding measurement.
 
-Each Wayland connection can bind one live root. At bind time nagi advertises
-whether desktop capacity exists; the capacity is 16 simultaneous desktop
-streams and 24 roots total. A root without a desktop stream still receives
-the capability event and initial `done`, and can use its advertised
-extensions. `subscribe_desktop` consumes a desktop slot and starts the full
-initial snapshot; if no slot is available it fails with
-`subscription_limit`. Unsubscribed roots receive only requested extension traffic and its barriers. A one-shot query can therefore
-succeed when a new `event-stream` cannot start. Root errors are
-`unsupported_version`, `subscription_limit`, `duplicate_extension`,
-`unsupported_extension` and `inactive_subscription`; clients should treat
-these as protocol errors rather than action results.
+Each Wayland connection can bind one live root. The capacity is 16 shared
+desktop-or-inspection subscriptions and 24 roots total. Every root receives
+the `desktop` capability and initial `done`. `subscribe_desktop` and
+`subscribe_inspection` are mutually exclusive; when all 16 slots are used,
+the root emits nonfatal `subscription_failed()` and no `done`, so the client
+may retry. A root without a subscription can still use its advertised
+extensions and one-shot inspection requests. Root errors are
+`unsupported_version`, `subscription_limit` (root limit), `invalid_scope`,
+`duplicate_extension`, `unsupported_extension` and
+`inactive_subscription`; subscription exhaustion is an event, not an action
+result.
 
 Destroy workspace and toplevel proxies promptly after `removed`. nagi
 disconnects a client that accumulates more than 4096 such retired objects

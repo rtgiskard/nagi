@@ -334,7 +334,6 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 |`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
 |`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window. Only `tag toggle transparent` has a default shortcut.
 |`tag clear` |Remove all its labels.
-|`quit` |End the session. IPC requests are blocked while locked or during a popup grab.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces and outputs.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
 |`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
@@ -428,9 +427,12 @@ target use the active output. Only direct sessions expose
 link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
 All commands use the same link:92_nagi_wayland_protocol.adoc[Wayland protocol].
 Use `nagi msg --help` for syntax and add `--json` for machine-readable output.
-JSON action results always use `applied` and a snake_case `status`; scripts
-can distinguish `applied`, `not_applied`, `not_found` and `rejected`. The
-`reload` and `quit` commands accept `--json` and return the same result shape.
+Text and JSON action results always use `applied` and a snake_case `status`; scripts
+can distinguish `applied`, `not_applied`, `not_found` and `rejected`. For
+example, targeting a connector that no longer exists returns
+`{"applied":false,"status":"not_found"}`. The `reload` and `quit` commands
+accept `--json` and return the same result shape; `quit` is a CLI command,
+not an `action` subcommand.
 Workspace records expose a stable numeric `id`. Each window carries that
 identifier as `workspace_id` alongside the mutable `workspace` index.
 
@@ -438,7 +440,9 @@ identifier as `workspace_id` alongside the mutable `workspace` index.
 
 `focused_window` is `null` on an empty workspace or while the overview or a
 layer surface holds keyboard focus. Each workspace still reports its own
-`selected_window_id`.
+`selected_window_id`: selection is the compositor's remembered target for
+navigation and actions, while focus is the surface currently receiving
+keyboard input. `close-window` targets the selection, not necessarily the keyboard focus.
 Only the active workspace, occupied workspaces and the optional leading empty
 workspace are listed.
 
@@ -485,14 +489,14 @@ To select a window from a panel, pass its current session ID to
 `nagi msg action focus-window ID --json`. This uses the typed
 `nagi_control_v1` request on the nagi Wayland socket. nagi switches directly to
 the window's workspace and raises it if floating. An ID that is no longer
-mapped returns `{"applied":false}` without changing focus. Use IDs from
+mapped returns `{"applied":false,"status":"not_found"}` without changing focus. Use IDs from
 the current session, not workspace positions or application names.
 
 [[event-stream]]
 === Following desktop changes
 
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
-an explicit desktop subscription's initial snapshot. The output is a full
+the snapshot requested after the initial inspection notification. The output is a full
 snapshot on every line, never a delta or action replay. Each subsequent line
 replaces it with the current
 `windows` and `workspaces` together. The CLI skips snapshots identical to the
@@ -503,9 +507,10 @@ can be combined; do not count lines to infer individual actions. Omit
 `--json` for human-readable output.
 
 Each inspection is bounded to at most 4096 workspace and toplevel rows.
-The stream requires a full desktop subscription. At most 16 desktop streams
-and 24 roots can exist at once. When all desktop streams are in use, one-shot
-queries and actions can still use
+The stream uses an inspection subscription. Desktop and inspection
+subscriptions share 16 slots, and at most 24 roots can exist at once. A full
+slot pool emits a nonfatal subscription failure; retry after a slot is freed.
+When all slots are in use, one-shot queries and actions can still use
 link:92_nagi_wayland_protocol.adoc#_security_and_resource_limits[additional connections].
 Reconnect to get the current state; there is no event history to replay.
 
