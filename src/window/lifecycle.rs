@@ -686,7 +686,7 @@ impl Nagi {
         select: impl FnOnce(&mut crate::layout::LayoutState) -> bool,
     ) -> bool {
         let previous = self.scene.layout.focused_window();
-        let view = self.scene.view_x();
+        let view = self.scene.layout.view_x();
         if !select(&mut self.scene.layout) {
             return false;
         }

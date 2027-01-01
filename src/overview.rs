@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::{
+    animation::Motion,
     config::layout::{AnimationCurve, LayoutConfig},
     layout::WorkspaceId,
     state::Nagi,
@@ -21,23 +22,6 @@ pub(crate) struct Drag {
     pub scale: f64,
 }
 
-struct Transition {
-    start: Instant,
-    duration: Duration,
-    curve: AnimationCurve,
-    from: f64,
-}
-
-impl Transition {
-    fn sample(&self, now: Instant, to: f64) -> Option<f64> {
-        let elapsed = now.saturating_duration_since(self.start);
-        (elapsed < self.duration).then(|| {
-            let t = self.curve.sample(elapsed.div_duration_f64(self.duration));
-            self.from + (to - self.from) * t
-        })
-    }
-}
-
 // Input ownership changes immediately. Presentation can still be returning to
 // the desktop or be controlled continuously by a four-finger swipe.
 #[derive(Default)]
@@ -49,9 +33,12 @@ pub(crate) struct Overview {
     pub launcher: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     open: bool,
     progress: f64,
-    zooming: Option<Transition>,
-    switching: Option<Transition>,
+    zooming: Option<Motion>,
+    switching: Option<Motion>,
     swipe_origin: Option<bool>,
+    zoom_velocity: f64,
+    switch_velocity: f64,
+    swipe_last: Option<u64>,
 }
 
 impl Overview {
@@ -77,6 +64,7 @@ impl Overview {
 
     fn transition(&mut self, open: bool, options: &LayoutConfig) {
         self.swipe_origin = None;
+        self.swipe_last = None;
         self.open = open;
         if !open {
             self.launcher = None;
@@ -90,13 +78,16 @@ impl Overview {
                 self.reset();
             }
         } else {
-            self.zooming = Some(Transition {
-                start: Instant::now(),
-                duration: Duration::from_millis(options.animation_duration_ms.into())
-                    .mul_f64(distance),
-                from: self.progress,
-                curve: options.animation_curve,
-            });
+            let now = Instant::now();
+            let velocity = self.zoom_velocity;
+            self.zooming = Some(Motion::new(
+                now,
+                Duration::from_millis(options.animation_duration_ms.into()).mul_f64(distance),
+                options.animation_curve,
+                self.progress,
+                f64::from(open),
+                velocity,
+            ));
         }
     }
 
@@ -110,27 +101,35 @@ impl Overview {
             // Workspace motion uses stiffness 1000 instead of 800.
             duration = duration.mul_f64(0.8_f64.sqrt());
         }
-        self.switching = Some(Transition {
-            start: Instant::now(),
+        let now = Instant::now();
+        let velocity = self.switch_velocity;
+        self.switching = Some(Motion::new(
+            now,
             duration,
-            from: self.offset_y,
-            curve: options.animation_curve,
-        });
+            options.animation_curve,
+            self.offset_y,
+            0.,
+            velocity,
+        ));
     }
 
     pub fn advance(&mut self, at: Instant) {
         if let Some(anim) = &self.switching {
-            if let Some(offset) = anim.sample(at, 0.) {
+            if let Some((offset, speed)) = anim.sample(at) {
+                self.switch_velocity = speed;
                 self.offset_y = offset;
             } else {
+                self.switch_velocity = 0.;
                 self.offset_y = 0.;
                 self.switching = None;
             }
         }
         if let Some(anim) = &self.zooming {
-            if let Some(progress) = anim.sample(at, f64::from(self.open)) {
+            if let Some((progress, speed)) = anim.sample(at) {
+                self.zoom_velocity = speed;
                 self.progress = progress;
             } else if self.open {
+                self.zoom_velocity = 0.;
                 self.progress = 1.;
                 self.zooming = None;
             } else {
@@ -200,29 +199,43 @@ impl Nagi {
         overview.zooming = None;
         overview.progress = progress;
         overview.swipe_origin = Some(open);
+        overview.zoom_velocity = 0.;
+        overview.swipe_last = None;
         true
     }
 
-    pub(crate) fn overview_swipe_update(&mut self, delta_up: f64) {
+    pub(crate) fn overview_swipe_update(&mut self, delta_up: f64, micros: u64) {
         let overview = &mut self.scene.overview;
         if overview.swipe_origin.is_none() {
             return;
         }
         let next = (overview.progress + delta_up / 300.).clamp(0., 1.);
+        if let Some(last) = overview.swipe_last.replace(micros) {
+            let dt = micros.saturating_sub(last);
+            overview.zoom_velocity = if (1..=80_000).contains(&dt) {
+                ((next - overview.progress) * 1e6 / dt as f64).clamp(-4., 4.)
+            } else {
+                0.
+            };
+        }
         if next != overview.progress {
             overview.progress = next;
             self.redraw_active_placement();
         }
     }
 
-    pub(crate) fn overview_swipe_end(&mut self, cancelled: bool) {
-        let Some(origin) = self.scene.overview.swipe_origin else {
+    pub(crate) fn overview_swipe_end(&mut self, cancelled: bool, micros: u64) {
+        let overview = &mut self.scene.overview;
+        let Some(origin) = overview.swipe_origin else {
             return;
         };
+        let idle = micros.saturating_sub(overview.swipe_last.unwrap_or(micros));
+        overview.zoom_velocity *= (1. - idle as f64 / 80_000.).max(0.);
         let open = if cancelled {
+            overview.zoom_velocity = 0.;
             origin
         } else {
-            self.scene.overview.progress >= 0.5
+            overview.progress + 0.1 * overview.zoom_velocity >= 0.5
         };
         if open {
             self.settle_overview_swipe();
@@ -291,35 +304,48 @@ pub(crate) mod tests {
     fn cancelled_swipe_returns_to_its_origin_and_dismissal_revokes_it() {
         with_output(|state| {
             assert!(state.overview_swipe_begin());
-            state.overview_swipe_update(240.);
+            state.overview_swipe_update(240., 0);
             assert!(!state.overview_swipe_begin());
             assert!(
                 (state.scene.overview.options.zoom..1.).contains(&state.scene.overview.scale())
             );
-            state.overview_swipe_end(true);
+            state.overview_swipe_end(true, 0);
             assert!(!state.scene.overview.visible());
             assert!(state.overview_swipe_begin());
-            state.overview_swipe_update(240.);
-            state.overview_swipe_end(false);
+            state.overview_swipe_update(240., 0);
+            state.overview_swipe_end(false, 0);
             assert!(state.scene.overview.open());
             assert!(state.overview_swipe_begin());
-            state.overview_swipe_update(-210.);
-            state.overview_swipe_end(true);
+            state.overview_swipe_update(-210., 0);
+            state.overview_swipe_end(true, 0);
             assert_eq!(
                 state.scene.overview.scale(),
                 state.scene.overview.options.zoom
             );
             assert!(state.overview_swipe_begin());
-            state.overview_swipe_update(-240.);
+            state.overview_swipe_update(-240., 0);
             state.settle_overview_swipe();
-            state.overview_swipe_end(false);
+            state.overview_swipe_end(false, 0);
             assert!(state.scene.overview.open());
             assert!(state.overview_swipe_begin());
             state.dismiss_overview();
-            state.overview_swipe_update(300.);
-            state.overview_swipe_end(false);
+            state.overview_swipe_update(300., 0);
+            state.overview_swipe_end(false, 0);
             assert!(!state.scene.overview.visible());
         });
+    }
+
+    #[test]
+    fn quick_release_can_cross_midpoint_but_a_pause_cancels_momentum() {
+        for (end, expected) in [(21_000, true), (120_000, false)] {
+            with_output(|state| {
+                assert!(state.overview_swipe_begin());
+                state.overview_swipe_update(90., 10_000);
+                state.overview_swipe_update(15., 20_000);
+                state.overview_swipe_end(false, end);
+                assert_eq!(state.scene.overview.open(), expected);
+            });
+        }
     }
 
     #[test]
@@ -330,7 +356,7 @@ pub(crate) mod tests {
             ..LayoutConfig::default()
         };
         overview.transition(true, &opts);
-        let start = overview.zooming.as_ref().unwrap().start;
+        let start = overview.zooming.unwrap().start;
         overview.advance(start + Duration::from_millis(100));
         let progress = 100. / f64::from(opts.animation_duration_ms);
         assert!((overview.scale() - (1. - progress * (1. - overview.options.zoom))).abs() < 1e-12);

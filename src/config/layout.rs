@@ -158,21 +158,6 @@ impl AnimationCurve {
         ("ease-out", Self::EaseOut),
         ("ease-in-out", Self::EaseInOut),
     ];
-
-    pub(crate) fn sample(self, t: f64) -> f64 {
-        match self {
-            Self::Linear => t,
-            // Critically damped unit step. At 11.76 time constants the remaining
-            // displacement is below 0.0001 (416 ms at stiffness 800).
-            Self::Spring if t >= 1. => 1.,
-            Self::Spring => {
-                let x = 11.76 * t;
-                1. - (1. + x) * (-x).exp()
-            }
-            Self::EaseOut => 1.0 - (1.0 - t).powi(3),
-            Self::EaseInOut => t * t * (3.0 - 2.0 * t),
-        }
-    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

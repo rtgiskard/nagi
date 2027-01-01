@@ -329,12 +329,12 @@ impl Nagi {
             }
             InputEvent::GestureSwipeUpdate { event } => {
                 if self.owns_device_swipe(&event.device()) {
-                    self.overview_swipe_update(-event.delta_y());
+                    self.overview_swipe_update(-event.delta_y(), event.time().micros());
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
                 if self.owns_device_swipe(&event.device()) {
-                    self.overview_swipe_end(event.cancelled());
+                    self.overview_swipe_end(event.cancelled(), event.time().micros());
                 }
             }
             InputEvent::PointerAxis { event } => {

@@ -1,4 +1,5 @@
 mod action;
+mod animation;
 mod backend;
 #[cfg(feature = "benchmark")]
 mod benchmark;

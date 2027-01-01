@@ -517,7 +517,7 @@ fn swiping_overview_keeps_a_background_windows_frame_clock_running() {
             .nagi
             .finish_frame(Instant::now(), output, &presented(&surface), None);
     }
-    server.nagi.overview_swipe_update(120.);
+    server.nagi.overview_swipe_update(120., 0);
     assert!(!server.nagi.scanout_settled(&other));
     root.frame(&app.queue.handle(), true);
     root.commit();
@@ -560,7 +560,7 @@ fn pending_overview_and_video_commit_leave_a_third_output_idle() {
             .nagi
             .finish_frame(Instant::now(), output, &Default::default(), None);
     }
-    server.nagi.overview_swipe_update(120.);
+    server.nagi.overview_swipe_update(120., 0);
     assert!(server.nagi.scanout_settled(&server.output));
     video.attach(Some(&app.buffer()), 0, 0);
     video.damage(0, 0, 128, 64);

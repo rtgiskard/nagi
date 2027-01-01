@@ -9,7 +9,7 @@ mod surfaces;
 pub(crate) use surfaces::{SurfaceMapping, trees, visit_tree};
 
 use crate::{
-    config::layout::AnimationCurve,
+    animation::Motion,
     layout::{LayoutState, WorkspaceStack},
     output::OutputId,
     overview::Overview,
@@ -45,21 +45,16 @@ pub(crate) struct Hit {
 // Store displacement from the layout target, not an absolute workspace
 // position. Removing a preceding column then shifts both anchors together.
 struct Scroll {
-    start: Instant,
-    duration: Duration,
-    curve: AnimationCurve,
-    from: f64,
+    motion: Motion,
     offset: f64,
+    velocity: f64,
 }
 
 impl Scroll {
     fn sample(&mut self, at: Instant) -> bool {
-        let t = at
-            .saturating_duration_since(self.start)
-            .div_duration_f64(self.duration)
-            .min(1.0);
-        self.offset = self.from * (1.0 - self.curve.sample(t));
-        t < 1.0
+        let sample = self.motion.sample(at);
+        (self.offset, self.velocity) = sample.unwrap_or_default();
+        sample.is_some()
     }
 }
 
@@ -503,17 +498,29 @@ impl Scene {
         }
     }
 
-    pub fn scroll_from(&mut self, view: f64) {
-        let offset = view - self.layout.view_x();
+    pub fn scroll_from(&mut self, previous_target: f64) {
+        let delta = previous_target - self.layout.view_x();
+        if delta == 0. {
+            return;
+        }
+        let (offset, velocity) = self
+            .scroll
+            .as_ref()
+            .map_or((delta, 0.), |s| (delta + s.offset, s.velocity));
         let duration = Duration::from_millis(self.layout.options.animation_duration_ms.into());
         self.scroll =
             if offset != 0.0 && duration != Duration::ZERO && self.active_state().is_some() {
                 Some(Scroll {
-                    start: Instant::now(),
-                    duration,
-                    curve: self.layout.options.animation_curve,
-                    from: offset,
+                    motion: Motion::new(
+                        Instant::now(),
+                        duration,
+                        self.layout.options.animation_curve,
+                        offset,
+                        0.,
+                        velocity,
+                    ),
                     offset,
+                    velocity,
                 })
             } else {
                 None
@@ -1772,22 +1779,18 @@ mod tests {
     fn interrupted_scroll_starts_at_last_sample_and_lands_exactly() {
         let start = Instant::now();
         let duration = Duration::from_millis(160);
-        let curve = AnimationCurve::EaseOut;
+        let curve = crate::config::layout::AnimationCurve::EaseOut;
         let mut scroll = Scroll {
-            start,
-            duration,
-            curve,
-            from: -160.0,
+            motion: Motion::new(start, duration, curve, -160., 0., 0.),
+            velocity: 0.,
             offset: -160.0,
         };
         assert!(scroll.sample(start + duration / 2));
         let current = 160.0 + scroll.offset;
         assert!(current > 0.0 && current < 160.0);
         let mut reverse = Scroll {
-            start,
-            duration,
-            curve,
-            from: current,
+            motion: Motion::new(start, duration, curve, current, 0., 0.),
+            velocity: 0.,
             offset: current,
         };
         assert!(reverse.sample(start));

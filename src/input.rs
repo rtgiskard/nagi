@@ -694,7 +694,7 @@ impl Nagi {
 
     pub(crate) fn suspend_input(&mut self) {
         self.cancel_key_repeat();
-        self.overview_swipe_end(true);
+        self.overview_swipe_end(true, 0);
         self.cancel_overview_input();
         self.input_trigger = None;
         self.pointer_state.scroll = ScrollScale::default();

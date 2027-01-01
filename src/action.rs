@@ -419,7 +419,7 @@ impl Nagi {
                 });
             }
             Action::CenterColumn => {
-                let view = self.scene.view_x();
+                let view = self.scene.layout.view_x();
                 if !self.scene.layout.center_column() {
                     return false;
                 }

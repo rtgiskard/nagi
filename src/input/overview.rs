@@ -70,7 +70,7 @@ impl Nagi {
 
     pub(crate) fn forget_overview_device(&mut self, device: &Device) {
         if self.owns_device_swipe(device) {
-            self.overview_swipe_end(true);
+            self.overview_swipe_end(true, 0);
         }
         let scroll = &mut self.pointer_state.overview.scroll;
         if scroll.as_ref().and_then(|s| s.device.as_ref()) == Some(device) {

@@ -186,8 +186,9 @@ Use Left and Right to select columns. Up and Down step through a column's
 windows, then cross into the adjacent workspace. Page Up and Page Down go
 straight to another workspace. Scroll vertically to switch workspaces,
 Shift+scroll to switch columns, or drag with the right button to pan a strip.
-On a touchpad, swipe up with four fingers to open and down to close. Use two
-fingers to navigate while zoomed out.
+On a touchpad, swipe up with four fingers to open and down to close. A quick
+release carries the motion forward; pause before lifting to settle on the
+nearer view. Use two fingers to navigate while zoomed out.
 
 Click a window to enter it, or click the workspace background to restore its
 selection. Drag a window with the left button and release to place it on the
