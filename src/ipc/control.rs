@@ -7,7 +7,9 @@ use crate::{
         WindowMode, WindowTarget,
     },
     protocol::nagi_shell::client::{
-        nagi_control_v1::{self as control, Mode, NagiControlV1, Request, ResizeKind, State},
+        nagi_control_v1::{
+            self as control, Mode, NagiControlV1, Request, ResizeKind, State, Status,
+        },
         nagi_shell_v1::Capability,
     },
     window::TagAction,
@@ -219,7 +221,7 @@ fn request(action: Operation) -> Option<Request<'static>> {
     })
 }
 
-pub(super) fn send(action: Operation) -> Result<bool> {
+pub(super) fn send(action: Operation) -> Result<Status> {
     let request = request(action).ok_or("action is not supported by Wayland")?;
     let (mut client, mut queue) = Client::connect(Capability::Control, None)?;
     let control = client.shell().control(&queue.handle(), ());
@@ -229,7 +231,7 @@ pub(super) fn send(action: Operation) -> Result<bool> {
     Ok(client.data.expect("received control result"))
 }
 
-impl Dispatch<NagiControlV1, ()> for Client<Option<bool>> {
+impl Dispatch<NagiControlV1, ()> for Client<Option<Status>> {
     fn event(
         client: &mut Self,
         _: &NagiControlV1,
@@ -240,41 +242,40 @@ impl Dispatch<NagiControlV1, ()> for Client<Option<bool>> {
     ) {
         if matches!(event, control::Event::Removed) {
             client.error = Some("nagi_control_v1 removed before reply");
-        } else if let Some(applied) = result(event) {
-            client.data = Some(applied);
+        } else if let Some(status) = result(event) {
+            match status {
+                WEnum::Value(s) => client.data = Some(s),
+                WEnum::Unknown(_) => client.error = Some("unknown control result status"),
+            }
         }
     }
 }
-
-fn result(event: control::Event) -> Option<bool> {
+fn result(event: control::Event) -> Option<WEnum<Status>> {
     match event {
         control::Event::Result {
             serial: SERIAL,
             status,
-        } => Some(status == WEnum::Value(control::Status::Applied)),
+        } => Some(status),
         _ => None,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use control::Status;
-
     #[test]
     fn only_the_requested_serial_can_report_an_outcome() {
-        let result_for = |serial, status| result(control::Event::Result { serial, status });
-        assert_eq!(result_for(2, WEnum::Value(Status::Applied)), None);
-        assert_eq!(
-            result_for(SERIAL, WEnum::Value(Status::Applied)),
-            Some(true)
-        );
-        for status in [Status::NotApplied, Status::Rejected, Status::NotFound] {
-            assert_eq!(result_for(SERIAL, WEnum::Value(status)), Some(false));
+        let reply = |serial, status| result(control::Event::Result { serial, status });
+        assert_eq!(reply(2, WEnum::Value(Status::Applied)), None);
+        for s in [
+            Status::Applied,
+            Status::NotApplied,
+            Status::Rejected,
+            Status::NotFound,
+        ] {
+            assert_eq!(reply(SERIAL, WEnum::Value(s)), Some(WEnum::Value(s)));
         }
-        assert_eq!(result_for(SERIAL, WEnum::Unknown(99)), Some(false));
+        assert_eq!(reply(SERIAL, WEnum::Unknown(99)), Some(WEnum::Unknown(99)));
     }
-
     #[test]
     fn focus_keeps_wrap_and_canonicalizes_window_ids() {
         assert!(matches!(

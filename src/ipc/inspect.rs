@@ -71,6 +71,7 @@ impl Dispatch<NagiInspectV1, ()> for Client<Catalog> {
 }
 
 struct Workspace {
+    id: u64,
     index: u32,
     active: bool,
     include_window: bool,
@@ -102,9 +103,10 @@ impl Catalog {
                 index,
                 output,
                 active,
-                ..
+                identifier,
             } => {
                 self.workspace = Some(Workspace {
+                    id: identifier.parse().map_err(|_| "invalid workspace ID")?,
                     index,
                     active: active != 0,
                     include_window: false,
@@ -138,6 +140,7 @@ impl Catalog {
                         "id": id,
                         "output": workspace.output,
                         "workspace": workspace.index,
+                        "workspace_id": workspace.id,
                         "size": [width as i32, height as i32],
                         "focused": focused,
                         "floating": flags.contains(State::Floating),
@@ -161,6 +164,7 @@ impl Catalog {
                     let mut item = json!({
                         "active": workspace.active,
                         "index": workspace.index,
+                        "id": workspace.id,
                         "selected_window_id": selected,
                         "window_count": window_count,
                     });
@@ -392,7 +396,7 @@ mod tests {
         assert_eq!(
             snapshot(Some(DesktopQuery::FocusedWindow)),
             json!({"focused_window": {
-                "id": u64::MAX, "workspace": 2, "output": "DP-1", "app_id": "term", "title": "notes",
+                "id": u64::MAX, "workspace":2, "workspace_id": 98, "output": "DP-1", "app_id": "term", "title": "notes",
                 "column": 2, "row": 3, "column_display": "tabbed", "tags": ["z", "two words"],
                 "size": [640, 380], "target": [-10.25, 4.0, 800.5, 599.75],
                 "focused": true, "maximized": true, "floating": false,
@@ -413,9 +417,9 @@ mod tests {
     fn stream_combines_ordered_projections_and_preserves_explicit_nulls() {
         let stream = snapshot(None);
         let workspaces = json!([
-            {"index":1, "active":false, "output":"DP-1", "selected_window_id":null, "window_count":0},
-            {"index":2, "active":true, "output":"DP-1", "selected_window_id":u64::MAX, "window_count":2},
-            {"index":3, "active":false, "output":"DP-1", "selected_window_id":7, "window_count":1}
+            {"id":99,"index":1, "active":false, "output":"DP-1", "selected_window_id":null, "window_count":0},
+            {"id":98,"index":2, "active":true, "output":"DP-1", "selected_window_id":u64::MAX, "window_count":2},
+            {"id":97,"index":3, "active":false, "output":"DP-1", "selected_window_id":7, "window_count":1}
         ]);
         assert_eq!(stream["workspaces"], workspaces);
         let windows = &stream["windows"];
@@ -435,7 +439,7 @@ mod tests {
             assert_eq!(windows[1].get(key), Some(&Value::Null));
         }
         assert_eq!(windows[2]["id"], 7);
-        assert_eq!(windows[2]["workspace"], 3);
+        assert_eq!(windows[2]["workspace_id"], 97);
         assert_eq!(windows[2]["fullscreen"], true);
         assert_eq!(
             snapshot(Some(DesktopQuery::Windows)),

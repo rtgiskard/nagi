@@ -11,8 +11,8 @@ const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
        nagi msg event-stream [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
-       nagi msg reload
-       nagi msg quit
+       nagi msg reload [--json]
+       nagi msg quit [--json]
 
 Actions:
   focus-window                                    up|down [--wrap] or ID|previous|urgent
@@ -115,19 +115,20 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                 .map(|s| s.to_str().ok_or_else(invalid))
                 .transpose()?;
             let action = Operation::parse(name, arg, second, wrap).ok_or_else(invalid)?;
-            let applied = control::send(action)?;
-            print_response(&json!({"applied": applied}), json_out)
+            print_control(action, json_out)
         }
         Some(name @ ("reload" | "quit")) => {
-            if args.next().is_some() {
-                return Err(invalid());
-            }
+            let json_out = match args.next() {
+                None => false,
+                Some(flag) if flag == "--json" && args.next().is_none() => true,
+                _ => return Err(invalid()),
+            };
             let action = if name == "reload" {
                 Operation::ReloadConfig
             } else {
                 Operation::Quit
             };
-            print_response(&json!({"applied": control::send(action)?}), false)
+            print_control(action, json_out)
         }
         Some("event-stream") => {
             for arg in args {
@@ -196,6 +197,22 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
         }
         _ => Err(invalid()),
     }
+}
+
+fn print_control(action: Operation, json_out: bool) -> Result<()> {
+    use crate::protocol::nagi_shell::client::nagi_control_v1::Status;
+    let status = control::send(action)?;
+    let mut value = json!({"applied":status==Status::Applied});
+    if json_out {
+        value["status"] = match status {
+            Status::Applied => "applied",
+            Status::NotApplied => "not_applied",
+            Status::Rejected => "rejected",
+            Status::NotFound => "not_found",
+        }
+        .into();
+    }
+    print_response(&value, json_out)
 }
 
 pub(super) fn print_response(value: &serde_json::Value, json_out: bool) -> Result<()> {
