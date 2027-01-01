@@ -540,6 +540,10 @@ impl Subscription {
 }
 
 impl Nagi {
+    pub(crate) fn cancel_pending_measurement(&mut self) {
+        diagnostics::cancel_pending(self);
+    }
+
     pub(crate) fn publish_shell(&mut self) {
         if !self.nagi_shell.pending.ready() {
             return;

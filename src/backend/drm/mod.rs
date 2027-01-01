@@ -213,6 +213,7 @@ pub(super) fn init(
                 state.screencopy.cancel();
                 state.capture.cancel();
                 state.cancel_frame_timer();
+                state.cancel_pending_measurement();
                 let direct = state.direct();
                 if let Some(active) = direct.active.as_mut() {
                     if let Some(token) = active.retry.take() {

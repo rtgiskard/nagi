@@ -17,6 +17,13 @@ pub(super) fn cancel(state: &mut Nagi, resource: Option<&NagiDiagnosticsV1>) {
     }
 }
 
+pub(super) fn cancel_pending(state: &mut Nagi) {
+    if let Some(measurement) = state.nagi_shell.measurement.take() {
+        state.events.remove(measurement.timer);
+        state.cancel_stats();
+    }
+}
+
 fn interval(warmup_ms: u32, duration_ms: u32) -> Result<(Duration, Duration), Failure> {
     let warmup = u64::from(warmup_ms);
     let duration = u64::from(duration_ms);
