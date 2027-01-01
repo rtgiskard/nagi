@@ -504,11 +504,14 @@ came from. `always-center-single-column` centers a lone column independently
 of this setting. Oversized columns align left. Press Super+C to center a
 column explicitly.
 
-Column scrolling and overview transitions use `animation-duration-ms`
+Column scrolling, window rearrangement, workspace switching and overview
+transitions use `animation-duration-ms`
 (default 416, maximum 60000) and `animation-curve` (`spring`, `linear`,
 `ease-out`, or `ease-in-out`). The default critically damped `spring` settles
-without overshoot; workspace changes in overview settle slightly faster
-(372 ms by default). Set the duration to `0` to snap immediately.
+without overshoot; workspace changes settle slightly faster (372 ms by
+default). Window movements use 80% of the configured duration. New windows
+fade in over at most 150 ms and focus decorations change over at most 100 ms.
+Set the duration to `0` to snap immediately.
 These settings affect presentation only; layout targets and focus state change
 immediately.
 

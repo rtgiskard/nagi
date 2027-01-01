@@ -7,7 +7,11 @@ mod output;
 mod stats;
 mod tablet;
 
-use std::{collections::HashMap, io, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -961,17 +965,25 @@ impl Nagi {
     }
 
     pub(crate) fn sample_direct_animation(&mut self) {
-        if self.scene.scrolling()
+        if self.scene.animating()
             && let Some(Backend::Drm(direct)) = &self.backend
             && let Some(id) = self.scene.layout.active_output()
-            && direct
+            && let Some(slot) = direct
                 .active
                 .as_ref()
                 .and_then(|active| active.slots.get(id))
-                .is_some_and(OutputSlot::ready)
-            && self.scene.advance()
+            && slot.ready()
         {
-            self.invalidate_pointer();
+            let now = Instant::now();
+            let period = self.scene.period();
+            let at = now
+                + slot
+                    .scanout
+                    .as_ref()
+                    .map_or(period, |scanout| scanout.presentation_delay(period));
+            if self.scene.advance(at) {
+                self.invalidate_pointer();
+            }
         }
     }
 

@@ -331,18 +331,23 @@ pub(crate) fn append_scene(
     let selection = scene.overview.options.selection;
     for item in scene.render_candidates_for(output) {
         let scale = item.scale;
-        let opacity = item.policy.opacity * if item.dragging { 0.76 } else { 1. };
+        let opacity = item.policy.opacity * item.reveal * if item.dragging { 0.76 } else { 1. };
         let radius = item.policy.corner_radius * scale as f32;
         let clip = item.bounds;
         let selected =
             (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
-        let stroke = stroke(
-            item.policy,
-            item.focused,
-            item.urgent,
-            selected,
-            scale as f32,
-        );
+        let decoration =
+            |focused| stroke(item.policy, focused, item.urgent, selected, scale as f32);
+        let strokes = if let Some(t) = item.emphasis.filter(|_| !overview && !item.urgent) {
+            let (active, inactive) = (decoration(true), decoration(false));
+            if active == inactive {
+                [(active, opacity), (None, 0.)]
+            } else {
+                [(active, opacity * t), (inactive, opacity * (1. - t))]
+            }
+        } else {
+            [(decoration(item.focused), opacity), (None, 0.)]
+        };
         crate::scene::trees(item.window, item.origin, scale, |root, origin| {
             if root != item.window.toplevel()?.wl_surface() {
                 if !overview {
@@ -350,7 +355,8 @@ pub(crate) fn append_scene(
                 }
                 return None::<()>;
             }
-            if let Some(stroke) = stroke {
+            for (stroke, opacity) in strokes {
+                let Some(stroke) = stroke else { continue };
                 let border = round::Border::new(
                     &Id::from(root),
                     clip,

@@ -356,8 +356,10 @@ impl Nagi {
                 self.map_window(id, parent, output, policy);
             } else {
                 let previous = self.scene.layout.focused_window();
+                let before = self.scene.before_reflow();
                 if self.unmap_window(id) {
                     self.mapping_changed(previous);
+                    self.scene.after_reflow(before);
                 }
             }
         } else if mapped {
@@ -389,6 +391,7 @@ impl Nagi {
         policy: crate::config::windows::OpenPolicy,
     ) {
         let previous = self.scene.layout.focused_window();
+        let before = self.scene.before_reflow();
         let state = &self.scene.windows.windows[&id];
         self.capture.window_mapped(id, state.toplevel());
         let geometry = state.geometry;
@@ -435,6 +438,8 @@ impl Nagi {
                 self.scene.update_active_reach(None, geometry);
             }
             self.mapping_changed(previous);
+            self.scene.after_reflow(before);
+            self.scene.reveal(id);
         }
     }
 
@@ -661,6 +666,7 @@ impl Nagi {
             .overview
             .open()
             .then(|| self.scene.layout.active_workspace_index());
+        let departure = self.scene.departure();
         if !select(&mut self.scene.layout) {
             return false;
         }
@@ -677,6 +683,7 @@ impl Nagi {
         self.resize_layout(None);
         self.active_layout_changed();
         self.apply_focus(previous, serial);
+        self.scene.begin_slide(departure);
         true
     }
 
@@ -691,6 +698,7 @@ impl Nagi {
             return false;
         }
         self.scene.scroll_from(view);
+        self.scene.fade_focus(previous);
         self.active_layout_changed();
         self.apply_focus(previous, serial);
         true
@@ -707,6 +715,7 @@ impl Nagi {
     }
 
     fn mapping_changed(&mut self, previous: Option<WindowId>) {
+        self.scene.fade_focus(previous);
         if previous != self.scene.layout.focused_window() {
             self.scene.snap_to_target();
         }
@@ -792,10 +801,13 @@ impl Nagi {
             .surfaces
             .remove(&state.toplevel().wl_surface().id());
         let previous = self.scene.layout.focused_window();
-        let active = matches!(state.mapping, Mapping::Mapped) && self.unmap_window(id);
+        let mapped = matches!(state.mapping, Mapping::Mapped);
+        let before = mapped.then(|| self.scene.before_reflow()).flatten();
+        let active = mapped && self.unmap_window(id);
         self.scene.windows.windows.remove(&id);
         if active {
             self.mapping_changed(previous);
+            self.scene.after_reflow(before);
         }
     }
 }

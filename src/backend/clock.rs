@@ -46,12 +46,14 @@ impl FrameClock {
         &mut self,
         started: Instant,
         period: Duration,
-        scrolling: bool,
+        animating: bool,
+        moving: bool,
         flip: bool,
     ) {
-        self.settled = !scrolling;
+        // Paint-only fades do not invalidate surface membership or hit geometry.
+        self.settled = !moving;
         // A DRM flip supplies the next opportunity without an animation timer.
-        self.redraw_due = (scrolling && !flip).then(|| started + period);
+        self.redraw_due = (animating && !flip).then(|| started + period);
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -185,7 +187,9 @@ impl Nagi {
         self.nagi_shell.flush_drag();
         let now = Instant::now();
         let period = self.scene.period_for(output);
-        let scrolling = self.scene.scrolling() && self.scene.is_active_output(output);
+        let active = self.scene.is_active_output(output);
+        let scrolling = active && self.scene.moving();
+        let animating = active && self.scene.animating();
         let flip = frame.submitted && self.direct_session();
         let mut frame = frame;
         if !frame.callbacks_pending {
@@ -193,12 +197,12 @@ impl Nagi {
         }
         let (clock, events) = self.output_clock_mut(output);
         let grant = clock.finish_callbacks(frame, now, period);
-        clock.sample_animation(started, period, scrolling, flip);
+        clock.sample_animation(started, period, animating, scrolling, flip);
         let scheduled = clock.schedule(events, output);
         if grant {
             self.send_callbacks(output);
         }
-        if scrolling && flip {
+        if animating && flip {
             self.request_output_redraw(output);
         }
         scheduled
@@ -233,7 +237,7 @@ impl Nagi {
         if grant {
             self.send_callbacks(output);
         }
-        if redraw && self.scene.scrolling() && self.scene.is_active_output(output) {
+        if redraw && self.scene.animating() && self.scene.is_active_output(output) {
             self.request_output_redraw(output);
         }
         action
@@ -269,19 +273,20 @@ mod tests {
         let period = Duration::from_micros(16_667);
         let next_draw = start + Duration::from_millis(15);
         let mut clock = FrameClock::default();
-        clock.sample_animation(start, period, true, false);
+        clock.sample_animation(start, period, true, false, false);
+        assert!(clock.settled);
         assert_eq!(clock.deadline(), Some(start + period));
         clock.wait_for_callback(start, period);
-        clock.sample_animation(next_draw, period, true, false);
+        clock.sample_animation(next_draw, period, true, true, false);
         clock.wait_for_callback(next_draw, period);
         assert_eq!(clock.deadline(), Some(start + period));
         clock.callback_due = None;
         assert_eq!(clock.deadline(), Some(next_draw + period));
-        clock.sample_animation(next_draw, period, true, true);
+        clock.sample_animation(next_draw, period, true, true, true);
         assert_eq!(clock.deadline(), None);
         assert!(!clock.settled);
-        clock.sample_animation(next_draw, period, true, false);
-        clock.sample_animation(next_draw, period, false, false);
+        clock.sample_animation(next_draw, period, true, true, false);
+        clock.sample_animation(next_draw, period, false, false, false);
         assert_eq!(clock.deadline(), None);
         assert!(clock.settled);
     }

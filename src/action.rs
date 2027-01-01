@@ -265,6 +265,15 @@ impl Nagi {
         ) {
             self.finish_window_drag();
         }
+        let before = match action {
+            Action::Move(_)
+            | Action::ConsumeOrExpel { .. }
+            | Action::Resize(_)
+            | Action::SetFloating(_)
+            | Action::SetColumnDisplay(_)
+            | Action::ExpandColumn => self.scene.before_reflow(),
+            _ => None,
+        };
         match action {
             Action::Tag(change) => return self.change_tags(change),
             Action::Spawn(program) => {
@@ -453,6 +462,7 @@ impl Nagi {
                 self.resize_layout(Some(self.scene.layout.active_column()));
             }
         }
+        self.scene.after_reflow(before);
         self.active_layout_changed();
         true
     }

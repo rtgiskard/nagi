@@ -167,7 +167,7 @@ impl Nagi {
         if drag.edges.is_some() {
             self.scene.windows.set_resizing(id, true);
         }
-        if !self.scene.layout.floating_active() && self.scene.scrolling() {
+        if self.scene.reflowing() || (!self.scene.layout.floating_active() && self.scene.moving()) {
             self.scene.snap_to_target();
             self.active_layout_changed();
         }

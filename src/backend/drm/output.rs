@@ -85,6 +85,7 @@ pub(super) struct Scanout {
     defer_cursor: bool,
     pending: Option<(OutputPresentationFeedback, Planes, Option<ObjectId>)>,
     last: Option<(Planes, Option<u32>)>,
+    last_vblank: Option<Duration>,
     sequence: u64,
     vrr_support: Option<VrrSupport>,
     vrr_failure: Option<&'static str>,
@@ -115,6 +116,18 @@ fn configuration_errno(error: &std::io::Error) -> bool {
         Errno::from_io_error(error),
         Some(Errno::INVAL | Errno::RANGE | Errno::NOSPC | Errno::NOTSUP)
     )
+}
+
+// Work in CLOCK_MONOTONIC until only a relative delay remains. A dispatch
+// timestamp would include event-loop latency in the estimated refresh phase.
+fn phase_delay(last: Duration, now: Duration, period: Duration, vrr: bool) -> Duration {
+    let Some(age) = now.checked_sub(last) else {
+        return period;
+    };
+    if vrr {
+        return period.saturating_sub(age);
+    }
+    period - Duration::from_nanos((age.as_nanos() % period.as_nanos()) as u64)
 }
 
 // Smithay discards the ioctl errno in TestFailed. Only probe a fixed-rate
@@ -346,6 +359,7 @@ impl Scanout {
             defer_cursor,
             pending: None,
             last: None,
+            last_vblank: None,
             sequence: 0,
             vrr_support,
             vrr_failure,
@@ -356,6 +370,13 @@ impl Scanout {
 
     pub(super) fn vrr_failed(&self) -> bool {
         self.vrr_failure.is_some()
+    }
+
+    pub(super) fn presentation_delay(&self, period: Duration) -> Duration {
+        let Some(last) = self.last_vblank else {
+            return period;
+        };
+        phase_delay(last, now(), period, self.adaptive_sync())
     }
 
     pub(super) fn adaptive_sync(&self) -> bool {
@@ -412,6 +433,7 @@ impl Scanout {
         self.compositor.reset_buffer_ages();
         self.defer_cursor = self.cursor_mode != CursorMode::Software;
         self.last = None;
+        self.last_vblank = None;
         self.dirty = false;
         Ok(())
     }
@@ -614,6 +636,9 @@ impl Scanout {
             }
             _ => Clock::<Monotonic>::new().now().into(),
         };
+        self.last_vblank = (flags.contains(Kind::HwClock)
+            && self.last_vblank.is_none_or(|last| time > last))
+        .then_some(time);
         let sequence = presentation_sequence(&mut self.sequence, metadata.map(|m| m.sequence));
         feedback.presented::<_, Monotonic>(time, self.refresh, sequence, flags);
         if let (Some(stats), Some(dispatched)) = (stats, dispatched) {
@@ -797,6 +822,16 @@ impl OutputSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prediction_tracks_refresh_phase_across_idle_and_vrr() {
+        let ms = Duration::from_millis;
+        assert_eq!(phase_delay(ms(100), ms(104), ms(16), false), ms(12));
+        assert_eq!(phase_delay(ms(100), ms(136), ms(16), false), ms(12));
+        assert_eq!(phase_delay(ms(100), ms(136), ms(16), true), ms(0));
+        assert_eq!(phase_delay(ms(100), ms(104), ms(16), true), ms(12));
+        assert_eq!(phase_delay(ms(100), ms(99), ms(16), false), ms(16));
+    }
 
     #[test]
     fn presentation_tracks_vblank_gaps_and_wraps_across_missing_events() {

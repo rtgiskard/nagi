@@ -1,3 +1,4 @@
+mod effects;
 mod ime;
 pub(crate) use ime::PopupChange;
 mod layers;
@@ -5,7 +6,10 @@ pub(crate) use layers::{Change as LayerChange, Panel};
 mod outputs;
 mod overlay;
 mod overview;
+mod reflow;
+mod slide;
 mod surfaces;
+use reflow::Reflow;
 pub(crate) use surfaces::{SurfaceMapping, trees, visit_tree};
 
 use crate::{
@@ -237,6 +241,9 @@ pub(crate) struct Scene {
     geometry_epoch: u64,
     reach: std::cell::Cell<Option<Reach>>,
     scroll: Option<Scroll>,
+    reflow: Reflow,
+    slide: Option<slide::Slide>,
+    effects: effects::Effects,
 }
 
 pub(crate) struct Placement<'a> {
@@ -247,6 +254,8 @@ pub(crate) struct Placement<'a> {
     pub viewport: Rectangle<i32, Physical>,
     pub policy: &'a crate::config::windows::WindowPolicy,
     pub focused: bool,
+    pub reveal: f32,
+    pub emphasis: Option<f32>,
     pub urgent: bool,
     pub origin: Point<i32, Physical>,
     pub bounds: Rectangle<i32, Physical>,
@@ -277,6 +286,7 @@ impl Visible {
 
 struct Projection {
     id: WindowId,
+    departing: bool,
     scale: f64,
     // Full preview viewport, not the visible part. Columns can extend past its sides.
     viewport: Option<Rectangle<i32, Physical>>,
@@ -456,6 +466,7 @@ impl crate::window::WindowGeometry {
         }
         Some(Projection {
             id,
+            departing: false,
             scale,
             viewport: None,
             dragging: false,
@@ -530,22 +541,32 @@ impl Scene {
     pub fn workspace_changed(&mut self) {
         self.reach.set(None);
         self.overview.pan.clear();
+        self.effects = Default::default();
         self.snap_to_target();
     }
 
     pub fn snap_to_target(&mut self) {
         self.scroll = None;
+        self.reflow.clear();
+        self.slide = None;
     }
 
-    pub fn scrolling(&self) -> bool {
-        self.scroll.is_some() || self.overview.animating()
+    pub fn animating(&self) -> bool {
+        self.effects.active() || self.moving()
     }
 
-    pub fn advance(&mut self) -> bool {
-        if !self.scrolling() {
+    pub(crate) fn moving(&self) -> bool {
+        self.scroll.is_some()
+            || self.overview.animating()
+            || self.reflow.active()
+            || self.slide.is_some()
+    }
+
+    pub fn advance(&mut self, at: Instant) -> bool {
+        self.effects.advance(at);
+        if !self.moving() {
             return false;
         }
-        let at = Instant::now() + self.period();
         if self.overview.animating() {
             self.overview.advance(at);
             if !self.overview.visible() {
@@ -557,6 +578,8 @@ impl Scene {
         {
             self.scroll = None;
         }
+        self.reflow.advance(at);
+        self.advance_slide(at);
         self.invalidate_active_layout();
         true
     }
@@ -705,7 +728,7 @@ impl Scene {
                 overlay.dirty = true;
             }
             self.layout.bind_output(id);
-            self.scroll = None;
+            self.snap_to_target();
             self.projection_dirty |= !self.layout.stack().is_empty();
             self.invalidate_surface_input();
         } else {
@@ -875,7 +898,12 @@ impl Scene {
             reach
         };
         Visible {
-            columns: reach.columns(stack, state.scale, min, max),
+            columns: if active && self.reflow.active() {
+                let extra = self.reflow.horizontal_reach();
+                reach.columns(stack, state.scale, min - extra, max + extra)
+            } else {
+                reach.columns(stack, state.scale, min, max)
+            },
             cover: None,
         }
     }
@@ -1038,7 +1066,7 @@ impl Scene {
                 self.windows
                     .projected_window(id)
                     .geometry
-                    .root(anchor, self.view_x())
+                    .root(anchor + self.displacement(id), self.view_x())
                     .to_physical_precise_round(scale)
             }
         };
@@ -1099,6 +1127,15 @@ impl Scene {
             self.for_each_preview(visit);
             return;
         }
+        self.desktop_projection(state, &mut visit);
+        if self.outputs.is_active(&state.output)
+            && let Some(slide) = &self.slide
+        {
+            slide.outgoing(self, state, visit);
+        }
+    }
+
+    fn desktop_projection(&self, state: &OutputState, mut visit: impl FnMut(Projection)) {
         let stack = self
             .layout
             .stack_for_output(&state.id)
@@ -1110,10 +1147,15 @@ impl Scene {
             .placements(stack, view)
         {
             let entry = self.windows.projected_window(id);
+            let offset = if self.outputs.active.as_ref() == Some(&state.id) {
+                self.displacement(id)
+            } else {
+                Point::default()
+            };
             if let Some(item) =
                 entry
                     .geometry
-                    .candidate(id, rect.loc, view, state.scale, state.bounds)
+                    .candidate(id, rect.loc + offset, view, state.scale, state.bounds)
             {
                 visit(item);
             }
@@ -1166,6 +1208,7 @@ impl Scene {
             .stack_for_output(&state.id)
             .expect("bound output stack")
             .focused_window();
+        let effects = &self.effects;
         state.frame.candidates.iter().map(move |item| {
             let (window, policy, urgent) = windows.render_window(item.id);
             Placement {
@@ -1176,6 +1219,8 @@ impl Scene {
                 viewport: item.viewport.unwrap_or(bounds),
                 policy,
                 focused: active && focused == Some(item.id),
+                reveal: effects.opacity(item.id),
+                emphasis: effects.emphasis(item.id),
                 urgent,
                 origin: item.origin,
                 bounds: item.visual,
@@ -1233,6 +1278,7 @@ impl Scene {
                 .frame
                 .candidates
                 .iter()
+                .filter(|item| !item.departing)
                 .find_map(|item| item.hit(&self.windows, position, scale));
         }
         // Input can precede the next render. Query the new positions lazily
@@ -1246,7 +1292,13 @@ impl Scene {
                 let entry = self.windows.projected_window(id);
                 entry
                     .geometry
-                    .project(id, rect.loc, view, scale, (position.x, position.x))?
+                    .project(
+                        id,
+                        rect.loc + self.displacement(id),
+                        view,
+                        scale,
+                        (position.x, position.x),
+                    )?
                     .hit(&self.windows, position, scale)
             })
     }
@@ -1328,6 +1380,10 @@ impl Scene {
     }
 
     pub fn leave(&mut self, id: WindowId) {
+        self.forget_effects(id);
+        if let Some(slide) = &mut self.slide {
+            slide.forget(id);
+        }
         for state in &mut self.outputs.states {
             let frame = &mut state.frame;
             frame.candidates.retain(|item| item.id != id);
@@ -1775,6 +1831,43 @@ mod tests {
         assert_eq!(reach.columns(layout.stack(), 1.25, 600.2, 600.2), (0, 1));
         assert_eq!(reach.columns(layout.stack(), 1.25, -0.2, -0.2), (0, 1));
     }
+    #[test]
+    fn swapping_columns_keeps_screen_anchors_until_the_next_sample() {
+        use crate::layout::FocusDirection;
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let id = WindowId::from_raw(2);
+        for window in [WindowId::from_raw(1), id] {
+            scene.layout.insert_window(window, Default::default());
+        }
+        let x =
+            |s: &Scene| s.layout.geometry(id).unwrap().loc.x - s.view_x() + s.displacement(id).x;
+        let original = x(&scene);
+        let before = scene.before_reflow();
+        assert!(scene.layout.move_focused(FocusDirection::Left));
+        scene.after_reflow(before);
+        assert_eq!(x(&scene), original);
+        scene.advance(Instant::now() + Duration::from_secs(1));
+        assert!(x(&scene) < original);
+        assert!(!scene.animating());
+    }
+
+    #[test]
+    fn unchanged_view_target_keeps_original_deadline() {
+        let mut scene = Scene::default();
+        scene.set_output(&output("DP-1"));
+        let target = scene.layout.view_x();
+        scene.scroll_from(target - 400.);
+        let start = scene.scroll.as_ref().unwrap().motion.start;
+        let duration = Duration::from_millis(scene.layout.options.animation_duration_ms.into());
+        scene.advance(start + duration / 3);
+        assert_ne!(scene.view_x(), target);
+        scene.scroll_from(target);
+        scene.advance(start + duration);
+        assert_eq!(scene.view_x(), target);
+        assert!(!scene.animating());
+    }
+
     #[test]
     fn interrupted_scroll_starts_at_last_sample_and_lands_exactly() {
         let start = Instant::now();

@@ -413,6 +413,12 @@ impl Server {
         (server, app, ime)
     }
 
+    pub(crate) fn settle_motion(&mut self) {
+        self.nagi
+            .scene
+            .advance(Instant::now() + Duration::from_secs(1));
+    }
+
     pub(crate) fn dispatch_tick(&mut self) {
         self.events
             .dispatch(Duration::from_secs(1), &mut self.nagi)
@@ -577,6 +583,43 @@ fn action(server: &mut Server, name: &str, arg: &str) {
 }
 
 #[test]
+fn workspace_slide_keeps_departing_pixels_but_not_click_targets() {
+    let (mut server, mut app, _) = Server::new();
+    let root = app.editor(&mut server);
+    let scene = &mut server.nagi.scene;
+    scene.layout.options.animation_curve = crate::config::layout::AnimationCurve::Linear;
+    scene.layout.options.animation_duration_ms = 1000;
+    let first = scene
+        .render_candidates_for(&server.output)
+        .next()
+        .unwrap()
+        .bounds;
+    let point = (first.loc + smithay::utils::Point::from((10, 10)))
+        .to_f64()
+        .to_logical(1.25);
+    assert!(scene.hit(point).is_some());
+    action(&mut server, "focus-workspace", "down");
+    let scene = &mut server.nagi.scene;
+    assert!(scene.hit(point).is_none());
+    assert!(scene.render_candidates_for(&server.output).next().is_some());
+    assert!(scene.hit(point).is_none());
+    action(&mut server, "focus-workspace", "up");
+    assert!(server.nagi.scene.hit(point).is_some());
+    action(&mut server, "focus-workspace", "down");
+    root.attach(None, 0, 0);
+    root.commit();
+    app.sync(&mut server);
+    assert!(
+        server
+            .nagi
+            .scene
+            .render_candidates_for(&server.output)
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn destroying_the_focused_role_does_not_configure_its_surviving_xdg_surface() {
     for neighbor in [false, true] {
         let (mut server, mut app, mut other) = Server::new();
@@ -631,6 +674,7 @@ fn parked_unmap_retires_a_press_without_repainting() {
     state.pointer_absolute(InputTime::now(), point);
     state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
     action(&mut server, "focus-workspace", "down");
+    server.settle_motion();
     let state = &mut server.nagi;
     state.pointer_absolute(InputTime::now(), point + Point::from((1., 0.)));
     assert!(pointer.current_focus().is_some());
@@ -669,6 +713,7 @@ fn parked_dialog_only_redraws_the_overview_and_preserves_other_strips() {
     }
     let ws = server.nagi.scene.layout.active_workspace_id();
     let settle = |server: &mut Server| {
+        server.settle_motion();
         server.nagi.scene.sync_outputs();
         server
             .nagi
@@ -774,6 +819,7 @@ fn floating_tree_reenters_after_fixed_geometry_outlives_a_child() {
     root.commit();
     app.sync(&mut server);
     action(&mut server, "set-floating", "on");
+    server.settle_motion();
     let output = server.output.clone();
     for background in [false, true] {
         if background {
@@ -1006,6 +1052,7 @@ fn redrawing_another_output_does_not_block_a_static_windows_callback() {
     other.change_current_state(server.output.current_mode(), None, None, None);
     server.nagi.attach_secondary_output(&other);
     let root = app.editor(&mut server);
+    server.settle_motion();
     server.nagi.scene.sync_outputs();
     let surface = server
         .nagi
@@ -1073,6 +1120,7 @@ fn buffer_updates_wake_only_the_owner_and_configure_without_mapping_stays_idle()
     ));
     let second = app.editor(&mut server);
     let second_surface = server.nagi.keyboard_root_surface().unwrap();
+    server.settle_motion();
     let q = app.queue.handle();
     let child = app
         .bind::<wl_compositor::WlCompositor>()
@@ -1165,6 +1213,7 @@ fn reconfiguration_preserves_membership_and_last_draw_until_replaced() {
     assert!(state.execute_action(
         crate::action::Action::parse("focus-workspace", Some("down"), None, None).unwrap()
     ));
+    state.scene.advance(Instant::now() + Duration::from_secs(1));
     state.scene.sync_outputs();
     assert_eq!(state.scene.callback_windows(output).count(), 1);
     app.sync(&mut server);
@@ -1243,7 +1292,8 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
     server.nagi.scene.sync_outputs();
     app.sync(&mut server);
     app.events.membership.clear();
-    assert!(server.nagi.scene.advance());
+    let at = std::time::Instant::now() + server.nagi.scene.period();
+    assert!(server.nagi.scene.advance(at));
     role.set_position(1000, 0);
     root.commit();
     app.sync(&mut server);
@@ -1259,6 +1309,7 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
     app.sync(&mut server);
     assert_eq!(app.events.membership.last(), Some(&(moving.clone(), true)));
     // A workspace switch supersedes pending tree work in the same batch.
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
     role.set_position(1000, 0);
     root.commit();
     app.sync(&mut server);
@@ -1625,6 +1676,7 @@ fn popup_follows_focus_and_paces_callbacks_without_repainting_or_retargeting() {
         app.bind::<ZwpTextInputManagerV3>()
             .get_text_input(&app.bind(), &app.queue.handle(), ());
     app.editor(&mut server);
+    server.settle_motion();
     let enable = |app: &mut Peer, server: &mut Server| {
         text.enable();
         text.set_cursor_rectangle(12, 8, 0, 16);

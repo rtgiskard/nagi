@@ -277,6 +277,7 @@ fn pending_copy_preserves_but_cannot_restore_callback_eligibility() {
         .output
         .create_global::<Nagi>(&server.display.handle());
     let root = peer.editor(&mut server);
+    server.settle_motion();
     let surface = server.nagi.keyboard_root_surface().unwrap();
     server.nagi.scene.sync_outputs();
     server

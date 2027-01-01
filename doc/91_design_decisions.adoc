@@ -343,12 +343,12 @@ geometry, opacity, and effect parameters. Rendering consumes that presentation
 state. Animation must not change window ownership, focus, workspace membership,
 or column order while a transition is running.
 
-Nagi currently supports a shallow, layout-owned scroll animation configuration:
-`animation-duration-ms` and the bounded curves `linear`, `ease-out` and
-`ease-in-out`. This keeps target geometry and focus state separate from the
-presentation sample. Named cubic-Bezier curves, spring-style transitions and
-per-event animation tracks remain outside the current model until a concrete
-workflow justifies their additional state and validation rules.
+Layout settings select a shared duration and curve. The default `spring`
+retains forward velocity on retargeting, bounded to avoid overshoot. A
+change of focus that leaves the view target unchanged does not restart
+scrolling. Window rearrangement and workspace switching retain logical
+anchors, not copies of client buffers. Departing windows are drawn without
+accepting new presses. Paint-only transitions do not move input targets.
 
 The animation clock is event-driven: active transitions request frames, and a
 static compositor stops scheduling animation work when the transitions finish.

@@ -37,7 +37,7 @@ impl WinitFrame {
 
     pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) -> crate::Result<()> {
         let started = Instant::now();
-        if state.scene.advance() {
+        if state.scene.advance(started + state.scene.period()) {
             state.invalidate_pointer();
         }
         let locked = state.session_lock_active();
