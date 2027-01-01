@@ -486,6 +486,22 @@ Syntax can differ at the boundary: KDL uses
 Repeat and cooldown belong to the binding, not the action. `spawn` and
 `unbind` are local configuration operations, not IPC commands.
 
+Bindings and CLI commands describe intent, not wire requests. Moving a window
+within a layout is distinct from transferring it to another workspace or
+output. A whole workspace can move to another output, not into a workspace.
+Resolve output selectors against the live topology when the operation runs.
+
+The compositor reports whether an operation was applied, left the desktop
+unchanged, targeted a missing object, or was rejected. A workspace index just
+past the last occupied slot can open an empty workspace; attempt navigation
+before reporting a missing target. An applied close or resize means the
+compositor accepted the request, not that the client has finished handling it.
+
+Expose an operation through control IPC only when it has a stable contract and
+an external caller. New CLI spellings do not require protocol changes. See
+link:92_nagi_wayland_protocol.adoc[the Wayland protocol] for control requests
+and their result codes.
+
 Keep the CLI shallow. `nagi --help` lists session startup, validation, IPC and
 any enabled development commands. `nagi msg --help` lists actions and queries
 without a separate subcommand tree for each desktop object. Keep the
