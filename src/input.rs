@@ -96,6 +96,8 @@ pub struct PointerState {
     buttons: Vec<HeldButton>,
     scroll: ScrollScale,
     window_drag: Option<crate::layout::Drag>,
+    window_drag_started: bool,
+    window_drop: Option<crate::layout::DropTarget>,
     // Only consulted inside the synchronous PointerHandle::button callback.
     suppress_release: bool,
 }

@@ -19,6 +19,14 @@ pub(crate) struct Drag {
 }
 
 impl LayoutState {
+    pub(crate) fn is_tiled_move(drag: &Drag) -> bool {
+        !drag.floating && drag.edges.is_none()
+    }
+
+    pub(crate) fn drag_point(drag: &Drag, delta: Point<f64, Logical>) -> Point<f64, Logical> {
+        drag.start.loc + delta
+    }
+
     fn focused_rect(&self) -> Option<Rectangle<f64, Logical>> {
         if self.floating_active() {
             return Some(self.workspace().floating.last()?.rect);
@@ -85,8 +93,6 @@ impl LayoutState {
             if *e == Edges::default() {
                 return None;
             }
-        } else if !floating {
-            return None;
         }
         Some(Drag {
             id,
@@ -104,6 +110,9 @@ impl LayoutState {
         let start = drag.start;
         let work_area = self.work_area();
         let Some(edges) = drag.edges else {
+            if !drag.floating {
+                return false;
+            }
             let item = self.workspace_mut().floating.last_mut().unwrap();
             let mut rect = item.rect;
             rect.loc = start.loc + delta;
@@ -162,9 +171,7 @@ impl LayoutState {
         let area = self.area();
         let col = &self.workspace().columns[index];
         let resize_width = (edges.left || edges.right) && width.floor() != col.resolved.floor();
-        let resize_height = (edges.top || edges.bottom)
-            && col.tiles.len() > 1
-            && height != col.tiles[col.focused].height;
+        let resize_height = (edges.top || edges.bottom) && height != col.tiles[col.focused].height;
         let mut changed = resize_width && self.drag_width(width.floor() as i32);
         if resize_height {
             changed |= self.workspace_mut().columns[index].drag_height(area, height as i32);
@@ -183,6 +190,19 @@ mod tests {
         layout.set_viewport((1000., 800.).into());
         layout.insert_window(WindowId::from_raw(1), Limits::default());
         layout
+    }
+
+    #[test]
+    fn tiled_single_row_can_resize_height_with_the_pointer() {
+        let mut l = layout();
+        let drag = l
+            .begin_drag(Some(Edges {
+                bottom: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(l.update_drag(&drag, (0., -100.).into()));
+        assert_eq!(l.geometry(WindowId::from_raw(1)).unwrap().size.h, 652.);
     }
 
     #[test]
@@ -250,7 +270,8 @@ mod tests {
     fn floating_move_and_horizontal_drag_preserve_proportional_height() {
         let mut l = layout();
         let id = WindowId::from_raw(1);
-        assert!(l.begin_drag(None).is_none());
+        let tiled_move = l.begin_drag(None).unwrap();
+        assert!(LayoutState::is_tiled_move(&tiled_move));
         l.toggle_floating();
         l.resize_float(Resize::HeightPercent(50));
         let start = l.geometry(id).unwrap();
@@ -304,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn scrolled_corner_uses_viewport_and_singleton_stays_full_height() {
+    fn scrolled_corner_uses_viewport_and_singleton_allows_height_resize() {
         let mut l = layout();
         for n in 2..=4 {
             l.insert_window(WindowId::from_raw(n), Limits::default());
@@ -314,7 +335,12 @@ mod tests {
         let x = rect.loc.x - l.view_x() + rect.size.w - 1.;
         let corner = l.resize_corner((x, 50.).into()).unwrap();
         assert!(corner.right && corner.top);
-        let drag = l.begin_drag(Some(corner)).unwrap();
+        let drag = l
+            .begin_drag(Some(Edges {
+                right: true,
+                ..Edges::default()
+            }))
+            .unwrap();
         assert_eq!(
             drag.edges,
             Some(Edges {
@@ -344,7 +370,13 @@ mod tests {
             top: true,
             ..Edges::default()
         });
-        assert!(l.begin_drag(corner).is_none());
+        assert_eq!(
+            l.begin_drag(corner).unwrap().edges,
+            Some(Edges {
+                top: true,
+                ..Edges::default()
+            })
+        );
         l.toggle_floating();
         let drag = l.begin_drag(corner).unwrap();
         assert_eq!(

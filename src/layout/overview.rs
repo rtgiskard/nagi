@@ -146,6 +146,17 @@ impl WorkspacePreview<'_> {
 }
 
 impl LayoutState {
+    pub(crate) fn drop_target(
+        &self,
+        point: smithay::utils::Point<f64, Logical>,
+    ) -> (DropTarget, Rectangle<f64, Logical>) {
+        self.workspaces()
+            .find(|workspace| workspace.active)
+            .expect("active workspace")
+            .preview()
+            .drop_target(point)
+    }
+
     pub(crate) fn clear_workspace_previews(&mut self) {
         let stack = self.stack_mut();
         for ws in stack.above.iter_mut().chain(&mut stack.below) {

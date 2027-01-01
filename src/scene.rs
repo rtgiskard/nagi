@@ -232,6 +232,8 @@ pub(crate) struct Scene {
     pub layout: LayoutState,
     pub windows: WindowRegistry,
     pub(crate) overview: Overview,
+    pub(crate) interactive_drag: Option<crate::overview::Drag>,
+    pub(crate) interactive_drop: Option<Rectangle<f64, Logical>>,
     pub(crate) layers: layers::Layers,
     pub(crate) layer_rules: crate::config::layers::Layers,
     input_popup: Option<ime::InputPopup>,
@@ -1132,6 +1134,10 @@ impl Scene {
             self.for_each_preview(visit);
             return;
         }
+        if self.outputs.active.as_ref() == Some(&state.id) && self.interactive_drag.is_some() {
+            self.interactive_move_projection(state, &mut visit);
+            return;
+        }
         self.desktop_projection(state, &mut visit);
         if self.outputs.is_active(&state.output)
             && let Some(slide) = &self.slide
@@ -1162,6 +1168,43 @@ impl Scene {
                     .geometry
                     .candidate(id, rect.loc + offset, view, state.scale, state.bounds)
             {
+                visit(item);
+            }
+        }
+    }
+
+    fn interactive_move_projection(&self, state: &OutputState, mut visit: impl FnMut(Projection)) {
+        let stack = self
+            .layout
+            .stack_for_output(&state.id)
+            .expect("bound output stack");
+        let view = self.stack_view(&state.id, stack);
+        let right = view + f64::from(state.bounds.size.w) / state.scale;
+        let drag = self.interactive_drag.expect("interactive move");
+        for (id, rect) in self
+            .visible_for(view, right, state, stack)
+            .placements(stack, view)
+            .filter(|(id, _)| *id != drag.id)
+        {
+            let entry = self.windows.projected_window(id);
+            if let Some(item) =
+                entry
+                    .geometry
+                    .candidate(id, rect.loc, view, state.scale, state.bounds)
+            {
+                visit(item);
+            }
+        }
+        if self.windows.mapped(drag.id) {
+            let geometry = self.windows.projected_window(drag.id).geometry;
+            if let Some(mut item) = geometry.candidate(
+                drag.id,
+                drag.point - drag.offset,
+                view,
+                state.scale,
+                state.bounds,
+            ) {
+                item.dragging = true;
                 visit(item);
             }
         }

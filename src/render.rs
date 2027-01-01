@@ -328,6 +328,30 @@ pub(crate) fn append_scene(
         );
         elements.extend(marker.map(FrameElement::Border));
     }
+    if active
+        && !overview
+        && let Some(marker) = scene.interactive_drop
+    {
+        static INTERACTIVE_MARKER: LazyLock<Id> = LazyLock::new(Id::new);
+        let rect = marker.to_physical_precise_round(scale);
+        let viewport = scene
+            .bounds()
+            .map(|bounds| bounds.to_physical_precise_round(scale))
+            .unwrap_or_default();
+        let marker = round::Border::new(
+            &INTERACTIVE_MARKER,
+            rect,
+            viewport,
+            None,
+            4. * scale as f32,
+            Stroke {
+                width: 0.,
+                paint: scene.layout.options.insert_hint,
+            },
+            1.,
+        );
+        elements.extend(marker.map(FrameElement::Border));
+    }
     let selection = scene.overview.options.selection;
     for item in scene.render_candidates_for(output) {
         let scale = item.scale;

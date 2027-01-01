@@ -69,6 +69,7 @@ impl WindowState {
     fn configure_placement(&mut self, layout: &crate::layout::LayoutState, id: WindowId) {
         // Metadata, opening rules or the connector may have changed since
         // initial configure. Hidden dialogs defer their size until entry.
+        self.update_tiled_state(!layout.is_floating(id) && !self.modes.active());
         let target = layout.target_size(id);
         let size = if target.is_some() && self.modes.active() {
             self.modes.size(layout)
@@ -573,6 +574,7 @@ impl Nagi {
         if !window.modes.active() {
             window.resize_to(self.scene.layout.target_size(id));
         }
+        window.update_tiled_state(!self.scene.layout.is_floating(id) && !window.modes.active());
     }
 
     pub(crate) fn resize_layout(&mut self, column: Option<usize>) {
@@ -698,7 +700,7 @@ impl Nagi {
         }
         // A rejected index must leave an active drag intact. A successful
         // transfer can invalidate the drag even when its window keeps focus.
-        self.finish_window_drag();
+        self.cancel_window_drag();
         self.scene.workspace_changed();
         self.resize_layout(None);
         self.active_layout_changed();

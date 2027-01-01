@@ -260,7 +260,6 @@ impl Column {
     pub(super) fn can_drag_height(&self, area: Area) -> bool {
         let tile = &self.tiles[self.focused];
         self.display == super::ColumnDisplay::Normal
-            && self.tiles.len() > 1
             && tile.bound_height(self.row_room(area, self.row_gap(area))) > tile.min_height()
     }
 
