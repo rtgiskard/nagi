@@ -90,7 +90,8 @@ pub(super) fn resolve(
     let output = scene
         .outputs()
         .find(|output| scene.output_id(output) == Some(owner))?;
-    Some((output.clone(), Some(id), size(scene, id, output)))
+    let size = size(scene, id, output);
+    (size.w > 0 && size.h > 0).then_some((output.clone(), Some(id), size))
 }
 
 fn metadata(surface: &ToplevelSurface, publish: impl FnOnce(&str, &str)) {

@@ -51,9 +51,11 @@ impl Reflow {
     }
 
     fn target_reach(&self, offsets: &HashMap<WindowId, Position>) -> (bool, f64) {
-        let mut reach = 0.0_f64;
+        let reach = offsets
+            .values()
+            .map(|offset| offset.x.abs())
+            .fold(0.0_f64, f64::max);
         let same_offsets = offsets.iter().all(|(id, offset)| {
-            reach = reach.max(offset.x.abs());
             self.offsets
                 .get(id)
                 .is_some_and(|old| old.upscale(self.remaining) == *offset)
@@ -112,8 +114,7 @@ impl Scene {
             self.reflow.clear();
             return;
         }
-        let mut offsets = std::mem::take(&mut self.reflow.offsets);
-        offsets.clear();
+        let mut offsets = HashMap::with_capacity(self.reflow.offsets.len());
         for (id, target) in self.anchors() {
             if let Some(old) = before.positions.remove(&id)
                 && old != target
@@ -168,5 +169,22 @@ mod tests {
         assert_eq!(reflow.target_reach(&offsets), (true, 5.));
         reflow.remaining = 0.25;
         assert!(!reflow.target_reach(&offsets).0);
+    }
+
+    #[test]
+    fn reflow_reach_scans_offsets_after_a_mismatch() {
+        let first = WindowId::from_raw(1);
+        let second = WindowId::from_raw(2);
+        let reflow = Reflow {
+            offsets: [(first, Position::from((1., 0.)))].into_iter().collect(),
+            ..Default::default()
+        };
+        let offsets = [
+            (first, Position::from((2., 0.))),
+            (second, Position::from((100., 0.))),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(reflow.target_reach(&offsets), (false, 100.));
     }
 }

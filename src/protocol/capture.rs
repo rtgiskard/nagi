@@ -138,6 +138,15 @@ impl Capture {
             let Some(size) = update(stream) else {
                 return true;
             };
+            if size.w <= 0 || size.h <= 0 {
+                if let Some((frame, _)) = self.pending.remove(session) {
+                    frame.failed(FailureReason::BufferConstraints);
+                }
+                if session.is_alive() {
+                    session.stopped();
+                }
+                return false;
+            }
             stream.history = capture::History::default();
             if stream.size != size {
                 stream.size = size;

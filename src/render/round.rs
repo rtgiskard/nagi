@@ -305,11 +305,11 @@ impl Fill {
         visible: Area,
     ) -> Option<Self> {
         let (from, to, gradient) = match (from, to) {
-            (Paint::Solid(from), Paint::Solid(to)) => (
-                (super::premultiplied(from, 1.), super::premultiplied(to, 1.)),
-                (super::premultiplied(from, 1.), super::premultiplied(to, 1.)),
-                [0.; 3],
-            ),
+            (Paint::Solid(from), Paint::Solid(to)) => {
+                let from = super::premultiplied(from, 1.);
+                let to = super::premultiplied(to, 1.);
+                ((from, from), (to, to), [0.; 3])
+            }
             (
                 Paint::Linear {
                     from: from_a,
