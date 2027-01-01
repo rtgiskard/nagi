@@ -1,4 +1,4 @@
-use crate::protocol::ime::tests::{Events, Peer, Server};
+use crate::protocol::test_support::{Events, Peer, Server};
 use smithay::{
     backend::input::{InputTime, KeyState, Keycode},
     input::pointer::RelativeMotionEvent,

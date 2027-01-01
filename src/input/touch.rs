@@ -519,7 +519,7 @@ impl TouchGrab<Nagi> for ContactGrab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ime::tests::{Peer, Server, TouchNotice::*};
+    use crate::protocol::test_support::{Peer, Server, TouchNotice::*};
     use wayland_client::protocol::{
         wl_compositor::WlCompositor, wl_seat::WlSeat, wl_subcompositor::WlSubcompositor,
     };

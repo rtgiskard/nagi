@@ -16,6 +16,8 @@ pub(crate) mod presentation;
 mod primary;
 pub(crate) mod screencopy;
 pub(crate) mod session_lock;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod xdg_shell;
 
 #[cfg(any(test, feature = "benchmark"))]

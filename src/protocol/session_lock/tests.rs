@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::ime::tests::{Events, Peer, Server, TouchNotice};
+use crate::protocol::test_support::{Events, Peer, Server, TouchNotice};
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState, Keycode},
     output::{Mode, PhysicalProperties, Scale, Subpixel},
@@ -252,7 +252,7 @@ fn only_the_lockers_cursor_receives_frames_during_lock() {
             .nagi
             .scene
             .set_cursor_tree(Some((&surface, Default::default())));
-        let states = crate::protocol::ime::tests::presented(&surface);
+        let states = crate::protocol::test_support::presented(&surface);
         let (_, pending) = crate::protocol::presentation::collect_feedback(
             &mut server.nagi.scene,
             &output,

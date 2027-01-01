@@ -1096,7 +1096,7 @@ mod tests {
     fn metadata_rules_update_hidden_windows_without_reapplying_opening_size() {
         use crate::{
             layout::{Resize, Transfer, WorkspaceTarget},
-            protocol::ime::tests::Server,
+            protocol::test_support::Server,
         };
         use wayland_client::protocol::wl_compositor::WlCompositor;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
@@ -1156,7 +1156,7 @@ mod tests {
 
     #[test]
     fn opening_width_survives_mapping_but_not_a_later_user_resize() {
-        use crate::{layout::Resize, protocol::ime::tests::Server};
+        use crate::{layout::Resize, protocol::test_support::Server};
         let (mut server, mut app, _) = Server::new();
         server.nagi.scene.windows.rules =
             Config::parse("windows { rule { open { width 310; } } }".into())

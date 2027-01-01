@@ -143,7 +143,7 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{action::Action, protocol::ime::tests::Server};
+    use crate::{action::Action, protocol::test_support::Server};
     use smithay::output::{Mode, PhysicalProperties, Scale, Subpixel};
     use wayland_client::protocol::{wl_compositor, wl_output};
     use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;

@@ -102,7 +102,7 @@ fn menu_opened_during_overview_exit_follows_panel_visibility() {
 
 #[test]
 fn fullscreen_pairs_pointer_releases_and_cancels_only_hidden_contacts() {
-    use crate::protocol::ime::tests::TouchNotice::{Cancel, Down, Frame, Up};
+    use crate::protocol::test_support::TouchNotice::{Cancel, Down, Frame, Up};
     for (layer, expected) in [
         (Layer::Top, &[Down, Cancel][..]),
         (Layer::Overlay, &[Down, Up, Frame][..]),

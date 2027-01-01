@@ -1,4 +1,4 @@
-use crate::protocol::ime::tests::{Events, Server};
+use crate::protocol::test_support::{Events, Server};
 use std::sync::{Arc, Mutex};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, protocol::wl_seat::WlSeat};
 use wayland_protocols::{

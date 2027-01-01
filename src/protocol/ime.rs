@@ -1,5 +1,5 @@
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 use crate::{scene::PopupChange, state::Nagi, window::SubsurfaceCount};
 use smithay::{

@@ -1,5 +1,5 @@
 use crate::{
-    protocol::ime::tests::{Events, Server, presented},
+    protocol::test_support::{Events, Server, presented},
     state::Nagi,
 };
 use smithay::output::Mode;

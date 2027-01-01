@@ -1,7 +1,7 @@
 mod authority;
 
 use crate::{
-    protocol::ime::tests::{Events, Peer, Server},
+    protocol::test_support::{Events, Peer, Server},
     scene::Target,
 };
 use smithay::{
@@ -279,7 +279,7 @@ fn overview_launcher_loses_focus_on_unmap_and_exclusive_takeover() {
 
 #[test]
 fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
-    use crate::protocol::ime::tests::TouchNotice::*;
+    use crate::protocol::test_support::TouchNotice::*;
     use smithay::backend::input::ButtonState;
     let (mut server, mut app, _) = Server::new();
     server.nagi.seat.add_touch();

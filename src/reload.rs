@@ -107,7 +107,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ime::tests::Server;
+    use crate::protocol::test_support::Server;
     use smithay::backend::input::{InputTime, KeyState, Keycode};
 
     #[test]
@@ -153,7 +153,7 @@ mod tests {
         state.finish_frame(
             std::time::Instant::now(),
             &server.output,
-            &crate::protocol::ime::tests::presented(&root),
+            &crate::protocol::test_support::presented(&root),
             None,
         );
         apply_config(state, preferences()).unwrap();
