@@ -14,16 +14,22 @@ link:../rust-toolchain.toml[the project's toolchain and components].
 [cols="1,2",options="header"]
 |===
 |Command |Purpose
-|`cargo build --locked` |Build and link the debug binary
-|`cargo build --locked --no-default-features` |Omit Xwayland satellite integration
-|`cargo test --locked` |Run the tests without a desktop session
+|`make build` |Build the debug binary with the Git revision
 |`make lint` |Check formatting and run Clippy with warnings denied
 |`make release` |Build the optimized desktop executable at `.cache/target/release/nagi`
 |`make benchmark` |Build the same target with the optional `benchmark` feature
-|`cargo test --locked --features benchmark benchmark::` |Run benchmark tests without a desktop session
 |`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
 |`make install DESTDIR="$PWD/.cache/stage" PREFIX=/usr` |Stage the binary, Wayland session entry, systemd user target and portal preferences under `.cache/stage/usr/`
+|`cargo build --locked` |Build and link the debug binary
+|`cargo build --locked --no-default-features` |Omit Xwayland satellite integration
+|`cargo test --locked` |Run the tests without a desktop session
+|`cargo test --locked --features benchmark benchmark::` |Run benchmark tests without a desktop session
 |===
+
+`nagi -V` and `nagi --version` show the Cargo version followed by the build
+identity in parentheses. Make uses `git describe --long --tags --always --dirty`
+when available, or `unknown` outside a checkout. Plain Cargo uses the package
+version. Set `NAGI_GIT_VERSION` at build time to override either default.
 
 The examples use `nagi` on `PATH`. To use your debug build for both the
 compositor and its IPC client, run `export PATH="$PWD/.cache/target/debug:$PATH"`

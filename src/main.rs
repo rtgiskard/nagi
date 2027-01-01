@@ -36,7 +36,12 @@ fn main() -> ExitCode {
         None if first.is_none() => run(None, false),
         Some("--session") if args.next().is_none() => run(None, true),
         Some("-V" | "--version") if args.next().is_none() => {
-            println!("nagi {}", env!("CARGO_PKG_VERSION"));
+            let version = env!("CARGO_PKG_VERSION");
+            let build = option_env!("NAGI_GIT_VERSION")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(version);
+            println!("nagi {version} ({build})");
             return ExitCode::SUCCESS;
         }
         Some("-h" | "--help") if args.next().is_none() => {

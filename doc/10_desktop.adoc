@@ -652,4 +652,4 @@ b2sum --check --ignore-missing BLAKE2SUMS &&
 
 Run the extracted `bin/nagi` in place for an ad-hoc session. For
 <<desktop-login>>, install `bin/`, `lib/` and `share/` under the same prefix.
-`build-info.txt` records the compiler version and build flags.
+`build-info.txt` records the build identity, compiler version and build flags.

@@ -5,6 +5,10 @@ DIST_DIR ?= .cache/dist
 PREFIX ?= /usr/local
 DESTDIR ?=
 
+ifndef NAGI_GIT_VERSION
+export NAGI_GIT_VERSION := $(shell git describe --long --tags --always --dirty 2>/dev/null || printf unknown)
+endif
+
 .PHONY: build release benchmark package install install-only lint clean
 
 build:
@@ -24,6 +28,7 @@ package: release
 	$(MAKE) install-only DESTDIR="$$stage" PREFIX="/$(PACKAGE_NAME)"; \
 	{ \
 		printf 'Package: %s\n' "$(PACKAGE_NAME)"; \
+		printf 'Build: %s\n' "$$NAGI_GIT_VERSION"; \
 		printf 'RUSTFLAGS: %s\n' "$${RUSTFLAGS:-<unset>}"; \
 		rustc --version; \
 	} > "$$stage/$(PACKAGE_NAME)/build-info.txt"; \

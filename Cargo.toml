@@ -1,6 +1,6 @@
 [package]
 name = "nagi"
-version = "0.1.0"
+version = "0.1.7"
 edition = "2024"
 description = "a wayland compositor, maybe a simpler niri"
 repository = "https://github.com/rtgiskard/nagi"
