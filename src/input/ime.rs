@@ -55,6 +55,10 @@ impl ImeKeys {
         self.held.iter().any(|key| key.code == code)
     }
 
+    pub(super) fn inherited(&self, code: Keycode) -> bool {
+        self.held.iter().any(|key| key.code == code && key.enters) || self.active(code).is_some()
+    }
+
     fn active(&self, code: Keycode) -> Option<u64> {
         self.physical
             .iter()
@@ -112,12 +116,12 @@ impl ImeKeys {
                 .map(|i| self.physical.swap_remove(i).press);
             forward = false;
             if grabbed {
-                // Smithay removes this code from the next enter even though
-                // the current focus has not seen the release yet.
-                for key in &mut self.held {
-                    if key.code == code {
-                        key.enters = false;
-                    }
+                // Only this physical cycle expires. A separate virtual hold of the
+                // same key must survive even while the grab is deciding on key-up.
+                if let Some(press) = press
+                    && let Some(key) = self.held.iter_mut().find(|key| key.press == Some(press))
+                {
+                    key.enters = false;
                 }
             } else if let Some(press) = press
                 && let Some(i) = self.held.iter().position(|key| key.press == Some(press))
@@ -200,9 +204,7 @@ impl ImeKeys {
             return false;
         }
         let forward = !self.held(code);
-        let enters = forward
-            || active.is_some()
-            || self.held.iter().any(|key| key.code == code && key.enters);
+        let enters = press.is_none() || forward || active.is_some();
         self.held.push(Held {
             code,
             source,
@@ -225,8 +227,7 @@ impl ImeKeys {
     pub(crate) fn entered(&mut self) {
         self.invalidate_returns();
         self.modifiers = None;
-        self.held
-            .retain(|key| key.enters || self.physical.iter().any(|p| p.code == key.code));
+        self.held.retain(|key| key.enters);
         for i in 0..self.physical.len() {
             let Physical { code, press } = self.physical[i];
             self.inherit(code, press);
@@ -254,6 +255,17 @@ impl Nagi {
     fn release_ime_keys(&mut self, source: Option<KeyboardSource>) {
         let mut keys = self.ime_keys.take().unwrap();
         let keyboard = self.seat.get_keyboard().unwrap();
+        if source.is_none() {
+            // No return can arrive for an unclaimed press after the grab ends.
+            // Retire it without issuing an orphan release to the current editor.
+            keys.physical.retain(|p| {
+                if keys.held.iter().any(|key| key.press == Some(p.press)) {
+                    return true;
+                }
+                keyboard.set_forwarded_key_state(p.code, KeyState::Released);
+                false
+            });
+        }
         for i in (0..keys.held.len()).rev() {
             let held = &mut keys.held[i];
             if source.is_some_and(|source| held.source != source) {
@@ -267,7 +279,8 @@ impl Nagi {
                 held.source = KeyboardSource::MAIN;
                 continue;
             }
-            let code = keys.held.swap_remove(i).code;
+            let removed = keys.held.swap_remove(i);
+            let code = removed.code;
             if !keys.held(code) {
                 keyboard.input_forward_bypassing_grab(
                     self,
@@ -277,6 +290,11 @@ impl Nagi {
                     InputTime::now(),
                     false,
                 );
+                if keys.active(code).is_some() {
+                    keyboard.set_forwarded_key_state(code, KeyState::Pressed);
+                }
+            } else if removed.enters && !keys.inherited(code) {
+                keyboard.set_forwarded_key_state(code, KeyState::Released);
             }
         }
         // Enter announces the physical mask too. A later physical change may
@@ -323,15 +341,19 @@ impl VirtualKeyboardHandler for Nagi {
             InputEvent::Keyboard { event } => {
                 let device = event.device();
                 let pressed = event.state() == KeyState::Pressed;
-                if !returning(&device)
-                    || (pressed && !self.ime_focus_current(&keyboard))
-                    || !self.ime_keys.as_mut().unwrap().forward(
-                        device.source(),
-                        event.key_code(),
-                        event.state(),
-                        event.time(),
-                    )
-                {
+                if !returning(&device) || (pressed && !self.ime_focus_current(&keyboard)) {
+                    return;
+                }
+                let code = event.key_code();
+                let keys = self.ime_keys.as_mut().unwrap();
+                let inherited = keys.inherited(code);
+                let forward = keys.forward(device.source(), code, event.state(), event.time());
+                let inherit = keys.inherited(code);
+                if !forward {
+                    // Coalescing equal keycodes can change ownership without a wire edge.
+                    if inherited != inherit {
+                        keyboard.set_forwarded_key_state(code, event.state());
+                    }
                     return;
                 }
                 let serial = SERIAL_COUNTER.next_serial();
@@ -345,6 +367,8 @@ impl VirtualKeyboardHandler for Nagi {
                 );
                 if pressed {
                     self.keyboard_trigger(&keyboard, serial);
+                } else if inherit {
+                    keyboard.set_forwarded_key_state(code, KeyState::Pressed);
                 }
             }
             InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {

@@ -117,9 +117,16 @@ current focus. When returning unhandled keys, preserve the original key
 code, press or release state and millisecond timestamp. Nagi uses this
 combination to reject late presses after a focus change or suspension,
 tracking up to 64 unmatched events per keyboard grab. A matching release
-can still end a press inherited by the new focus. The virtual keyboard protocol carries
-no focus serial. A reply with a new timestamp or one no longer tracked
-cannot reliably be distinguished from new input.
+can still end a press inherited by the new focus. The virtual keyboard
+protocol carries no focus serial. A reply with a new timestamp or one no
+longer tracked cannot reliably be distinguished from new input.
+
+A `wl_keyboard` bound while an editor already has focus receives that
+editor's held keys and modifier mask. Changing focus instead transfers the
+keys still held for the next editor. For example, while the input method
+is processing a physical key release, the current editor may still see the
+key as down, but the next editor does not inherit it unless another source
+holds it. Ending the grab discards presses that never reached an editor.
 
 == Keyboard shortcuts
 

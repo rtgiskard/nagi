@@ -867,6 +867,9 @@ impl Nagi {
                 return;
             }
             keyboard.input_forward(self, code, key_state, serial, time, changed);
+            if grabbed && !pressed && self.ime_keys.as_ref().unwrap().inherited(code) {
+                keyboard.set_forwarded_key_state(code, KeyState::Pressed);
+            }
             // A popup grab can change focus while forwarding this key.
             if pressed && !grabbed {
                 self.keyboard_trigger(&keyboard, serial);
