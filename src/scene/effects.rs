@@ -112,8 +112,8 @@ impl Scene {
             if self.windows.mapped_toplevel(id).is_none() {
                 continue;
             }
-            let (_, policy, urgent) = self.windows.render_window(id);
-            if urgent
+            let (_, policy, status) = self.windows.render_window(id);
+            if status.urgent
                 || !(policy.focus_ring.enabled || policy.border.enabled)
                 || crate::render::stroke(policy, true, false, None, 1.)
                     == crate::render::stroke(policy, false, false, None, 1.)

@@ -96,6 +96,7 @@ pub(super) struct Scanout {
 
 enum Submission {
     Frame(RenderElementStates, Option<Planes>),
+    RetryComposited(DrmError),
     RetrySoftwareCursor(DrmError),
     RetryFixedRefresh(DrmError),
 }
@@ -137,10 +138,12 @@ fn vrr_rejected(error: &DrmError) -> bool {
     matches!(error, DrmError::TestFailed(_)) || configuration_rejected(error)
 }
 
-fn rejected_submission(error: DrmError, auto_cursor: bool) -> Result<Submission> {
+fn rejected_submission(error: DrmError, direct: bool, auto_cursor: bool) -> Result<Submission> {
     let rejected = matches!(error, DrmError::UnsupportedPlaneConfiguration(_))
         || configuration_rejected(&error);
-    if rejected && auto_cursor {
+    if rejected && direct {
+        Ok(Submission::RetryComposited(error))
+    } else if rejected && auto_cursor {
         Ok(Submission::RetrySoftwareCursor(error))
     } else {
         Err(error.into())
@@ -307,7 +310,9 @@ impl Scanout {
                     ),
                     formats: formats.clone(),
                 },
-                GbmFramebufferExporter::new(gbm.clone(), NodeFilter::None),
+                // Client DMA-BUFs need not carry a node hint. Import on our
+                // single KMS device and let its atomic plane test decide.
+                GbmFramebufferExporter::new(gbm.clone(), NodeFilter::All),
                 code,
                 modifiers,
                 device.cursor_size(),
@@ -474,18 +479,35 @@ impl Scanout {
         elements: &[render::FrameElement],
         cursor_count: usize,
         background: [f32; 4],
+        mut primary: FrameFlags,
         mut stats: Option<&mut Stats>,
     ) -> Result<(RenderElementStates, Option<Planes>)> {
         loop {
             // Specialize the render/wait/queue path once per attempt.
             let submission = match stats.as_deref_mut() {
-                Some(s) => {
-                    self.try_submit(renderer, elements, cursor_count, background, || Some(s))
-                }
-                None => self.try_submit(renderer, elements, cursor_count, background, || None),
+                Some(s) => self.try_submit(
+                    renderer,
+                    elements,
+                    cursor_count,
+                    background,
+                    primary,
+                    || Some(s),
+                ),
+                None => self.try_submit(
+                    renderer,
+                    elements,
+                    cursor_count,
+                    background,
+                    primary,
+                    || None,
+                ),
             }?;
             match submission {
                 Submission::Frame(states, submitted) => return Ok((states, submitted)),
+                Submission::RetryComposited(err) => {
+                    eprintln!("nagi: direct scanout rejected: {err}; retrying composited");
+                    primary = FrameFlags::empty();
+                }
                 Submission::RetryFixedRefresh(err) => {
                     if let Some(stats) = stats.as_deref_mut() {
                         stats.retries_vrr += 1;
@@ -518,13 +540,14 @@ impl Scanout {
         elements: &[render::FrameElement],
         cursor_count: usize,
         background: [f32; 4],
+        primary: FrameFlags,
         measurement: impl FnOnce() -> Option<&'a mut Stats>,
     ) -> Result<Submission> {
         let mut stats = measurement();
         // Keep a cursor tree together: Smithay can put only one element on
         // the cursor plane. Do not promote its other surfaces to overlays.
         let flags = if cursor_count == 0 {
-            FrameFlags::DEFAULT - FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+            primary
         } else if self.cursor_mode == CursorMode::Software
             || cursor_count > 1
             // Smithay can copy the entire SHM buffer even for a top-left crop.
@@ -532,7 +555,7 @@ impl Scanout {
         {
             FrameFlags::empty()
         } else {
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+            primary | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
         };
         let start = stats.as_ref().map(|_| now());
         let frame = self
@@ -613,6 +636,7 @@ impl Scanout {
             }
             Err(FrameError::DrmError(error)) => rejected_submission(
                 error,
+                planes.swapchain.is_none(),
                 self.cursor_mode == CursorMode::Auto && frame.cursor_element.is_some(),
             ),
             Err(error) => Err(error.into()),
@@ -788,11 +812,26 @@ impl OutputSlot {
             s.captures += captures;
             s.capture.record(now() - prepared);
         }
+        // A fullscreen buffer can differ from our swapchain in both fourcc
+        // and modifier. Let atomic KMS test the actual client layout.
+        let primary = if !locked
+            && let [surface @ render::FrameElement::Surface(_)] = &self.elements[cursor_count..]
+            && !surface.is_cropped()
+            && surface.alpha() == 1.
+            && scene.fullscreen_for(output)
+            && !scanout.compositor.surface().is_legacy()
+        {
+            // Smithay checks ALLOW_SCANOUT before testing the ANY modifier.
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
+        } else {
+            FrameFlags::empty()
+        };
         let (mut states, mut planes) = scanout.submit(
             renderer,
             &self.elements,
             cursor_count,
             background,
+            primary,
             stats.as_deref_mut(),
         )?;
         let submitted = planes.is_some();
@@ -964,12 +1003,18 @@ mod tests {
     #[test]
     fn ambiguous_modeset_failures_do_not_disable_hardware() {
         let handle = std::num::NonZeroU32::MIN;
-        assert!(rejected_submission(DrmError::TestFailed(handle.into()), true).is_err());
-        assert!(rejected_submission(DrmError::DeviceInactive, true).is_err());
+        assert!(rejected_submission(DrmError::TestFailed(handle.into()), true, true).is_err());
+        assert!(rejected_submission(DrmError::DeviceInactive, true, true).is_err());
         let rejected = || DrmError::UnsupportedPlaneConfiguration(handle.into());
-        assert!(rejected_submission(rejected(), false).is_err());
+        assert!(rejected_submission(rejected(), false, false).is_err());
+        for cursor in [true, false] {
+            assert!(matches!(
+                rejected_submission(rejected(), true, cursor),
+                Ok(Submission::RetryComposited(_))
+            ));
+        }
         assert!(matches!(
-            rejected_submission(rejected(), true),
+            rejected_submission(rejected(), false, true),
             Ok(Submission::RetrySoftwareCursor(_))
         ));
     }

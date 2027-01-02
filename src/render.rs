@@ -354,7 +354,7 @@ fn append_window(
     let start = elements.len();
     let scale = item.scale;
     let opacity = item.policy.opacity * if item.dragging { 0.76 } else { 1. };
-    let radius = item.policy.corner_radius * scale as f32;
+    let radius = item.corner_radius * scale as f32;
     let clip = item.bounds;
     let selected =
         (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
@@ -417,6 +417,16 @@ fn append_window(
                 scale,
                 opacity,
                 |surface, _, area| {
+                    // Only an unmasked surface can expose its buffer to KMS.
+                    // Overview uses a different scale from the output.
+                    if !overview
+                        && radius == 0.
+                        && clip.contains_rect(area)
+                        && item.clip.is_none_or(|band| band.contains_rect(area))
+                    {
+                        elements.push(surface.into());
+                        return;
+                    }
                     elements.push(FrameElement::Rounded(round::RoundedSurface::new(
                         surface, area, clip, radius, scale, item.clip,
                     )));

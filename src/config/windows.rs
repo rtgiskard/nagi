@@ -133,7 +133,7 @@ impl Default for Shadow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowPolicy {
     pub opacity: f32,
-    pub corner_radius: f32,
+    pub corner_radius: Option<f32>,
     pub clip_to_geometry: bool,
     pub border: Border,
     pub focus_ring: FocusRing,
@@ -144,7 +144,7 @@ impl Default for WindowPolicy {
     fn default() -> Self {
         Self {
             opacity: 1.0,
-            corner_radius: 4.0,
+            corner_radius: None,
             clip_to_geometry: true,
             border: Border::default(),
             focus_ring: FocusRing::default(),
@@ -204,7 +204,7 @@ impl Windows {
                 continue;
             }
             policy.opacity = rule.opacity.unwrap_or(policy.opacity);
-            policy.corner_radius = rule.corner_radius.unwrap_or(policy.corner_radius);
+            policy.corner_radius = rule.corner_radius.or(policy.corner_radius);
             policy.clip_to_geometry = rule.clip_to_geometry.unwrap_or(policy.clip_to_geometry);
             if let Some(rule) = &rule.border {
                 rule.apply(&mut policy.border);
@@ -786,7 +786,7 @@ mod tests {
         let tiled = WindowMatch::default();
         let base = WindowPolicy {
             opacity: 0.5,
-            corner_radius: 4.5,
+            corner_radius: Some(4.5),
             clip_to_geometry: true,
             ..WindowPolicy::default()
         };
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(
             windows.policy(floating),
             WindowPolicy {
-                corner_radius: 8.0,
+                corner_radius: Some(8.0),
                 border: Border {
                     enabled: true,
                     ..base.border
@@ -822,7 +822,7 @@ mod tests {
             windows.policy(tagged),
             WindowPolicy {
                 opacity: 0.12,
-                corner_radius: 0.0,
+                corner_radius: Some(0.0),
                 ..base
             }
         );
@@ -1090,6 +1090,41 @@ mod tests {
         );
         assert_eq!(open.workspace.map(|n| n.get()), Some(2));
         assert_eq!(open.output.as_deref(), Some("DP-1"));
+    }
+
+    #[test]
+    fn fullscreen_squares_default_corners_but_preserves_an_explicit_radius() {
+        use crate::protocol::test_support::Server;
+        use wayland_client::protocol::wl_compositor::WlCompositor;
+        use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+
+        let (mut server, mut peer, _) = Server::new();
+        server.nagi.scene.windows.rules =
+            Config::for_test(r#"windows { rule { match title=rounded; corner-radius 4; }; }"#)
+                .windows;
+        let q = peer.queue.handle();
+        let root = peer.bind::<WlCompositor>().create_surface(&q, ());
+        let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        root.commit();
+        peer.sync(&mut server);
+        root.attach(Some(&peer.buffer()), 0, 0);
+        root.commit();
+        peer.sync(&mut server);
+        let id = server.nagi.focused_window().unwrap();
+        let radius = |server: &Server| server.nagi.scene.windows.status(id).corner_radius;
+        top.set_fullscreen(None);
+        peer.sync(&mut server);
+        assert_eq!(radius(&server), 0.);
+        top.set_title("rounded".into());
+        peer.sync(&mut server);
+        assert_eq!(radius(&server), 4.);
+        top.set_title("plain".into());
+        peer.sync(&mut server);
+        assert_eq!(radius(&server), 0.);
+        top.unset_fullscreen();
+        peer.sync(&mut server);
+        assert_eq!(radius(&server), 4.);
     }
 
     #[test]

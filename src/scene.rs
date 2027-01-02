@@ -256,6 +256,7 @@ pub(crate) struct Placement<'a> {
     pub clip: Option<Rectangle<i32, Physical>>,
     pub viewport: Rectangle<i32, Physical>,
     pub policy: &'a crate::config::windows::WindowPolicy,
+    pub corner_radius: f32,
     pub focused: bool,
     pub opening: Option<(&'a crate::render::OpeningBuffer, f32)>,
     pub emphasis: Option<f32>,
@@ -338,12 +339,12 @@ impl Projection {
         if !self.bounds.to_f64().contains(point) {
             return None;
         }
-        let (window, policy, _) = windows.render_window(self.id);
+        let (window, policy, status) = windows.render_window(self.id);
         trees(window, self.origin, scale, |root, origin| {
             if root == window.toplevel()?.wl_surface()
                 && !self.accepts_root(
                     point,
-                    f64::from(policy.corner_radius * scale as f32),
+                    f64::from(status.corner_radius * scale as f32),
                     policy.clip_to_geometry,
                 )
             {
@@ -970,7 +971,7 @@ impl Scene {
                     })
                     .is_some();
         };
-        let (window, policy, ..) = self.windows.render_window(id);
+        let (window, policy, status) = self.windows.render_window(id);
         if policy.opacity == 0. {
             return false;
         }
@@ -992,7 +993,7 @@ impl Scene {
             };
             let overview =
                 self.outputs.active.as_ref() == Some(&state.id) && self.overview.visible();
-            let radius = f64::from(policy.corner_radius * item.scale as f32);
+            let radius = f64::from(status.corner_radius * item.scale as f32);
             if !overview && radius == 0. && !policy.clip_to_geometry {
                 return surfaces::find(window, item.origin, item.scale, visible).is_some();
             }
@@ -1258,7 +1259,7 @@ impl Scene {
             .focused_window();
         let effects = &self.effects;
         state.frame.candidates.iter().map(move |item| {
-            let (window, policy, urgent) = windows.render_window(item.id);
+            let (window, policy, status) = windows.render_window(item.id);
             Placement {
                 window,
                 scale: item.scale,
@@ -1269,7 +1270,8 @@ impl Scene {
                 focused: active && focused == Some(item.id),
                 opening: effects.opening(item.id),
                 emphasis: effects.emphasis(item.id),
-                urgent,
+                urgent: status.urgent,
+                corner_radius: status.corner_radius,
                 origin: item.origin,
                 bounds: item.visual,
             }

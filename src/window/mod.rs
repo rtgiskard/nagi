@@ -135,13 +135,23 @@ impl ProjectedWindow<'_> {
 pub(crate) struct WindowStatus {
     pub urgent: bool,
     pub mode: Option<Mode>,
+    pub corner_radius: f32,
 }
 
 impl WindowState {
     fn status(&self) -> WindowStatus {
+        let mode = self.modes.effective();
         WindowStatus {
             urgent: self.urgent_since.is_some(),
-            mode: self.modes.effective(),
+            mode,
+            corner_radius: self
+                .policy
+                .corner_radius
+                .unwrap_or(if mode == Some(Mode::Fullscreen) {
+                    0.
+                } else {
+                    4.
+                }),
         }
     }
 
@@ -355,9 +365,9 @@ impl WindowRegistry {
     pub(crate) fn render_window(
         &self,
         id: WindowId,
-    ) -> (&Window, &crate::config::windows::WindowPolicy, bool) {
+    ) -> (&Window, &crate::config::windows::WindowPolicy, WindowStatus) {
         let state = &self.windows[&id];
-        (&state.window, &state.policy, state.urgent_since.is_some())
+        (&state.window, &state.policy, state.status())
     }
 
     pub(crate) fn get(&self, id: WindowId) -> &Window {

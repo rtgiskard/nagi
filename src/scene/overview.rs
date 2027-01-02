@@ -194,8 +194,7 @@ impl Scene {
                     .clip(output.bounds)
                     .is_none_or(|clip| clip.to_f64().contains(physical))
             {
-                let radius =
-                    self.windows.render_window(item.id).1.corner_radius * item.scale as f32;
+                let radius = self.windows.status(item.id).corner_radius * item.scale as f32;
                 if !item.accepts_root(physical, f64::from(radius), true) {
                     return;
                 }

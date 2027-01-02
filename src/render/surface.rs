@@ -238,6 +238,10 @@ impl RenderElement<GlesRenderer> for Surface {
     }
 
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        // The scanout plane cannot guarantee the crop shader's sample clamp.
+        if self.cropped_texture(self.src()).is_some() {
+            return None;
+        }
         self.0.underlying_storage(renderer)
     }
 }
