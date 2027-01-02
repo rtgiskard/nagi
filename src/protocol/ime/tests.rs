@@ -48,6 +48,36 @@ impl Server {
 }
 
 #[test]
+fn default_column_width_negotiates_before_map_and_resets_after_resize() {
+    for (setting, requested, mapped) in
+        [(r#""40%""#, 310, 310), ("960", 960, 960), ("auto", 0, 128)]
+    {
+        let (mut server, mut app, _) = Server::new();
+        let config = Config::for_test(&format!("layout {{ default-column-width {setting}; }}"));
+        server.nagi.scene.layout.reload_options(config.layout);
+        let q = app.queue.handle();
+        let root = app
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        xdg.get_toplevel(&q, ());
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(app.events.configured_width, requested);
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        let id = server.nagi.scene.layout.focused_window().unwrap();
+        let width = |server: &Server| server.nagi.scene.layout.target_size(id).unwrap().w;
+        assert_eq!(width(&server), mapped);
+        action(&mut server, "set-column-width", "420");
+        assert_eq!(width(&server), 420);
+        action(&mut server, "set-column-width", "reset");
+        assert_eq!(width(&server), mapped);
+    }
+}
+
+#[test]
 fn opening_modes_follow_the_rule_at_map_even_after_initial_configure() {
     use xdg_toplevel::State::{Fullscreen, Maximized};
     let (mut server, mut app, _) = Server::new();

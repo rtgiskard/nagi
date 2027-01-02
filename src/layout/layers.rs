@@ -51,7 +51,7 @@ impl LayoutState {
         size: Size<f64, Logical>,
         parent: WindowId,
     ) -> bool {
-        let item = Floating::new(Tile::new(id, limits), size, self.work_area());
+        let item = Floating::new(Tile::new(id, limits, size.w as i32), size, self.work_area());
         if self.workspace().find(parent).is_some() {
             self.workspace_mut().raise_float(item);
             true
@@ -67,7 +67,7 @@ impl LayoutState {
         limits: Limits,
         size: Size<f64, Logical>,
     ) {
-        let item = Floating::new(Tile::new(id, limits), size, self.work_area());
+        let item = Floating::new(Tile::new(id, limits, size.w as i32), size, self.work_area());
         self.workspace_mut().raise_float(item);
     }
 

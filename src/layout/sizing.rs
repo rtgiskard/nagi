@@ -120,7 +120,9 @@ impl LayoutState {
                 col.full_width = !col.full_width;
                 None
             }
-            Resize::ColumnWidth(Reset) => Some(Width::initial(col.tiles[col.focused].limits)),
+            Resize::ColumnWidth(Reset) => {
+                Some(col.tiles[col.focused].initial_width(options.default_column_width))
+            }
             Resize::ColumnWidth(PixelsDelta(delta)) => {
                 Some(Width::adjusted_width(col.resolved, delta))
             }

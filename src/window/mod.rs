@@ -349,7 +349,7 @@ impl WindowRegistry {
                 true
             }
         } else {
-            layout.insert_window(id, limits);
+            layout.insert_mapped_window(id, limits, state.geometry.unwrap().visual.size.w);
             if let Some(width) = policy.width {
                 layout.resize_focused(crate::layout::Resize::width_px(width as i32));
             }

@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn pixel_adjustments_start_at_visible_bounds_and_reset_per_axis() {
-        let tile = Tile::new(WindowId::from_raw(1), Default::default());
+        let tile = Tile::new(WindowId::from_raw(1), Default::default(), 128);
         let output = Rectangle::from_size((500., 400.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         let options = Default::default();
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn floating_presets_use_the_whole_work_area_on_each_axis() {
-        let tile = Tile::new(WindowId::from_raw(1), Default::default());
+        let tile = Tile::new(WindowId::from_raw(1), Default::default(), 128);
         let output = Rectangle::from_size((1000., 800.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         let options = crate::config::layout::LayoutConfig {
@@ -196,7 +196,7 @@ mod tests {
     }
     #[test]
     fn smaller_outputs_and_temporary_limits_do_not_destroy_size_intent() {
-        let tile = Tile::new(WindowId::from_raw(1), Default::default());
+        let tile = Tile::new(WindowId::from_raw(1), Default::default(), 128);
         let output = Rectangle::from_size((1000., 800.).into());
         let mut f = Floating::new(tile, (650., 440.).into(), output);
         let options = Default::default();

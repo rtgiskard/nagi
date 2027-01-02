@@ -14,6 +14,7 @@ pub(crate) struct LayoutConfig {
     pub struts: Struts,
     pub center_focused_column: CenterFocusedColumn,
     pub default_column_display: ColumnDisplay,
+    pub default_column_width: Option<Width>,
     pub always_center_single_column: bool,
     pub animation_duration_ms: u32,
     pub animation_curve: AnimationCurve,
@@ -30,6 +31,7 @@ impl Default for LayoutConfig {
             struts: Struts::default(),
             center_focused_column: CenterFocusedColumn::default(),
             default_column_display: ColumnDisplay::default(),
+            default_column_width: Some(P(0.4)),
             always_center_single_column: false,
             animation_duration_ms: 416,
             animation_curve: AnimationCurve::default(),
@@ -90,21 +92,15 @@ impl Struts {
     }
 }
 
-fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
-    #[derive(PartialEq, Eq, Hash)]
-    enum Preset {
-        Pixels(u32),
-        Percent(u16),
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Preset {
+    Pixels(u32),
+    Percent(u16),
+}
 
-    let entries = setting.list()?;
-    if entries.is_empty() {
-        return Err(setting.invalid("expected at least one preset"));
-    }
-    let mut seen = HashMap::with_capacity(entries.len());
-    let mut sizes = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let preset = match entry.value() {
+impl Preset {
+    fn decode(entry: &kdl::KdlEntry, max_percent: u16) -> Result<Self> {
+        Ok(match entry.value() {
             KdlValue::Integer(n) if (1..=i128::from(MAX_PIXELS)).contains(n) => {
                 Preset::Pixels(*n as u32)
             }
@@ -130,11 +126,27 @@ fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
                     ),
                 ));
             }
-        };
-        sizes.push(match preset {
+        })
+    }
+
+    fn width(self) -> Width {
+        match self {
             Preset::Pixels(n) => Width::Fixed(f64::from(n)),
             Preset::Percent(n) => Width::Proportion(f64::from(n) / 100.0),
-        });
+        }
+    }
+}
+
+fn presets(setting: Setting<'_>, max_percent: u16) -> Result<Vec<Width>> {
+    let entries = setting.list()?;
+    if entries.is_empty() {
+        return Err(setting.invalid("expected at least one preset"));
+    }
+    let mut seen = HashMap::with_capacity(entries.len());
+    let mut sizes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let preset = Preset::decode(entry, max_percent)?;
+        sizes.push(preset.width());
         if let Some(first) = seen.insert(preset, entry.span()) {
             return Err(duplicate(
                 first,
@@ -186,6 +198,14 @@ impl Group for LayoutConfig {
             "insert-hint" => self.insert_hint = Paint::block(decoder, setting)?,
             "gaps" => self.gaps = setting.integer(u16::MAX)?,
             "struts" => self.struts = Struts::decode(setting)?,
+            "default-column-width" => {
+                let entry = setting.argument()?;
+                self.default_column_width = if entry.value().as_string() == Some("auto") {
+                    None
+                } else {
+                    Some(Preset::decode(entry, MAX_WIDTH_PERCENT as u16)?.width())
+                };
+            }
             "preset-column-widths" => {
                 self.preset_column_widths = Cow::Owned(presets(setting, MAX_WIDTH_PERCENT as u16)?)
             }
@@ -276,6 +296,11 @@ mod tests {
             "struts top=1 top=2",
             "struts left=-1",
             "struts right=65536",
+            "default-column-width",
+            "default-column-width 0",
+            "default-column-width 400 500",
+            r#"default-column-width "1001%""#,
+            r#"default-column-width "automatic""#,
             "preset-window-heights",
             "preset-column-widths width=10",
             "preset-column-widths 0",

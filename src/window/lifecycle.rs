@@ -177,10 +177,18 @@ impl WindowState {
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
                 let modes = self.modes.opening(opening);
+                let base_size = || {
+                    if opening.floating == Some(true) {
+                        layout
+                            .opening_size(self.limits, Some(crate::layout::Width::Proportion(0.5)))
+                    } else {
+                        layout.new_window_size(self.limits)
+                    }
+                };
                 let size = if modes.active() {
                     modes.size(layout)
                 } else if opening.width.is_some() || opening.height.is_some() {
-                    let base = layout.new_window_size(self.limits).unwrap_or_default();
+                    let base = base_size().unwrap_or_default();
                     let bound = |value: i32, min: i32, max: i32| {
                         value
                             .max(min.max(1))
@@ -188,11 +196,9 @@ impl WindowState {
                     };
                     Some(
                         (
-                            bound(
-                                opening.width.map_or(base.w, |v| v as i32),
-                                self.limits.min.w,
-                                self.limits.max.w,
-                            ),
+                            opening.width.map_or(base.w, |v| {
+                                bound(v as i32, self.limits.min.w, self.limits.max.w)
+                            }),
                             bound(
                                 opening.height.map_or(base.h, |v| v as i32),
                                 self.limits.min.h,
@@ -204,7 +210,7 @@ impl WindowState {
                 } else if toplevel.parent().is_some() {
                     None
                 } else {
-                    layout.new_window_size(self.limits)
+                    base_size()
                 };
                 toplevel.with_pending_state(|state| {
                     modes.apply(state);

@@ -56,11 +56,11 @@ pub(crate) enum Width {
 }
 
 impl Width {
-    fn initial(limits: Limits) -> Self {
+    fn initial(limits: Limits, default: Option<Self>) -> Option<Self> {
         if limits.min.w > 0 && limits.min.w == limits.max.w {
-            Self::Fixed(limits.min.w.into())
+            Some(Self::Fixed(limits.min.w.into()))
         } else {
-            Self::Proportion(0.5)
+            default
         }
     }
 
@@ -132,16 +132,22 @@ impl Area {
 struct Tile {
     id: WindowId,
     limits: Limits,
+    mapped_width: i32,
     weight: f64,
     y: f64,
     height: f64,
 }
 
 impl Tile {
-    fn new(id: WindowId, limits: Limits) -> Self {
+    fn initial_width(&self, default: Option<Width>) -> Width {
+        Width::initial(self.limits, default).unwrap_or(Width::Fixed(self.mapped_width.into()))
+    }
+
+    fn new(id: WindowId, limits: Limits, mapped_width: i32) -> Self {
         Self {
             id,
             limits,
+            mapped_width,
             weight: 1.,
             y: 0.,
             height: 0.,
@@ -556,11 +562,18 @@ impl LayoutState {
         self.workspace_mut().position_from(first, gap);
     }
 
+    #[cfg(test)]
     pub fn insert_window(&mut self, id: WindowId, limits: Limits) {
+        self.insert_mapped_window(id, limits, 128);
+    }
+
+    pub(crate) fn insert_mapped_window(&mut self, id: WindowId, limits: Limits, mapped_width: i32) {
         debug_assert!(self.workspace().find(id).is_none());
+        let tile = Tile::new(id, limits, mapped_width);
+        let width = tile.initial_width(self.options.default_column_width);
         self.insert_column(Column::single(
-            Tile::new(id, limits),
-            Width::initial(limits),
+            tile,
+            width,
             false,
             self.options.default_column_display,
         ));
@@ -735,17 +748,24 @@ impl LayoutState {
     }
 
     pub fn new_window_size(&self, limits: Limits) -> Option<Size<i32, Logical>> {
-        self.request_size(
-            (
-                bounded(
-                    Width::initial(limits).resolve(self.area()),
-                    limits.min.w,
-                    limits.max.w,
-                ),
-                bounded(self.area().height, limits.min.h, limits.max.h),
-            )
-                .into(),
-        )
+        self.opening_size(limits, self.options.default_column_width)
+    }
+
+    pub(crate) fn opening_size(
+        &self,
+        limits: Limits,
+        default: Option<Width>,
+    ) -> Option<Size<i32, Logical>> {
+        if self.viewport().w <= 0. || self.viewport().h <= 0. {
+            return None;
+        }
+        let area = self.area();
+        // A zero dimension in xdg_toplevel.configure leaves that axis to the client.
+        let width = Width::initial(limits, default).map_or(0, |width| {
+            request_width(bounded(width.resolve(area), limits.min.w, limits.max.w))
+        });
+        let height = request_height(bounded(area.height, limits.min.h, limits.max.h));
+        Some((width, height).into())
     }
 
     pub(crate) fn cover_size(&self) -> Option<Size<i32, Logical>> {
@@ -814,6 +834,7 @@ impl LayoutState {
         use crate::config::layout::{CenterFocusedColumn, Struts};
         let mut layout = Self::default();
         layout.options.gaps = 16;
+        layout.options.default_column_width = Some(Width::Proportion(0.5));
         layout.options.struts = Struts {
             top: 8,
             bottom: 8,
@@ -955,7 +976,8 @@ mod tests {
         let lower = WindowId::from_raw(4);
         let area = layout.area();
         let col = &mut layout.workspace_mut().columns[1];
-        col.tiles.push(super::Tile::new(lower, Default::default()));
+        col.tiles
+            .push(super::Tile::new(lower, Default::default(), 128));
         col.arrange(area);
         let tile = layout.geometry(lower).unwrap();
         assert_eq!(tile.loc, (584., 408.).into());
@@ -1159,8 +1181,10 @@ mod tests {
         let area = l.area();
         let col = &mut l.workspace_mut().columns[2];
         col.tiles[0].limits.min.h = 360;
-        col.tiles.push(super::Tile::new(id(4), Default::default()));
-        col.tiles.push(super::Tile::new(id(5), Default::default()));
+        col.tiles
+            .push(super::Tile::new(id(4), Default::default(), 128));
+        col.tiles
+            .push(super::Tile::new(id(5), Default::default(), 128));
         col.tiles[1].weight = 2.;
         col.arrange(area);
         assert_eq!(l.geometry(id(4)).unwrap().size.h, 240.);

@@ -247,7 +247,7 @@ impl<'a> Setting<'a> {
         })
     }
 
-    fn argument(self) -> Result<&'a KdlEntry> {
+    pub(super) fn argument(self) -> Result<&'a KdlEntry> {
         self.leaf()?;
         let [entry] = self.arguments()?;
         Ok(entry)

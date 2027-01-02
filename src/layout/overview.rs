@@ -353,7 +353,7 @@ mod tests {
             let center = 600. + pan;
             let (window, rect, _) = preview.placements(center, center + 1.).next().unwrap();
             assert_eq!(window, WindowId::from_raw(id));
-            assert_eq!(rect.loc.x + rect.size.w / 2., center);
+            assert!((rect.loc.x + rect.size.w / 2. - center).abs() < 1e-9);
         }
     }
 

@@ -19,6 +19,7 @@ layout {
     animation-duration-ms 416
     animation-curve "spring"
     default-column-display normal
+    default-column-width "40%"
     preset-column-widths "28%" "40%" "50%" "70%" "100%"
     preset-window-heights "28%" "50%" "70%" "100%"
     // insert-hint {
