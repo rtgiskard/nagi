@@ -17,7 +17,7 @@ use smithay::{
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
         },
         renderer::{
-            Bind,
+            Bind, Renderer,
             element::{Element, RenderElementStates},
             gles::GlesRenderer,
         },
@@ -83,6 +83,7 @@ pub(super) struct Scanout {
     refresh: Refresh,
     cursor_mode: CursorMode,
     defer_cursor: bool,
+    retire_blank: bool,
     pending: Option<(OutputPresentationFeedback, Planes, Option<ObjectId>)>,
     last: Option<(Planes, Option<u32>)>,
     last_vblank: Option<Duration>,
@@ -357,6 +358,7 @@ impl Scanout {
             refresh,
             cursor_mode,
             defer_cursor,
+            retire_blank: false,
             pending: None,
             last: None,
             last_vblank: None,
@@ -432,6 +434,7 @@ impl Scanout {
         }
         self.compositor.reset_buffer_ages();
         self.defer_cursor = self.cursor_mode != CursorMode::Software;
+        self.retire_blank = false;
         self.last = None;
         self.last_vblank = None;
         self.dirty = false;
@@ -619,6 +622,7 @@ impl Scanout {
     fn complete(
         &mut self,
         metadata: Option<DrmEventMetadata>,
+        renderer: &mut GlesRenderer,
         stats: Option<&mut Stats>,
     ) -> Result<Option<ObjectId>> {
         let dispatched = stats.as_ref().map(|_| now());
@@ -627,6 +631,14 @@ impl Scanout {
         }
         let (mut feedback, planes, request) =
             self.pending.take().expect("feedback for queued DRM frame");
+        if self.retire_blank && self.last.is_some() {
+            // Only the replacement flip releases the modeset slot. Without
+            // another draw GLES would retain its framebuffer indefinitely.
+            self.retire_blank = false;
+            if let Err(error) = renderer.cleanup_texture_cache() {
+                eprintln!("nagi: cannot release idle framebuffer: {error}");
+            }
+        }
         self.last = Some((planes, metadata.map(|m| m.sequence)));
         let mut flags = Kind::Vsync | Kind::HwCompletion;
         let time = match metadata.map(|m| m.time) {
@@ -688,11 +700,12 @@ impl OutputSlot {
         &mut self,
         crtc: crtc::Handle,
         metadata: Option<DrmEventMetadata>,
+        renderer: &mut GlesRenderer,
     ) -> Result<Option<ObjectId>> {
         if let Some(scanout) = &mut self.scanout
             && scanout.compositor.crtc() == crtc
         {
-            return scanout.complete(metadata, self.stats.as_deref_mut());
+            return scanout.complete(metadata, renderer, self.stats.as_deref_mut());
         }
         Ok(None)
     }
@@ -789,9 +802,16 @@ impl OutputSlot {
         } else if let Some(s) = stats {
             s.no_damage += 1;
         }
-        render::finish_elements(&mut self.elements, &mut states);
         scanout.defer_cursor = false;
         scanout.dirty = defer && !matches!(cursor.image, CursorImageStatus::Hidden);
+        if scanout.dirty && submitted && self.elements.is_empty() && !locked {
+            // The deferred cursor needs another frame. Retire the blank
+            // modeset slot instead of keeping a spare full-size buffer on
+            // an idle desktop. KMS retains the slot until its replacement flips.
+            scanout.compositor.reset_buffers();
+            scanout.retire_blank = true;
+        }
+        render::finish_elements(&mut self.elements, &mut states);
 
         // Consume one-shot feedback only for the final plane configuration.
         let image = if !active || defer {

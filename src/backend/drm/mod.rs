@@ -311,7 +311,7 @@ fn initialize_direct(state: &mut Nagi) -> Result<()> {
         DrmEvent::VBlank(crtc) => {
             if let Some(active) = state.direct().active.as_mut() {
                 for slot in active.slots.values_mut() {
-                    match slot.vblank(crtc, *metadata) {
+                    match slot.vblank(crtc, *metadata, &mut active.renderer) {
                         Ok(None) => continue,
                         Ok(Some(request)) => {
                             let output = slot.monitor.output.clone();
