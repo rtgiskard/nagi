@@ -281,18 +281,21 @@ mod tests {
         assert_eq!(reply(SERIAL, WEnum::Unknown(99)), Some(WEnum::Unknown(99)));
     }
     #[test]
-    fn focus_keeps_wrap_and_canonicalizes_window_ids() {
-        assert!(matches!(
-            request(Operation::parse("focus-window", Some("up"), None, Some(true)).unwrap()),
-            Some(Request::FocusWindow {
-                target: WEnum::Value(control::FocusTarget::UpWrap),
-                ..
-            })
-        ));
-        assert!(matches!(
-            request(Operation::parse("focus-window", Some("00042"), None, None).unwrap()),
-            Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
-        ));
+    fn symbolic_focus_targets_keep_their_cli_meaning() {
+        use control::FocusTarget as Target;
+        for (arg, wrap, expected) in [
+            ("up", None, Target::Up),
+            ("down", None, Target::Down),
+            ("up", Some(true), Target::UpWrap),
+            ("down", Some(true), Target::DownWrap),
+            ("urgent", None, Target::Urgent),
+            ("previous", None, Target::Previous),
+        ] {
+            assert!(matches!(
+                super::super::parse_action("focus-window", Some(arg), None, wrap).and_then(request),
+                Some(Request::FocusWindow { target: WEnum::Value(target), .. }) if target == expected
+            ));
+        }
     }
 
     #[test]
@@ -305,14 +308,20 @@ mod tests {
             Some(Request::ActivateWorkspace { identifier, .. }) if identifier == "17"
         ));
         assert!(matches!(
+            parse("focus-window", "00042"),
+            Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
+        ));
+        assert!(matches!(
             parse("close-window", "0042"),
             Some(Request::CloseToplevel { identifier, .. }) if identifier == "42"
         ));
         for id in ["", "0", "+1", "-1", "18446744073709551616"] {
             assert!(parse("focus-workspace", &format!("id:{id}")).is_none());
+            assert!(parse("focus-window", id).is_none());
             assert!(parse("close-window", id).is_none());
         }
         assert!(Operation::parse("focus-workspace", Some("id:17"), None, None).is_none());
+        assert!(Operation::parse("focus-window", Some("42"), None, None).is_none());
         assert!(Operation::parse("close-window", Some("42"), None, None).is_none());
     }
 

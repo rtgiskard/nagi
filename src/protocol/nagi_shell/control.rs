@@ -14,8 +14,10 @@ use crate::{
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, WEnum};
 
 fn control_id(identifier: &str) -> Option<u64> {
-    let id = parse_positive_id(identifier)?;
-    (id.to_string() == identifier).then_some(id)
+    if identifier.starts_with('0') {
+        return None;
+    }
+    parse_positive_id(identifier)
 }
 
 fn control_window_id(identifier: &str) -> Option<WindowId> {
@@ -135,17 +137,13 @@ fn control_output(
 }
 
 impl Nagi {
-    fn control_blocked(&self) -> bool {
-        self.stopping
-            || self.session_lock_active()
-            || self
+    pub(super) fn apply_control(&mut self, action: Operation) -> Status {
+        if !matches!(action, Operation::ReloadConfig)
+            && self
                 .popup_grab
                 .as_ref()
                 .is_some_and(|grab| !grab.has_ended())
-    }
-
-    pub(super) fn apply_control(&mut self, action: Operation) -> Status {
-        if !matches!(action, Operation::ReloadConfig) && self.control_blocked() {
+        {
             return Status::NotApplied;
         }
         match self.execute_operation(&action) {

@@ -111,6 +111,11 @@ fn parse_action(
                     arg,
                 )?))));
             }
+            "focus-window" => {
+                if let Some(window) = id(arg).map(WindowId::from_raw) {
+                    return Some(Operation::Focus(FocusTarget::Window(window)));
+                }
+            }
             "focus-workspace" => {
                 if let Some(raw) = arg.strip_prefix("id:") {
                     return Some(Operation::Focus(FocusTarget::WorkspaceId(WorkspaceId(id(

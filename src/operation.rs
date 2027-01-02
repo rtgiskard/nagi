@@ -278,10 +278,7 @@ impl Operation {
                 }),
                 "urgent" => Self::Focus(FocusTarget::Urgent),
                 "previous" => Self::Focus(FocusTarget::Previous),
-                _ => {
-                    let id = parse_positive_id(arg)?;
-                    Self::Focus(FocusTarget::Window(WindowId::from_raw(id)))
-                }
+                _ => return None,
             },
             "move-workspace" => Self::ReorderWorkspace {
                 down: match arg {

@@ -442,6 +442,7 @@ object without first changing the selection. For example, with workspace ID
 [source,sh]
 ----
 nagi msg action focus-workspace id:17 --json
+nagi msg action focus-window 42 --json
 nagi msg action close-window 42 --json
 ----
 
