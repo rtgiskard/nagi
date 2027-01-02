@@ -299,4 +299,15 @@ mod tests {
         assert_eq!(crate::cli::millis("60s"), Some(crate::cli::MAX_MILLIS));
         assert_eq!(crate::cli::millis("60001ms"), None);
     }
+
+    #[test]
+    fn json_option_accepts_once_and_rejects_duplicates_or_unknowns() {
+        use std::ffi::OsString;
+        assert!(!json_only(Vec::<OsString>::new().into_iter()).unwrap());
+        assert!(json_only([OsString::from("--json")].into_iter()).unwrap());
+        assert!(
+            json_only([OsString::from("--json"), OsString::from("--json")].into_iter()).is_err()
+        );
+        assert!(json_only([OsString::from("--unknown")].into_iter()).is_err());
+    }
 }

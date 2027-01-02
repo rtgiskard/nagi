@@ -124,6 +124,9 @@ impl Catalog {
                 active,
                 identifier,
             } => {
+                if self.workspace.is_some() {
+                    return Err("workspace missing selection");
+                }
                 self.workspace = Some(Workspace {
                     id: identifier.parse().map_err(|_| "invalid workspace ID")?,
                     index,
@@ -590,5 +593,57 @@ mod tests {
             catalog.event(selection(None, 0)).unwrap();
             assert!(catalog.event(event).is_err());
         }
+    }
+
+    #[test]
+    fn workspace_requires_selection_before_the_next_workspace() {
+        let mut catalog = Catalog::new(DesktopQuery::Stream);
+        catalog.event(workspace(1, None)).unwrap();
+        assert_eq!(
+            catalog.event(workspace(2, None)),
+            Err("workspace missing selection")
+        );
+    }
+
+    #[test]
+    fn client_reports_subscription_termination() {
+        use crate::protocol::{ClientState, test_support::Server};
+        use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
+        use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
+
+        let (mut server, _app, _ime) = Server::new();
+        let (socket, peer) = UnixStream::pair().unwrap();
+        server
+            .display
+            .handle()
+            .insert_client(
+                socket.try_clone().unwrap(),
+                Arc::new(ClientState::default()),
+            )
+            .unwrap();
+        let client = thread::spawn(move || {
+            let (mut client, mut queue) = Client::bind(
+                Connection::from_socket(peer).unwrap(),
+                Capability::Inspection,
+                Catalog::new(DesktopQuery::Stream),
+            )
+            .unwrap();
+            client.subscribe_inspection(&mut queue).unwrap();
+            client.shell().stop();
+            let error = client.wait(&mut queue, |_| false).unwrap_err();
+            assert_eq!(error.to_string(), "nagi_shell_v1 subscription ended");
+        });
+        let timeout = Duration::from_secs(5).try_into().unwrap();
+        loop {
+            let mut fds = [PollFd::new(&socket, PollFlags::IN)];
+            assert_ne!(poll(&mut fds, Some(&timeout)).unwrap(), 0, "client stalled");
+            if fds[0].revents().contains(PollFlags::HUP) {
+                break;
+            }
+            server.display.dispatch_clients(&mut server.nagi).unwrap();
+            server.nagi.publish_shell();
+            server.display.flush_clients().unwrap();
+        }
+        client.join().unwrap();
     }
 }

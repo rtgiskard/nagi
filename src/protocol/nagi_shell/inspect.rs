@@ -7,6 +7,14 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 // from the borrowed catalog without keeping a copy of the desktop.
 const MAX_ROWS: usize = 4096;
 
+fn reserve_rows(remaining: &mut usize, windows: usize) -> bool {
+    if windows >= *remaining {
+        return false;
+    }
+    *remaining -= windows + 1;
+    true
+}
+
 pub(super) fn publish(
     nagi: &Nagi,
     inspection: &NagiInspectV1,
@@ -43,10 +51,9 @@ pub(super) fn publish(
         } else {
             0
         };
-        if rows >= remaining {
+        if !reserve_rows(&mut remaining, rows) {
             return Err(());
         }
-        remaining -= rows + 1;
         inspection.workspace(
             ws.id.0.to_string(),
             ws.index as u32,
@@ -136,5 +143,21 @@ impl Dispatch<NagiInspectV1, ()> for Nagi {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ROWS, reserve_rows};
+
+    #[test]
+    fn row_budget_accepts_exact_limit_and_rejects_overflow() {
+        let mut remaining = MAX_ROWS;
+        assert!(reserve_rows(&mut remaining, MAX_ROWS - 1));
+        assert_eq!(remaining, 0);
+
+        let mut remaining = MAX_ROWS;
+        assert!(!reserve_rows(&mut remaining, MAX_ROWS));
+        assert_eq!(remaining, MAX_ROWS);
     }
 }
