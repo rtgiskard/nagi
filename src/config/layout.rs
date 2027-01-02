@@ -10,6 +10,7 @@ use crate::layout::{ColumnDisplay, MAX_HEIGHT_PERCENT, MAX_PIXELS, MAX_WIDTH_PER
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayoutConfig {
     pub gaps: u16,
+    pub tab_indicator: Option<TabIndicator>,
     pub insert_hint: Paint,
     pub struts: Struts,
     pub center_focused_column: CenterFocusedColumn,
@@ -27,6 +28,7 @@ impl Default for LayoutConfig {
         use Width::Proportion as P;
         Self {
             gaps: 2,
+            tab_indicator: None,
             insert_hint: super::paint::DEFAULTS.insert_hint,
             struts: Struts::default(),
             center_focused_column: CenterFocusedColumn::default(),
@@ -192,10 +194,77 @@ impl CenterFocusedColumn {
     ];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabPosition {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TabIndicator {
+    pub position: TabPosition,
+    pub thickness: u16,
+    pub length: u16,
+    pub spacing: u16,
+    pub offset: u16,
+}
+
+impl Default for TabIndicator {
+    fn default() -> Self {
+        Self {
+            position: TabPosition::Left,
+            thickness: 2,
+            length: 16,
+            spacing: 4,
+            offset: 2,
+        }
+    }
+}
+
+impl Group for TabIndicator {
+    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> Result<()> {
+        match setting.name() {
+            "position" => {
+                self.position = setting.choice(&[
+                    ("left", TabPosition::Left),
+                    ("right", TabPosition::Right),
+                    ("top", TabPosition::Top),
+                    ("bottom", TabPosition::Bottom),
+                ])?
+            }
+            "thickness" => {
+                let value = setting.integer(u16::MAX)?;
+                if value == 0 {
+                    return Err(setting.invalid("tab indicator thickness must be positive"));
+                }
+                self.thickness = value;
+            }
+            "length" => {
+                let value = setting.integer(u16::MAX)?;
+                if value == 0 {
+                    return Err(setting.invalid("tab indicator length must be positive"));
+                }
+                self.length = value;
+            }
+            "spacing" => self.spacing = setting.integer(u16::MAX)?,
+            "offset" => self.offset = setting.integer(u16::MAX)?,
+            _ => return Err(setting.unknown()),
+        }
+        Ok(())
+    }
+}
+
 impl Group for LayoutConfig {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         match setting.name() {
             "insert-hint" => self.insert_hint = Paint::block(decoder, setting)?,
+            "tab-indicator" => {
+                let mut indicator = TabIndicator::default();
+                decoder.group(setting, &mut indicator)?;
+                self.tab_indicator = Some(indicator);
+            }
             "gaps" => self.gaps = setting.integer(u16::MAX)?,
             "struts" => self.struts = Struts::decode(setting)?,
             "default-column-width" => {

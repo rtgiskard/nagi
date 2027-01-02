@@ -7,6 +7,7 @@ struct Root {
     workspace: WorkspaceId,
     id: WindowId,
     anchor: Point<f64, Logical>,
+    tab_location: Option<(isize, usize)>,
 }
 
 pub(crate) struct Departure {
@@ -35,6 +36,7 @@ impl Scene {
             roots.push(Root {
                 workspace,
                 id: item.id,
+                tab_location: item.tab_location,
                 anchor: item.visual.loc.to_f64().to_logical(state.scale),
             });
         });
@@ -57,6 +59,7 @@ impl Scene {
                 roots.push(Root {
                     workspace: row,
                     id: item.id,
+                    tab_location: item.tab_location,
                     anchor: item.visual.loc.to_f64().to_logical(state.scale),
                 });
             });
@@ -95,6 +98,34 @@ impl Scene {
             offset,
             velocity,
         });
+        self.refresh_slide_tabs();
+    }
+
+    pub(crate) fn refresh_slide_tabs(&mut self) {
+        let Some(slide) = &mut self.slide else { return };
+        if self.layout.options.tab_indicator.is_none() {
+            return;
+        }
+        let stack = self.layout.stack();
+        let mut changed = false;
+        for root in &mut slide.roots {
+            if let Some((_, column)) = root.tab_location {
+                let location = stack.departing_tabs(root.workspace, root.id, column);
+                changed |= root.tab_location != location;
+                root.tab_location = location;
+            }
+        }
+        // Cached candidates copy the indices. A parked column can disappear
+        // between animation samples without changing any input geometry.
+        if changed
+            && let Some(state) = self
+                .outputs
+                .states
+                .iter_mut()
+                .find(|s| Some(&s.id) == self.outputs.active.as_ref())
+        {
+            state.frame.dirty = true;
+        }
     }
 
     pub(super) fn advance_slide(&mut self, at: Instant) {
@@ -146,6 +177,7 @@ impl Slide {
                 geometry.candidate(root.id, anchor, 0., state.scale, state.bounds)
             {
                 item.departing = true;
+                item.tab_location = root.tab_location;
                 visit(root.workspace, item);
             }
         }

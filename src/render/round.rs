@@ -414,51 +414,20 @@ impl Fill {
         viewport: Area,
         visible: Area,
     ) -> Option<Self> {
-        let (from, to, gradient) = match (from, to) {
-            (Paint::Solid(from), Paint::Solid(to)) => {
-                let from = super::premultiplied(from, 1.);
-                let to = super::premultiplied(to, 1.);
-                ((from, from), (to, to), [0.; 3])
-            }
-            (
-                Paint::Linear {
-                    from: from_a,
-                    to: from_b,
-                    axis,
-                    relative_to,
-                },
-                Paint::Linear {
-                    from: to_a,
-                    to: to_b,
-                    axis: other_axis,
-                    relative_to: other_relative,
-                },
-            ) if axis == other_axis && relative_to == other_relative => {
-                let reference = match relative_to {
-                    RelativeTo::Window => rect,
-                    RelativeTo::WorkspaceView => viewport,
-                };
-                let w = reference.size.w as f32;
-                let h = reference.size.h as f32;
-                let span = (axis[0].abs() * w + axis[1].abs() * h).max(1.);
-                let offset = visible.loc - reference.loc;
-                let bias = 0.5
-                    + (axis[0] * (offset.x as f32 - w * 0.5)
-                        + axis[1] * (offset.y as f32 - h * 0.5))
-                        / span;
-                (
-                    (
-                        super::premultiplied(from_a, 1.),
-                        super::premultiplied(from_b, 1.),
-                    ),
-                    (
-                        super::premultiplied(to_a, 1.),
-                        super::premultiplied(to_b, 1.),
-                    ),
-                    [axis[0] / span, axis[1] / span, bias],
-                )
-            }
-            _ => return None,
+        // A solid is a constant gradient on either axis. Only two distinct
+        // gradient coordinate systems need separate draw passes.
+        let resolve = |paint| {
+            Self::new(paint, 1., rect, viewport, visible)
+                .unwrap_or_else(|| Self::solid([0.; 4].into()))
+        };
+        let from = resolve(from);
+        let to = resolve(to);
+        let gradient = if from.gradient == [0.; 3] {
+            to.gradient
+        } else if to.gradient == [0.; 3] || from.gradient == to.gradient {
+            from.gradient
+        } else {
+            return None;
         };
         let lerp = |a: Color32F, b: Color32F| {
             Color32F::new(
@@ -469,8 +438,8 @@ impl Fill {
             )
         };
         Some(Self {
-            from: lerp(from.0, to.0),
-            to: lerp(from.1, to.1),
+            from: lerp(from.from, to.from),
+            to: lerp(from.to, to.to),
             gradient,
         })
     }
@@ -530,21 +499,32 @@ impl Border {
         stroke: super::Stroke,
         opacity: f32,
     ) -> Option<Self> {
+        Self::build(id, rect, band, radius, stroke.width, |outer| {
+            Fill::new(stroke.paint, opacity, rect, viewport, outer)
+        })
+    }
+
+    fn build(
+        id: &Id,
+        rect: Area,
+        band: Option<Area>,
+        radius: f32,
+        width: f32,
+        paint: impl FnOnce(Area) -> Option<Fill>,
+    ) -> Option<Self> {
         let outer = match band {
             Some(band) => rect.intersection(band)?,
             None => rect,
         };
+        let fill = paint(outer)?;
         let shape = Shape::new(Area::new(rect.loc - outer.loc, rect.size), radius);
-        let fill = Fill::new(stroke.paint, opacity, rect, viewport, outer)?;
         // Smithay tracks destination geometry. Identify the remaining local
         // shader inputs, not the scene epoch or the client's buffer commits.
         let mut key = DefaultHasher::new();
         // Smithay replaces rather than nests namespaces. Preserve the workspace.
         id.hash(&mut key);
         shape.bounds().map(f32::to_bits).hash(&mut key);
-        [shape.radius, stroke.width]
-            .map(f32::to_bits)
-            .hash(&mut key);
+        [shape.radius, width].map(f32::to_bits).hash(&mut key);
         fill.gradient.map(f32::to_bits).hash(&mut key);
         fill.from.components().map(f32::to_bits).hash(&mut key);
         fill.to.components().map(f32::to_bits).hash(&mut key);
@@ -552,10 +532,11 @@ impl Border {
             id: id.namespaced(key.finish() as usize),
             outer,
             shape,
-            width: stroke.width,
+            width,
             fill,
         })
     }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn interpolated(
         id: &Id,
@@ -571,25 +552,8 @@ impl Border {
         if from.width != to.width {
             return None;
         }
-        let outer = match band {
-            Some(band) => rect.intersection(band)?,
-            None => rect,
-        };
-        let shape = Shape::new(Area::new(rect.loc - outer.loc, rect.size), radius);
-        let fill =
-            Fill::interpolated(from.paint, to.paint, amount, opacity, rect, viewport, outer)?;
-        let mut key = DefaultHasher::new();
-        shape.bounds().map(f32::to_bits).hash(&mut key);
-        [shape.radius, from.width].map(f32::to_bits).hash(&mut key);
-        fill.gradient.map(f32::to_bits).hash(&mut key);
-        fill.from.components().map(f32::to_bits).hash(&mut key);
-        fill.to.components().map(f32::to_bits).hash(&mut key);
-        Some(Self {
-            id: id.namespaced(key.finish() as usize),
-            outer,
-            shape,
-            width: from.width,
-            fill,
+        Self::build(id, rect, band, radius, from.width, |outer| {
+            Fill::interpolated(from.paint, to.paint, amount, opacity, rect, viewport, outer)
         })
     }
 }
@@ -723,6 +687,25 @@ mod tests {
         .unwrap();
         assert_eq!(fill.from.components(), [0.125, 0., 0.25, 0.375]);
         assert_eq!(fill.to, fill.from);
+    }
+
+    #[test]
+    fn tab_fade_keeps_both_gradient_endpoints() {
+        use crate::config::windows::WindowColor;
+        let rect = Area::from_size((2, 16).into());
+        let inactive = Paint::Solid(WindowColor([0., 0., 0., 1.]));
+        let active = Paint::linear(
+            WindowColor([1., 0., 0., 1.]),
+            WindowColor([0., 0., 1., 1.]),
+            90.,
+            RelativeTo::Window,
+        );
+        for (a, b) in [(inactive, active), (active, inactive)] {
+            let mid = Fill::interpolated(a, b, 0.5, 1., rect, rect, rect).unwrap();
+            assert_eq!(mid.from.components(), [0.5, 0., 0., 1.]);
+            assert_eq!(mid.to.components(), [0., 0., 0.5, 1.]);
+            assert!(mid.gradient[0] > 0.);
+        }
     }
 
     #[test]

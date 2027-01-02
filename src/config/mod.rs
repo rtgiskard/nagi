@@ -398,6 +398,30 @@ mod tests {
     }
 
     #[test]
+    fn tab_indicator_geometry() {
+        for position in ["left", "right", "top", "bottom"] {
+            let c = Config::for_test(&format!(
+                "desktop {{ layout {{ tab-indicator {{ position {position}; spacing 0; offset 0; }} }} }}"
+            ));
+            assert_eq!(c.layout.tab_indicator.unwrap().spacing, 0);
+        }
+        for bad in [
+            "position center",
+            "length 0",
+            "thickness 0",
+            "offset -1",
+            "spacing 65536",
+        ] {
+            assert!(
+                Config::parse(format!(
+                    "desktop {{ layout {{ tab-indicator {{ {bad}; }} }} }}"
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn rejects_misplaced_and_duplicate_settings() {
         for bad in [
             "desktop { windows { rule { opacity 0; } } }",

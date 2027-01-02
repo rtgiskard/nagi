@@ -115,7 +115,9 @@ impl XdgActivationHandler for Nagi {
                 {
                     self.desktop_changed();
                     let (_, policy, _) = self.scene.windows.render_window(id);
-                    if policy.focus_ring.enabled {
+                    if let Some(owner) = self.scene.tab_indicator_owner(id) {
+                        self.window_content_changed(owner, false);
+                    } else if policy.focus_ring.enabled {
                         self.window_content_changed(id, false);
                     }
                 }

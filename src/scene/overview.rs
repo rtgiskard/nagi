@@ -188,6 +188,7 @@ impl Scene {
                 visit(item);
             }
         }
+        let active = self.layout.active_workspace_index() as isize;
         for strip in self.strips() {
             let viewport = strip.physical_viewport(output.scale);
             let Some(clip) = band(viewport, output.bounds) else {
@@ -195,7 +196,9 @@ impl Scene {
             };
             let preview = strip.ws.preview();
             let left = strip.local(Point::default()).x;
-            for (id, mut rect, floating) in preview.placements(left, left + width / strip.zoom) {
+            for (id, mut rect, floating, tabs) in
+                preview.placements(left, left + width / strip.zoom)
+            {
                 if drag.is_some_and(|drag| drag.id == id) {
                     continue;
                 }
@@ -221,6 +224,8 @@ impl Scene {
                 ) && item.visual.overlaps(clip)
                 {
                     item.viewport = Some(viewport);
+                    item.tab_location =
+                        tabs.map(|column| (strip.ws.index as isize - 1 - active, column));
                     visit(item);
                 }
             }

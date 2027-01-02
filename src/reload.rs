@@ -44,6 +44,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
 
     let layout = &mut state.scene.layout;
     let workspaces = layout.empty_above_first != config.workspaces.empty_above_first;
+    let indicator = layout.options.tab_indicator != config.layout.tab_indicator;
     layout.empty_above_first = config.workspaces.empty_above_first;
     let overview = state.scene.overview.visible()
         && (state.scene.overview.options != config.overview
@@ -60,6 +61,9 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         for output in output_ids {
             state.resize_output(&output);
         }
+    }
+    if indicator {
+        state.scene.refresh_slide_tabs();
     }
     let mut style = false;
     if state.scene.windows.rules != config.windows {
@@ -100,8 +104,13 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         state.scene.invalidate_layout();
         state.invalidate_pointer();
         state.request_redraw();
-    } else if overview || (workspaces && state.scene.overview.visible()) {
-        state.redraw_active_placement();
+    } else {
+        if overview || (workspaces && state.scene.overview.visible()) {
+            state.redraw_active_placement();
+        }
+        if indicator {
+            state.request_redraw();
+        }
     }
     Ok(())
 }

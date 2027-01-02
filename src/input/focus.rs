@@ -142,7 +142,13 @@ impl Nagi {
         self.keyboard_root = target;
         self.desktop_changed();
         let focused = self.focused_window();
-        self.scene.windows.activate(previous, focused);
+        // The layout can stay selected while a layer owns the keyboard.
+        if let Some(id) = self.scene.windows.activate(previous, focused)
+            && (self.scene.windows.render_window(id).1.focus_ring.enabled
+                || self.scene.tab_indicator_owner(id).is_some())
+        {
+            self.window_content_changed(id, false);
+        }
         // Ending a popup restores the root. Publish the new owner first so
         // locking never briefly re-enters the old client.
         if self.popup_grab.is_some() {

@@ -149,6 +149,15 @@ desktop {
         preset-column-widths "28%" "40%" "50%" "70%" "100%"
         preset-window-heights "28%" "50%" "70%" "100%"
 
+        // Remove this block to hide indicators. Positions: left, right, top, bottom.
+        tab-indicator {
+            position left
+            thickness 2
+            length 16
+            spacing 4
+            offset 2
+        }
+
         insert-hint {
             gradient {
                 from "#8000ff40"

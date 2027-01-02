@@ -759,6 +759,7 @@ impl Nagi {
     }
 
     fn hidden_mapping_changed(&mut self) {
+        self.scene.refresh_slide_tabs();
         self.desktop_changed();
         if self.scene.overview.visible() {
             self.redraw_active_placement();

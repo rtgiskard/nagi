@@ -138,6 +138,12 @@ pub(crate) struct WindowStatus {
     pub corner_radius: f32,
 }
 
+impl WindowStatus {
+    pub(crate) fn allows_tabs(&self) -> bool {
+        self.mode.is_none()
+    }
+}
+
 impl WindowState {
     fn status(&self) -> WindowStatus {
         let mode = self.modes.effective();
@@ -237,14 +243,19 @@ impl WindowRegistry {
             .map(|(_, id)| id)
     }
 
-    pub(crate) fn activate(&mut self, previous: Option<WindowId>, focused: Option<WindowId>) {
+    pub(crate) fn activate(
+        &mut self,
+        previous: Option<WindowId>,
+        focused: Option<WindowId>,
+    ) -> Option<WindowId> {
+        let mut cleared = None;
         for id in [previous, focused].into_iter().flatten() {
             if let Some(state) = self.windows.get_mut(&id)
                 && matches!(state.mapping, Mapping::Mapped)
             {
                 let active = Some(id) == focused;
                 if active {
-                    state.urgent_since = None;
+                    cleared = state.urgent_since.take().map(|_| id);
                     self.focus_order += 1;
                     state.last_focus = std::num::NonZeroU64::new(self.focus_order);
                 }
@@ -262,11 +273,19 @@ impl WindowRegistry {
                 state.toplevel().send_pending_configure();
             }
         }
+        cleared
     }
 
     pub(crate) fn refresh_policy(&mut self, id: WindowId, floating: bool) -> bool {
-        let rules = &self.rules;
         let state = self.windows.get_mut(&id).expect("registered window");
+        Self::apply_policy(state, &self.rules, floating)
+    }
+
+    fn apply_policy(
+        state: &mut WindowState,
+        rules: &crate::config::windows::Windows,
+        floating: bool,
+    ) -> bool {
         let window = crate::config::windows::WindowMatch {
             floating,
             tags: &state.tags,
@@ -408,12 +427,31 @@ impl WindowRegistry {
 impl crate::state::Nagi {
     pub(crate) fn refresh_window_style(&mut self, id: WindowId) {
         let floating = self.scene.layout.is_floating(id);
-        let changed = self.scene.windows.refresh_policy(id, floating);
-        // Hidden windows still expose their style through inspection. Masks
-        // affect input, but no style rule moves a window.
-        if changed && self.scene.windows.mapped(id) {
-            self.window_content_changed(id, true);
+        let windows = &mut self.scene.windows;
+        let state = windows.windows.get_mut(&id).expect("registered window");
+        let segment = |state: &WindowState| {
+            let ring = &state.policy.focus_ring;
+            if state.urgent_since.is_some() {
+                ring.urgent
+            } else {
+                crate::config::paint::Paint::Solid(ring.inactive_color)
+            }
+        };
+        let old = (!floating && self.scene.layout.options.tab_indicator.is_some())
+            .then(|| segment(state));
+        if !WindowRegistry::apply_policy(state, &windows.rules, floating)
+            || !matches!(state.mapping, Mapping::Mapped)
+        {
+            return;
         }
+        if old.is_some_and(|paint| paint != segment(state))
+            && let Some(owner) = self.scene.tab_indicator_owner(id)
+            && owner != id
+        {
+            self.window_content_changed(owner, false);
+        }
+        // An input grab can outlive the projection of its original target.
+        self.window_content_changed(id, true);
     }
 }
 

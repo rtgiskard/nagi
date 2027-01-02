@@ -69,7 +69,7 @@ impl WorkspacePreview<'_> {
         &self,
         min_x: f64,
         max_x: f64,
-    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, bool)> + '_ {
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, bool, Option<usize>)> + '_ {
         let view = self.view_x();
         let columns = &self.ws.columns;
         let first = columns.partition_point(|c| c.x + c.occupied_width <= min_x + view);
@@ -80,11 +80,11 @@ impl WorkspacePreview<'_> {
             .floating
             .iter()
             .rev()
-            .map(|item| (item.tile.id, item.rect, true));
+            .map(|item| (item.tile.id, item.rect, true, None));
         floats.chain(self.ws.placements_in_columns(self.area, first, last).map(
-            move |(id, mut rect)| {
+            move |(id, mut rect, tabs)| {
                 rect.loc.x -= view;
-                (id, rect, false)
+                (id, rect, false, tabs)
             },
         ))
     }
@@ -337,7 +337,7 @@ mod tests {
         let first = l.geometry(id(1)).unwrap();
         let right = first.loc.x + first.size.w - l.view_x();
         assert!(right < 0.);
-        let (window, rect, _) = preview.placements(right - 1., right).next().unwrap();
+        let (window, rect, _, _) = preview.placements(right - 1., right).next().unwrap();
         assert_eq!(window, id(1));
         assert_eq!(rect.loc.x + rect.size.w, right);
         assert!(preview.placements(right, right + 1.).next().is_none());
@@ -352,7 +352,7 @@ mod tests {
         assert!(left < right);
         for (pan, id) in [(left, 1), (right, 2)] {
             let center = 600. + pan;
-            let (window, rect, _) = preview.placements(center, center + 1.).next().unwrap();
+            let (window, rect, _, _) = preview.placements(center, center + 1.).next().unwrap();
             assert_eq!(window, WindowId::from_raw(id));
             assert!((rect.loc.x + rect.size.w / 2. - center).abs() < 1e-9);
         }
@@ -404,12 +404,12 @@ mod tests {
             let preview = l.workspaces().next().unwrap().preview();
             preview.placements(0., 1200.).next().unwrap()
         };
-        let (window, tile, floating) = front(&l);
+        let (window, tile, floating, _) = front(&l);
         assert_eq!(window, id(1));
         assert!(!floating);
         assert_eq!(tile.size.h, l.geometry(id(2)).unwrap().size.h);
         l.insert_floating(id(3), Limits::default(), (300., 200.).into(), id(1));
-        let (window, _, floating) = front(&l);
+        let (window, _, floating, _) = front(&l);
         assert_eq!(window, id(3));
         assert!(floating);
         l.remove_window(id(3));

@@ -405,8 +405,9 @@ pub(crate) fn append_scene(
         elements.extend(marker.map(FrameElement::Border));
     }
     let selection = scene.overview.options.selection;
+    let tabs = scene.layout.options.tab_indicator;
     for item in scene.render_candidates_for(output) {
-        append_window(renderer, &item, overview, selection, elements);
+        append_window(renderer, &item, overview, selection, tabs, elements);
     }
     let mut shadows_pending = overview;
     let mut background_start = None;
@@ -436,11 +437,123 @@ pub(crate) fn append_scene(
     (background, has_xray)
 }
 
+fn append_tabs(
+    item: &crate::scene::Placement<'_>,
+    style: crate::config::layout::TabIndicator,
+    selection: Option<Paint>,
+    elements: &mut Vec<FrameElement>,
+) {
+    use crate::config::layout::TabPosition::{Left, Right};
+    let Some((group, windows)) = item.tabs else {
+        return;
+    };
+    let vertical = matches!(style.position, Left | Right);
+    let size = item.bounds.size;
+    let (along, across) = if vertical {
+        (size.h, size.w)
+    } else {
+        (size.w, size.h)
+    };
+    let px = |n: u16| (f64::from(n) * item.scale).round() as i32;
+    let available = along.min(px(160));
+    if available < 2 || across < 1 {
+        return;
+    }
+    // Keep the selection in the visible range when even one pixel per tab won't fit.
+    let count = group.len().min(available as usize);
+    let first = group
+        .selected
+        .saturating_sub(count / 2)
+        .min(group.len() - count);
+    let n = count as i32;
+    let spacing = px(style.spacing).min((available / n) / 2);
+    let length = px(style.length)
+        .max(1)
+        .min((available - (n - 1) * spacing) / n);
+    let start = (along - (length * n + spacing * (n - 1))) / 2;
+    let thickness = px(style.thickness).clamp(1, across);
+    let gap = group.gap;
+    let edge = if gap >= thickness {
+        -thickness - px(style.offset).min(gap - thickness)
+    } else {
+        0
+    };
+    let cross = if matches!(
+        style.position,
+        Left | crate::config::layout::TabPosition::Top
+    ) {
+        edge
+    } else {
+        across - edge - thickness
+    };
+    let radius = thickness.min(length) as f32 / 2.;
+    for i in 0..count {
+        let pos = start + i as i32 * (length + spacing);
+        let (x, y, w, h) = if vertical {
+            (cross, pos, thickness, length)
+        } else {
+            (pos, cross, length, thickness)
+        };
+        let rect = Rectangle::new(item.bounds.loc + Point::from((x, y)), (w, h).into());
+        if item.clip.is_some_and(|clip| !clip.overlaps(rect)) {
+            continue;
+        }
+        let index = first + i;
+        let (window, policy, status) = windows.render_window(group.member(index));
+        let Some(toplevel) = window.toplevel() else {
+            continue;
+        };
+        let id = Id::from(toplevel.wl_surface()).namespaced(1);
+        let ring = policy.focus_ring;
+        let selected = index == group.selected;
+        let active = selection.unwrap_or(ring.active);
+        let inactive = Paint::Solid(ring.inactive_color);
+        let paint = if status.urgent {
+            ring.urgent
+        } else if selected && item.focused {
+            active
+        } else {
+            inactive
+        };
+        let opacity = if selected || status.urgent { 1. } else { 0.55 };
+        let stroke = |paint| Stroke { width: 0., paint };
+        let border = if selected
+            && !status.urgent
+            && selection.is_none()
+            && let Some(t) = item.emphasis
+        {
+            round::Border::interpolated(
+                &id,
+                rect,
+                item.viewport,
+                item.clip,
+                radius,
+                stroke(inactive),
+                stroke(active),
+                t,
+                opacity,
+            )
+        } else {
+            round::Border::new(
+                &id,
+                rect,
+                item.viewport,
+                item.clip,
+                radius,
+                stroke(paint),
+                opacity,
+            )
+        };
+        elements.extend(border.map(FrameElement::Border));
+    }
+}
+
 fn append_window(
     renderer: &mut GlesRenderer,
     item: &crate::scene::Placement<'_>,
     overview: bool,
     selection: Option<Paint>,
+    tabs: Option<crate::config::layout::TabIndicator>,
     elements: &mut Vec<FrameElement>,
 ) {
     let start = elements.len();
@@ -452,14 +565,11 @@ fn append_window(
         (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
     let decoration = |focused| stroke(item.policy, focused, item.urgent, selected, scale as f32);
     let emphasis = item.emphasis.filter(|_| !overview && !item.urgent);
-    let strokes = emphasis.map_or([(decoration(item.focused), opacity), (None, 0.)], |t| {
-        let (active, inactive) = (decoration(true), decoration(false));
-        if active == inactive {
-            [(active, opacity), (None, 0.)]
-        } else {
-            [(active, opacity * t), (inactive, opacity * (1. - t))]
-        }
-    });
+    let (active, inactive) = if emphasis.is_some() {
+        (decoration(true), decoration(false))
+    } else {
+        (decoration(item.focused), None)
+    };
     let Some(toplevel) = item.window.toplevel() else {
         return;
     };
@@ -468,28 +578,33 @@ fn append_window(
             append_tree(renderer, elements, root, origin, scale, opacity);
             return None::<()>;
         }
-        let blended = emphasis.and_then(|t| {
-            let active = decoration(true)?;
-            let inactive = decoration(false)?;
-            (active.width == inactive.width).then(|| {
-                round::Border::interpolated(
-                    &Id::from(root),
-                    clip,
-                    item.viewport,
-                    item.clip,
-                    radius,
-                    inactive,
-                    active,
-                    t,
-                    opacity,
-                )
-            })?
+        if let Some(style) = tabs {
+            append_tabs(item, style, selected, elements);
+        }
+        let blend = emphasis.filter(|_| active != inactive);
+        let blended = blend.and_then(|t| {
+            round::Border::interpolated(
+                &Id::from(root),
+                clip,
+                item.viewport,
+                item.clip,
+                radius,
+                inactive?,
+                active?,
+                t,
+                opacity,
+            )
         });
         if let Some(border) = blended {
             elements.push(FrameElement::Border(border));
         } else {
+            let t = blend.unwrap_or(1.);
+            let strokes = [(active, opacity * t), (inactive, opacity * (1. - t))];
             for (stroke, opacity) in strokes {
                 let Some(stroke) = stroke else { continue };
+                if opacity == 0. {
+                    continue;
+                }
                 let border = round::Border::new(
                     &Id::from(root),
                     clip,
@@ -648,6 +763,183 @@ fn finish_windows(elements: &[FrameElement], states: &mut RenderElementStates) {
 mod tests {
     use super::{Stroke, stroke};
     use crate::config::windows::{FocusRing, Shadow, WindowPolicy};
+
+    #[test]
+    fn hidden_tab_urgency_changes_only_its_segment_with_the_ring_off() {
+        use smithay::backend::renderer::element::Element;
+        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        app.editor(&mut server);
+        let hidden = server.nagi.scene.layout.focused_window().unwrap();
+        app.editor(&mut server);
+        let scene = &mut server.nagi.scene;
+        let style = crate::config::layout::TabIndicator::default();
+        scene.layout.options.tab_indicator = Some(style);
+        assert!(scene.layout.consume_or_expel(crate::layout::Step::Prev));
+        assert!(
+            scene
+                .layout
+                .set_column_display(Some(crate::layout::ColumnDisplay::Tabbed))
+        );
+        scene.invalidate_layout();
+        let segments = |scene: &mut crate::scene::Scene| {
+            let mut elements = Vec::new();
+            for item in scene.render_candidates_for(&server.output) {
+                super::append_tabs(&item, style, None, &mut elements);
+            }
+            elements.iter().map(|e| e.id().clone()).collect::<Vec<_>>()
+        };
+        let before = segments(scene);
+        assert_eq!(before.len(), 2);
+        assert!(scene.windows.mark_urgent(hidden));
+        let after = segments(scene);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+    }
+
+    #[test]
+    fn returning_keyboard_to_urgent_tab_wakes_the_output() {
+        use crate::protocol::test_support::Server;
+        use smithay::utils::SERIAL_COUNTER;
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+        let (mut server, mut app, mut shell) = Server::new();
+        app.editor(&mut server);
+        app.editor(&mut server);
+        let layout = &mut server.nagi.scene.layout;
+        layout.options.tab_indicator = Some(Default::default());
+        assert!(layout.consume_or_expel(crate::layout::Step::Prev));
+        assert!(layout.set_column_display(Some(crate::layout::ColumnDisplay::Tabbed)));
+        let id = layout.focused_window().unwrap();
+        let (_surface, _panel) = shell.on_demand(&mut server, Layer::Top, "menu");
+        let root = server
+            .nagi
+            .scene
+            .panels_for(&server.output, true)
+            .next()
+            .unwrap()
+            .root()
+            .clone();
+        server.nagi.focus_input_target(
+            Some(crate::scene::Target::Layer(root)),
+            SERIAL_COUNTER.next_serial(),
+        );
+        assert_eq!(server.nagi.focused_window(), None);
+        assert!(server.nagi.scene.windows.mark_urgent(id));
+        server.settle_motion();
+        let state = &mut server.nagi;
+        state.scene.sync_outputs();
+        state
+            .scene
+            .render_candidates_for(&server.output)
+            .for_each(drop);
+        state.finish_frame(
+            std::time::Instant::now(),
+            &server.output,
+            &Default::default(),
+            None,
+        );
+        assert!(state.scanout_settled(&server.output));
+        assert!(state.focus_window_by_id(id));
+        assert!(!state.scene.windows.status(id).urgent);
+        assert!(!state.scanout_settled(&server.output));
+    }
+    #[test]
+    fn hidden_style_changes_wake_only_a_visible_changed_segment() {
+        use crate::protocol::test_support::Server;
+        use std::time::Instant;
+        use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+        let (mut server, mut app, _) = Server::new();
+        server.nagi.scene.windows.rules = crate::config::Config::for_test(
+            r##"
+            rules { window {
+                rule { match title="^red$"; focus-ring { inactive-color "#ff0000"; } }
+                rule { match title="^round$"; corner-radius 14; }
+            } }
+        "##,
+        )
+        .windows;
+        let q = app.queue.handle();
+        let root = app
+            .bind::<wayland_client::protocol::wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        root.commit();
+        app.sync(&mut server);
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        app.editor(&mut server);
+        let scene = &mut server.nagi.scene;
+        assert!(scene.layout.consume_or_expel(crate::layout::Step::Prev));
+        assert!(
+            scene
+                .layout
+                .set_column_display(Some(crate::layout::ColumnDisplay::Tabbed))
+        );
+        scene.invalidate_layout();
+        server.settle_motion();
+        for (enabled, title, redraw) in [
+            (false, "red", false),
+            (true, "plain", true),
+            (true, "round", false),
+        ] {
+            let scene = &mut server.nagi.scene;
+            scene.layout.options.tab_indicator = enabled.then(Default::default);
+            scene.sync_outputs();
+            scene.render_candidates_for(&server.output).for_each(drop);
+            server
+                .nagi
+                .finish_frame(Instant::now(), &server.output, &Default::default(), None);
+            assert!(server.nagi.scanout_settled(&server.output));
+            top.set_title(title.to_owned());
+            app.sync(&mut server);
+            assert_eq!(
+                !server.nagi.scanout_settled(&server.output),
+                redraw,
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_segments_follow_the_departing_column_until_a_member_closes() {
+        use crate::protocol::test_support::Server;
+        let (mut server, mut app, _) = Server::new();
+        let first = app.editor(&mut server);
+        let hidden = app.editor(&mut server);
+        app.editor(&mut server);
+        let run = |server: &mut Server, name, arg| {
+            let op = crate::operation::Operation::parse(name, Some(arg), None, None).unwrap();
+            assert!(server.nagi.execute_operation(&op).applied());
+        };
+        run(&mut server, "consume-or-expel", "prev");
+        run(&mut server, "set-column-display", "tabbed");
+        server.settle_motion();
+        let options = &mut server.nagi.scene.layout.options;
+        options.tab_indicator = Some(Default::default());
+        options.animation_duration_ms = 1000;
+        let segments = |server: &mut Server| {
+            server
+                .nagi
+                .scene
+                .render_candidates_for(&server.output)
+                .filter_map(|item| item.tabs.map(|(group, _)| group.len()))
+                .sum::<usize>()
+        };
+        assert_eq!(segments(&mut server), 2);
+        for step in ["next", "prev", "next"] {
+            run(&mut server, "focus-workspace", step);
+            assert_eq!(segments(&mut server), 2);
+        }
+        first.attach(None, 0, 0);
+        first.commit();
+        app.sync(&mut server);
+        assert_eq!(segments(&mut server), 2);
+        hidden.attach(None, 0, 0);
+        hidden.commit();
+        app.sync(&mut server);
+        assert_eq!(segments(&mut server), 0);
+    }
 
     #[test]
     fn focus_and_urgency_replace_the_border_independently_of_other_effects() {

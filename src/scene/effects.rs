@@ -113,15 +113,26 @@ impl Scene {
                 continue;
             }
             let (_, policy, status) = self.windows.render_window(id);
-            if status.urgent
-                || !(policy.focus_ring.enabled || policy.border.enabled)
-                || crate::render::stroke(policy, true, false, None, 1.)
-                    == crate::render::stroke(policy, false, false, None, 1.)
-                || self
-                    .layout
-                    .stack()
-                    .projected_anchor(id, self.view_x())
-                    .is_none()
+            // The old tab becomes inactive immediately, even mid-fade.
+            if Some(id) == previous
+                && self.effects.focus.contains_key(&id)
+                && !self.layout.stack().focus_visible(id, false)
+            {
+                self.effects.focus.remove(&id);
+                continue;
+            }
+            if status.urgent {
+                continue;
+            }
+            let decoration_changes = crate::render::stroke(policy, true, false, None, 1.)
+                != crate::render::stroke(policy, false, false, None, 1.);
+            let ring = &policy.focus_ring;
+            let tab_changes = !decoration_changes
+                && self.layout.options.tab_indicator.is_some()
+                && status.allows_tabs()
+                && ring.active != crate::config::paint::Paint::Solid(ring.inactive_color);
+            if !(decoration_changes || tab_changes)
+                || !self.layout.stack().focus_visible(id, !decoration_changes)
             {
                 continue;
             }
@@ -141,6 +152,30 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_back_to_an_urgent_tab_retires_the_hidden_fade() {
+        use crate::layout::{ColumnDisplay, Step};
+        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        app.editor(&mut server);
+        let first = server.nagi.scene.layout.focused_window().unwrap();
+        app.editor(&mut server);
+        let scene = &mut server.nagi.scene;
+        let second = scene.layout.focused_window().unwrap();
+        assert!(scene.layout.consume_or_expel(Step::Prev));
+        assert!(scene.layout.set_column_display(Some(ColumnDisplay::Tabbed)));
+        server.settle_motion();
+        let scene = &mut server.nagi.scene;
+        scene.layout.options.tab_indicator = Some(Default::default());
+        scene.layout.options.animation_duration_ms = 100;
+        assert!(scene.layout.focus_window(first));
+        scene.fade_focus(Some(second));
+        assert!(scene.animating());
+        assert!(scene.windows.mark_urgent(second));
+        assert!(scene.layout.focus_window(second));
+        scene.fade_focus(Some(first));
+        assert!(!scene.animating());
+    }
 
     #[test]
     fn reveal_finishes_without_moving_input() {

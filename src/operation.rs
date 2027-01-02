@@ -502,6 +502,9 @@ impl Nagi {
                     self.scene.layout.apply_move(target);
                     self.cancel_window_drag();
                     self.desktop_changed();
+                    if self.scene.layout.options.tab_indicator.is_some() {
+                        self.request_active_redraw();
+                    }
                     return Applied;
                 }
                 let before = self.scene.before_reflow();
@@ -653,6 +656,7 @@ impl Nagi {
                     return Unchanged;
                 }
                 self.desktop_changed();
+                self.scene.refresh_slide_tabs();
                 if self.scene.overview.visible() {
                     self.redraw_active_placement();
                 }

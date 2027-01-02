@@ -1,5 +1,5 @@
 mod catalog;
-pub(crate) use catalog::{WindowView, WorkspaceView};
+pub(crate) use catalog::{TabGroup, WindowView, WorkspaceView};
 mod floating;
 mod interactive;
 pub(crate) use interactive::{Drag, Edges};
@@ -276,6 +276,10 @@ impl Column {
         }
     }
 
+    fn has_tabs(&self) -> bool {
+        self.display == ColumnDisplay::Tabbed && self.tiles.len() > 1
+    }
+
     fn visible_rows(&self) -> std::ops::Range<usize> {
         match self.display {
             ColumnDisplay::Normal => 0..self.tiles.len(),
@@ -359,13 +363,15 @@ impl Workspace {
         area: Area,
         first: usize,
         last: usize,
-    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, Option<usize>)> + '_ {
         let columns = &self.columns;
         let active = self.focused_column;
         let first = first.min(columns.len());
         let last = last.min(columns.len()).max(first);
         let positions = move |index: usize, row: usize| {
-            (columns[index].tiles[row].id, columns[index].rect(row, area))
+            let col = &columns[index];
+            let tabs = col.has_tabs().then_some(index);
+            (col.tiles[row].id, col.rect(row, area), tabs)
         };
         let front = (first..last)
             .contains(&active)
@@ -462,6 +468,15 @@ impl WorkspaceStack {
         first: usize,
         last: usize,
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+        self.projected_tiles(first, last)
+            .map(|(id, rect, _)| (id, rect))
+    }
+
+    pub(crate) fn projected_tiles(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, Option<usize>)> + '_ {
         self.workspace.placements_in_columns(self.area, first, last)
     }
 
@@ -474,24 +489,36 @@ impl WorkspaceStack {
         )
     }
 
+    fn projected_slot(&self, id: WindowId) -> Option<Slot> {
+        let slot = self.workspace.find(id)?;
+        if let Slot::Tiled(index, row) = slot
+            && !self.workspace.columns[index].visible_rows().contains(&row)
+        {
+            return None;
+        }
+        Some(slot)
+    }
+
     pub(crate) fn projected_anchor(
         &self,
         id: WindowId,
         view: f64,
     ) -> Option<smithay::utils::Point<f64, Logical>> {
-        match self.workspace.find(id)? {
-            Slot::Tiled(index, row) => {
-                let column = &self.workspace.columns[index];
-                column
-                    .visible_rows()
-                    .contains(&row)
-                    .then(|| column.rect(row, self.area).loc)
-            }
+        Some(match self.projected_slot(id)? {
+            Slot::Tiled(index, row) => self.workspace.columns[index].rect(row, self.area).loc,
             Slot::Floating(i) => {
                 let mut loc = self.workspace.floating[i].rect.loc;
                 loc.x += view;
-                Some(loc)
+                loc
             }
+        })
+    }
+
+    pub(crate) fn focus_visible(&self, id: WindowId, tabs_only: bool) -> bool {
+        match self.projected_slot(id) {
+            Some(Slot::Tiled(index, _)) => !tabs_only || self.workspace.columns[index].has_tabs(),
+            Some(Slot::Floating(_)) => !tabs_only,
+            None => false,
         }
     }
 }

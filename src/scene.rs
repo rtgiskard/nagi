@@ -251,6 +251,10 @@ pub(crate) struct Scene {
 }
 
 pub(crate) struct Placement<'a> {
+    pub tabs: Option<(
+        crate::layout::TabGroup<'a>,
+        &'a crate::window::WindowRegistry,
+    )>,
     pub window: &'a Window,
     pub scale: f64,
     pub dragging: bool,
@@ -277,7 +281,7 @@ impl Visible {
         self,
         layout: &WorkspaceStack,
         view: f64,
-    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>)> + '_ {
+    ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, Option<usize>)> + '_ {
         let floats = self
             .cover
             .is_none()
@@ -285,13 +289,15 @@ impl Visible {
         self.cover
             .into_iter()
             .chain(floats.into_iter().flatten())
-            .chain(layout.placements_in_columns(self.columns.0, self.columns.1))
+            .map(|(id, rect)| (id, rect, None))
+            .chain(layout.projected_tiles(self.columns.0, self.columns.1))
     }
 }
 
 struct Projection {
     id: WindowId,
     departing: bool,
+    tab_location: Option<(isize, usize)>,
     scale: f64,
     // Full preview viewport, not the visible part. Columns can extend past its sides.
     viewport: Option<Rectangle<i32, Physical>>,
@@ -515,6 +521,7 @@ impl crate::window::WindowGeometry {
         Some(Projection {
             id,
             departing: false,
+            tab_location: None,
             scale,
             viewport: None,
             dragging: false,
@@ -751,7 +758,7 @@ impl Scene {
             cover: None,
         }
         .placements(stack, view)
-        .any(|(key, rect)| {
+        .any(|(key, rect, _)| {
             key == id
                 && geometry
                     .candidate(id, rect.loc, view, state.scale, state.bounds)
@@ -1181,6 +1188,11 @@ impl Scene {
         })
     }
 
+    pub(crate) fn tab_indicator_owner(&self, id: WindowId) -> Option<WindowId> {
+        let owner = self.layout.tab_indicator_owner(id)?;
+        self.windows.status(owner).allows_tabs().then_some(owner)
+    }
+
     pub(crate) fn window_redraw_output(&self, id: WindowId) -> Option<&Output> {
         if let [only] = self.outputs.states.as_slice() {
             return self.affects_frame(id).then_some(&only.output);
@@ -1221,7 +1233,7 @@ impl Scene {
             .expect("bound output stack");
         let view = self.stack_view(&state.id, stack);
         let right = view + f64::from(state.bounds.size.w) / state.scale;
-        for (id, rect) in self
+        for (id, rect, tabs) in self
             .visible_for(view, right, state, stack)
             .placements(stack, view)
         {
@@ -1231,11 +1243,12 @@ impl Scene {
             } else {
                 Point::default()
             };
-            if let Some(item) =
+            if let Some(mut item) =
                 entry
                     .geometry
                     .candidate(id, rect.loc + offset, view, state.scale, state.bounds)
             {
+                item.tab_location = tabs.map(|column| (0, column));
                 visit(item);
             }
         }
@@ -1262,17 +1275,18 @@ impl Scene {
                 visit(item);
             }
         }
-        for (id, rect) in self
+        for (id, rect, tabs) in self
             .visible_for(view, right, state, stack)
             .placements(stack, view)
-            .filter(|(id, _)| *id != drag.id)
+            .filter(|(id, _, _)| *id != drag.id)
         {
             let entry = self.windows.projected_window(id);
-            if let Some(item) =
+            if let Some(mut item) =
                 entry
                     .geometry
                     .candidate(id, rect.loc, view, state.scale, state.bounds)
             {
+                item.tab_location = tabs.map(|column| (0, column));
                 visit(item);
             }
         }
@@ -1319,15 +1333,34 @@ impl Scene {
         let state = &self.outputs.states[index];
         let bounds = state.bounds;
         let windows = &self.windows;
-        let focused = self
+        let stack = self
             .layout
             .stack_for_output(&state.id)
-            .expect("bound output stack")
-            .focused_window();
+            .expect("bound output stack");
+        let focused = stack.focused_window();
         let effects = &self.effects;
+        let tab_position = self.layout.options.tab_indicator.map(|s| s.position);
+        let workspace_scale = state.scale * self.overview.scale();
         state.frame.candidates.iter().map(move |item| {
             let (window, policy, status) = windows.render_window(item.id);
+            let tabs = item
+                .tab_location
+                .filter(|_| status.allows_tabs())
+                .and_then(|(row, column)| {
+                    let position = tab_position?;
+                    let mut visual = item.visual;
+                    visual.loc -= item.viewport.unwrap_or(bounds).loc;
+                    // A covering client can be fitted below the workspace zoom.
+                    let scale = if item.viewport.is_some() {
+                        workspace_scale
+                    } else {
+                        item.scale
+                    };
+                    stack.projected_tabs(row, column, item.id, position, (scale, visual))
+                })
+                .map(|group| (group, windows));
             Placement {
+                tabs,
                 window,
                 scale: item.scale,
                 dragging: item.dragging,
@@ -1405,7 +1438,7 @@ impl Scene {
         let point = view + position.x;
         self.visible_for(point, point, state, stack)
             .placements(stack, view)
-            .find_map(|(id, rect)| {
+            .find_map(|(id, rect, _)| {
                 let entry = self.windows.projected_window(id);
                 entry
                     .geometry
