@@ -14,17 +14,13 @@ pub(crate) struct Edges {
 pub(crate) struct Drag {
     pub id: WindowId,
     floating: bool,
-    start: Rectangle<f64, Logical>,
+    pub(crate) start: Rectangle<f64, Logical>,
     pub edges: Option<Edges>,
 }
 
 impl LayoutState {
     pub(crate) fn is_tiled_move(drag: &Drag) -> bool {
         !drag.floating && drag.edges.is_none()
-    }
-
-    pub(crate) fn drag_point(drag: &Drag, delta: Point<f64, Logical>) -> Point<f64, Logical> {
-        drag.start.loc + delta
     }
 
     fn focused_rect(&self) -> Option<Rectangle<f64, Logical>> {

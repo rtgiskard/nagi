@@ -54,7 +54,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         // Tiled resizing uses the total displacement from the old rectangle.
         // Floating drags use the work area, independent of tiling margins.
         if !layout.floating_active() {
-            state.finish_window_drag();
+            state.cancel_window_drag();
         }
         let output_ids: Vec<_> = state.scene.output_ids().cloned().collect();
         for output in output_ids {

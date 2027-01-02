@@ -41,7 +41,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
             Self::Window(start) => {
                 if event.location != handle.current_location() {
                     handle.motion(data, None, event);
-                    data.drag_window(event.location - start.location);
+                    data.drag_window(start.location, event.location);
                 }
                 return;
             }
@@ -91,7 +91,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
                 if event.state == smithay::backend::input::ButtonState::Released
                     && event.button == start.button
                 {
-                    data.finish_window_drag();
+                    data.end_window_drag(true);
                 }
                 if !data.pointer_state.buttons.is_empty() {
                     return;
@@ -151,7 +151,7 @@ impl PointerGrab<Nagi> for ButtonGrab {
         match self {
             Self::Press { .. } => data.invalidate_pointer(),
             Self::Window(_) => {
-                data.finish_window_drag();
+                data.cancel_window_drag();
                 data.reroute_pointer();
             }
             Self::Popup(_) | Self::Discard(_) => {}

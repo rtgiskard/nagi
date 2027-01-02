@@ -136,7 +136,7 @@ impl Nagi {
         let origin = start.location;
         if self.begin_window_drag(&pointer, start, serial, id, edges) {
             // A decoration can cross its drag threshold before sending move.
-            self.drag_window(pointer.current_location() - origin);
+            self.drag_window(origin, pointer.current_location());
         }
     }
 
@@ -166,8 +166,6 @@ impl Nagi {
         };
         self.input_trigger = None;
         self.pointer_state.hit = None;
-        self.pointer_state.window_drag_started = false;
-        self.pointer_state.window_drop = None;
         self.scene.interactive_drag = None;
         self.scene.interactive_drop = None;
         // The compositor owns the remaining chord, even if the window vanishes.
@@ -185,37 +183,25 @@ impl Nagi {
         true
     }
 
-    pub(super) fn drag_window(&mut self, delta: Point<f64, Logical>) {
+    pub(super) fn drag_window(&mut self, origin: Point<f64, Logical>, point: Point<f64, Logical>) {
+        let delta = point - origin;
         let Some(grab) = self.pointer_state.window_drag else {
             return;
         };
         if crate::layout::LayoutState::is_tiled_move(&grab) {
             const START_THRESHOLD: f64 = 8.;
-            let point = crate::layout::LayoutState::drag_point(&grab, delta);
-            if !self.pointer_state.window_drag_started
-                && (delta.x * delta.x + delta.y * delta.y) < START_THRESHOLD * START_THRESHOLD
+            if self.scene.interactive_drag.is_none()
+                && delta.x * delta.x + delta.y * delta.y < START_THRESHOLD * START_THRESHOLD
             {
                 return;
             }
-            self.pointer_state.window_drag_started = true;
-            if self.scene.interactive_drag.is_none()
-                && let Some(rect) = self.visible_window_rect(grab.id)
-            {
-                self.scene.interactive_drag = Some(crate::overview::Drag {
-                    id: grab.id,
-                    offset: point - rect.loc,
-                    point,
-                    scale: 1.,
-                });
-            } else if let Some(drag) = &mut self.scene.interactive_drag {
-                drag.point = point;
-            }
-            let (target, marker) = self.scene.layout.drop_target(point);
-            if self.pointer_state.window_drop != Some(target) {
-                self.pointer_state.window_drop = Some(target);
-                self.scene.interactive_drop = Some(marker);
-                self.nagi_shell.drag_changed();
-            }
+            self.scene.interactive_drag = Some(crate::overview::Drag {
+                id: grab.id,
+                offset: origin - grab.start.loc,
+                point,
+                scale: 1.,
+            });
+            self.scene.interactive_drop = Some(self.scene.layout.drop_target(point).1);
             self.redraw_active_placement();
             return;
         }
@@ -236,40 +222,35 @@ impl Nagi {
         self.redraw_active_placement();
     }
 
-    fn end_window_drag(&mut self) -> Option<crate::layout::Drag> {
-        let drag = self.pointer_state.window_drag.take()?;
-        let target = self.pointer_state.window_drop.take();
-        let started = std::mem::take(&mut self.pointer_state.window_drag_started);
-        self.scene.interactive_drop = None;
-        self.scene.interactive_drag = None;
-        if crate::layout::LayoutState::is_tiled_move(&drag)
-            && started
-            && let Some(target) = target
-            && self
-                .scene
-                .layout
-                .drop_window(drag.id, target, (0., 0.).into())
-        {
-            self.resize_layout(None);
-            self.active_layout_changed();
+    pub(super) fn end_window_drag(&mut self, commit: bool) {
+        let Some(grab) = self.pointer_state.window_drag.take() else {
+            return;
+        };
+        if let Some(drag) = self.scene.interactive_drag.take() {
+            self.scene.interactive_drop = None;
+            let layout = &mut self.scene.layout;
+            if commit
+                && layout.drop_window(
+                    grab.id,
+                    layout.drop_target(drag.point).0,
+                    drag.point - drag.offset,
+                )
+            {
+                self.resize_layout(None);
+                self.active_layout_changed();
+            } else {
+                self.redraw_active_placement();
+            }
+        }
+        if grab.edges.is_some() {
+            self.scene.windows.set_resizing(grab.id, false);
         }
         self.set_pointer_image(CursorImageStatus::default_named());
         self.nagi_shell.flush_drag();
-        Some(drag)
-    }
-
-    pub(crate) fn finish_window_drag(&mut self) {
-        if let Some(drag) = self.end_window_drag()
-            && drag.edges.is_some()
-        {
-            self.scene.windows.set_resizing(drag.id, false);
-        }
     }
 
     pub(crate) fn cancel_window_drag(&mut self) {
-        self.pointer_state.window_drop = None;
-        self.pointer_state.window_drag_started = false;
-        self.finish_window_drag();
+        self.end_window_drag(false);
     }
 
     pub(crate) fn forget_window_drag(&mut self, id: WindowId) {

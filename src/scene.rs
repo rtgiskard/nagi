@@ -1181,6 +1181,19 @@ impl Scene {
         let view = self.stack_view(&state.id, stack);
         let right = view + f64::from(state.bounds.size.w) / state.scale;
         let drag = self.interactive_drag.expect("interactive move");
+        if self.windows.mapped(drag.id) {
+            let geometry = self.windows.projected_window(drag.id).geometry;
+            if let Some(mut item) = geometry.candidate(
+                drag.id,
+                drag.point - drag.offset,
+                0.,
+                state.scale,
+                state.bounds,
+            ) {
+                item.dragging = true;
+                visit(item);
+            }
+        }
         for (id, rect) in self
             .visible_for(view, right, state, stack)
             .placements(stack, view)
@@ -1192,19 +1205,6 @@ impl Scene {
                     .geometry
                     .candidate(id, rect.loc, view, state.scale, state.bounds)
             {
-                visit(item);
-            }
-        }
-        if self.windows.mapped(drag.id) {
-            let geometry = self.windows.projected_window(drag.id).geometry;
-            if let Some(mut item) = geometry.candidate(
-                drag.id,
-                drag.point - drag.offset,
-                view,
-                state.scale,
-                state.bounds,
-            ) {
-                item.dragging = true;
                 visit(item);
             }
         }

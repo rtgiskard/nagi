@@ -103,7 +103,7 @@ impl Nagi {
             return;
         }
         if changed {
-            self.finish_window_drag();
+            self.cancel_window_drag();
             self.scene.snap_to_target();
             self.resize_layout(None);
             self.active_layout_changed();

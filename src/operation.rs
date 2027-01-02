@@ -335,7 +335,7 @@ impl Nagi {
                 self.scene.cancel_reflow(before);
                 return false;
             }
-            self.finish_window_drag();
+            self.cancel_window_drag();
             self.resize_window(self.scene.layout.focused_window().unwrap());
         } else {
             let old = layout.active_width();
@@ -345,7 +345,7 @@ impl Nagi {
             }
             let unchanged =
                 !matches!(change, Resize::WindowHeight(_)) && old == layout.active_width();
-            self.finish_window_drag();
+            self.cancel_window_drag();
             if unchanged {
                 self.scene.cancel_reflow(before);
                 return true;
@@ -475,7 +475,7 @@ impl Nagi {
                 if !self.scene.layout.set_column_display(display) {
                     return false;
                 }
-                self.finish_window_drag();
+                self.cancel_window_drag();
                 self.resize_layout(Some(self.scene.layout.active_column()));
             }
             Column::ConsumeOrExpel { right } => {
@@ -532,7 +532,7 @@ impl Nagi {
         }
         let before = match *action {
             Operation::Move(direction) => {
-                self.finish_window_drag();
+                self.cancel_window_drag();
                 if self.scene.covering().is_some() {
                     return Unchanged;
                 }
@@ -555,7 +555,7 @@ impl Nagi {
             }
             Operation::Column(column) => {
                 if !matches!(column, Column::SetDisplay(_)) {
-                    self.finish_window_drag();
+                    self.cancel_window_drag();
                 }
                 if self.scene.covering().is_some() || self.scene.layout.floating_active() {
                     return Unchanged;
@@ -588,7 +588,7 @@ impl Nagi {
                     return Unchanged;
                 }
                 let before = self.scene.before_reflow();
-                self.finish_window_drag();
+                self.cancel_window_drag();
                 if let Some(column) = self.scene.layout.toggle_floating() {
                     self.resize_layout(Some(column));
                 }

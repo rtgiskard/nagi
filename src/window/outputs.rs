@@ -46,7 +46,7 @@ impl Nagi {
     pub(super) fn configure_desktop_output(&mut self, output: &Output, primary: bool) {
         let active = self.scene.output().is_none() || self.scene.is_active_output(output);
         if active {
-            self.finish_window_drag();
+            self.cancel_window_drag();
             if !primary && self.direct_session() {
                 self.cancel_absolute_input();
             }
@@ -87,7 +87,7 @@ impl Nagi {
     // once, without activating the previous selection of the destination first.
     pub(super) fn enter_output(&mut self, output: &OutputId, center_pointer: bool) {
         self.dismiss_overview();
-        self.finish_window_drag();
+        self.cancel_window_drag();
         if self.direct_session() {
             self.cancel_absolute_input();
         }

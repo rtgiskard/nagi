@@ -589,7 +589,7 @@ impl Nagi {
     pub(crate) fn remove_output(&mut self, output: &Output) {
         if self.scene.is_active_output(output) {
             self.dismiss_overview();
-            self.finish_window_drag();
+            self.cancel_window_drag();
             self.release_popup(SERIAL_COUNTER.next_serial());
             if self.direct_session() {
                 self.cancel_absolute_input();

@@ -96,8 +96,6 @@ pub struct PointerState {
     buttons: Vec<HeldButton>,
     scroll: ScrollScale,
     window_drag: Option<crate::layout::Drag>,
-    window_drag_started: bool,
-    window_drop: Option<crate::layout::DropTarget>,
     // Only consulted inside the synchronous PointerHandle::button callback.
     suppress_release: bool,
 }
@@ -688,7 +686,7 @@ impl Nagi {
         // A panel menu can own a grab even when there was no keyboard root.
         self.release_popup(serial);
         self.restore_keyboard_root(serial);
-        self.finish_window_drag();
+        self.cancel_window_drag();
         if self.direct_session() {
             self.cancel_absolute_input();
         } else {
@@ -754,6 +752,7 @@ impl Nagi {
     }
 
     fn clear_input(&mut self) {
+        self.cancel_window_drag();
         self.cancel_key_repeat();
         self.overview_swipe_end(true, 0);
         self.cancel_overview_input();

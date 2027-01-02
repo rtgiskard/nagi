@@ -206,7 +206,7 @@ impl Nagi {
     pub(crate) fn set_mode(&mut self, id: WindowId, mode: Mode, enable: Option<bool>) -> bool {
         let focused = self.scene.layout.focused_window() == Some(id);
         if focused {
-            self.finish_window_drag();
+            self.cancel_window_drag();
         }
         let window = self.scene.windows.windows.get_mut(&id).unwrap();
         let mapped = matches!(window.mapping, Mapping::Mapped);

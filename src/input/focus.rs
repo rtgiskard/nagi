@@ -136,7 +136,7 @@ impl Nagi {
         if self.keyboard_root == target {
             return;
         }
-        self.finish_window_drag();
+        self.cancel_window_drag();
         self.input_trigger = None;
         let previous = self.focused_window();
         self.keyboard_root = target;

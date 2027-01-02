@@ -229,13 +229,17 @@ Hold Super and press the left mouse button on a window to move it. A short
 movement only focuses the window; movement past the drag threshold starts an
 interactive move. Tiled windows remain tiled and show an insertion marker for
 the target column or row. Floating windows keep their floating placement.
-Release the button to commit the new placement.
+Release the button to commit a tiled move. Switching focus to another window
+or changing workspaces cancels the pending insertion. Floating moves and
+resizes keep the last applied geometry.
 
 Hold Super and press the right mouse button to resize. On tiled windows the
 left and right edges resize the column, while the top and bottom edges resize
 the selected row. Normal columns can give even a single window a partial
 height; tabbed columns always use the full column height. Client minimum and
-maximum sizes remain authoritative during the drag.
+maximum sizes remain authoritative during the drag. Floating windows resize
+from the nearest corner. The cursor shows which axes can change. Client
+window decorations can also start moves and edge resizes.
 
 A tiled client receives the Wayland tiled state. Applications such as foot may
 still choose their own size when floating; set `resize-keep-grid=no` in foot if
@@ -293,15 +297,7 @@ the overview. Window previews still take precedence over launchers on the
 bottom and background layers. Use Super+V to leave the overview.
 Opening the overview alone does not end fullscreen or maximization.
 
-=== Moving, resizing and floating
-
-Hold Super and drag with the left button to move a floating window. Use
-Super+right drag to resize from the nearest corner. On a tiled window this
-adjusts the column width and, in a stack, the selected row's height. Client
-window decorations can also start moves and edge resizes. The cursor shows
-which axes can change: a single tiled row resizes horizontally, and an
-application's fixed dimensions are excluded. Releasing the button ends the
-operation; switching workspaces stops it at the last position.
+=== Floating windows
 
 Dialogs with a mapped parent open floating on the parent's workspace.
 Floating windows stay above the scrolling strip. Click to raise one, or use
