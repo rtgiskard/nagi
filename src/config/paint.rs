@@ -30,16 +30,17 @@ pub(super) struct Defaults {
 }
 
 pub(super) static DEFAULTS: std::sync::LazyLock<Defaults> = std::sync::LazyLock::new(|| {
-    let palette = kdl::KdlDocument::parse_v2(include_str!("../../resources/config/paints.kdl"))
-        .expect("valid built-in palette");
-    let paint = |name: &str| {
-        Setting::new(palette.get(name).expect("built-in paint"))
-            .and_then(Paint::gradient)
-            .expect("valid built-in gradient")
+    let gradient = |from, to, angle, relative| {
+        Paint::linear(
+            WindowColor::rgba(from),
+            WindowColor::rgba(to),
+            angle,
+            relative,
+        )
     };
     Defaults {
-        active: paint("active"),
-        insert_hint: paint("insert-hint"),
+        active: gradient(0x8000ffce, 0x40ff00ce, 48., RelativeTo::Window),
+        insert_hint: gradient(0x8000ff40, 0x40ff0040, 28., RelativeTo::WorkspaceView),
     }
 });
 

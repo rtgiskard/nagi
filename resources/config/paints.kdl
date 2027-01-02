@@ -1,3 +1,0 @@
-// Built-in paints. These use the same gradient properties as config.kdl.
-active from="#8000ffce" to="#40ff00ce" angle=48
-insert-hint from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"

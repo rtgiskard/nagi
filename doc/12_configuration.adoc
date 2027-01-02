@@ -354,7 +354,7 @@ windows {
             on
             width 4
             active-color "#7fc8ffff"
-            urgent-color "#ff5c54ff"
+            urgent-color "#ff5c52ff"
         }
         shadow {
             on

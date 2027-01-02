@@ -50,6 +50,18 @@ pub(crate) struct OpenPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct WindowColor(pub [f32; 4]);
 
+impl WindowColor {
+    pub(super) const fn rgba(value: u32) -> Self {
+        let [r, g, b, a] = value.to_be_bytes();
+        Self([
+            r as f32 / 255.,
+            g as f32 / 255.,
+            b as f32 / 255.,
+            a as f32 / 255.,
+        ])
+    }
+}
+
 impl std::str::FromStr for WindowColor {
     type Err = &'static str;
 
@@ -63,7 +75,7 @@ impl std::str::FromStr for WindowColor {
         if digits.len() == 6 {
             rgba = (rgba << 8) | 0xff;
         }
-        Ok(Self(rgba.to_be_bytes().map(|c| f32::from(c) / 255.0)))
+        Ok(Self::rgba(rgba))
     }
 }
 
@@ -86,7 +98,7 @@ impl Default for Border {
     }
 }
 
-const INACTIVE: WindowColor = WindowColor([64. / 255., 64. / 255., 64. / 255., 172. / 255.]);
+const INACTIVE: WindowColor = WindowColor::rgba(0x404040ac);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FocusRing {
@@ -104,7 +116,7 @@ impl Default for FocusRing {
             width: 1.0,
             active: super::paint::DEFAULTS.active,
             inactive_color: INACTIVE,
-            urgent: Paint::Solid(WindowColor([1.0, 0.36, 0.32, 1.0])),
+            urgent: Paint::Solid(WindowColor::rgba(0xff5c52ff)),
         }
     }
 }
@@ -125,7 +137,7 @@ impl Default for Shadow {
             softness: 28.0,
             spread: 4.0,
             offset: [0.0, 0.0],
-            color: WindowColor([0.0, 0.0, 0.0, 119.0 / 255.0]),
+            color: WindowColor::rgba(0x00000077),
         }
     }
 }
