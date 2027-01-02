@@ -379,9 +379,10 @@ column into it to split a workspace or move it ahead of another one.
 
 Use the destination number from *before* a move. For example, with the default
 settings, moving the only window on workspace 2 to workspace 4 removes the
-source. You arrive on the old workspace 4, now numbered 3. Moving the entire
-last workspace to the empty one immediately below it does nothing: the order
-would not change.
+source. You arrive on the old workspace 4, now numbered 3. You can also move
+the only window or column into an adjacent empty workspace. The destination replaces the
+source, so the workspace ID changes even if its number stays the same.
+Moving a whole workspace still requires an occupied neighbor.
 
 [[window-sizes]]
 === Size arguments

@@ -40,19 +40,6 @@ impl Workspace {
         self.columns.is_empty() && self.floating.is_empty()
     }
 
-    fn can_split(&self, transfer: Option<Selection>) -> bool {
-        match transfer {
-            None => !self.empty(),
-            Some(Selection::Column) => {
-                !self.floating_active && (self.columns.len() > 1 || !self.floating.is_empty())
-            }
-            Some(Selection::Window) => {
-                self.columns.len() + self.floating.len() > 1
-                    || self.columns.first().is_some_and(|c| c.tiles.len() > 1)
-            }
-        }
-    }
-
     pub(super) fn set_limits(&mut self, slot: &Slot, limits: Limits) {
         match *slot {
             Slot::Tiled(col, row) => self.columns[col].tiles[row].limits = limits,
@@ -184,18 +171,13 @@ impl LayoutState {
             }
         };
         if end == 0 {
-            // Moving a whole workspace to an adjacent empty slot cannot
-            // change its order. A jump past occupied neighbors can.
-            let adjacent = if down {
-                self.below().is_empty()
-            } else {
-                self.above().is_empty()
-            };
-            if (!down && !self.leading_empty())
-                || (down
-                    && self.workspace().empty()
-                    && !(self.empty_above_first && self.above().is_empty()))
-                || (adjacent && !self.workspace().can_split(transfer))
+            if !down && !self.leading_empty() {
+                return None;
+            }
+            // Only the leading empty slot can jump past occupied workspaces to the tail.
+            if down
+                && self.workspace().empty()
+                && !(self.empty_above_first && self.above().is_empty() && !self.below().is_empty())
             {
                 return None;
             }
@@ -458,7 +440,11 @@ mod tests {
         assert!(l.switch_workspace(Down, None));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(2)).unwrap().size.h, 752.);
-        assert!(!l.switch_workspace(Down, Some(Window)));
+        let source = l.active_workspace_id();
+        assert_eq!(l.navigate_workspace(Down, Some(Window)), Some(1));
+        assert_ne!(l.active_workspace_id(), source);
+        assert!(l.workspaces().all(|ws| ws.id != source));
+        assert_eq!(l.focused_window(), Some(id(2)));
     }
 
     #[test]
@@ -482,7 +468,11 @@ mod tests {
                 .eq([2, 3, 4].map(|n| Some(id(n))))
         );
         assert!(l.ids().eq([id(1), id(4)]));
-        assert!(!l.switch_workspace(index(4), Some(Column)));
+        let source = l.active_workspace_id();
+        assert_eq!(l.navigate_workspace(index(4), Some(Column)), Some(1));
+        assert!(l.workspaces().all(|ws| ws.id != source));
+        assert!(l.ids().eq([id(1), id(4)]));
+        assert_eq!(l.focused_window(), Some(id(4)));
         assert!(l.switch_workspace(index(1), Some(Window)));
         assert!(l.ids().eq([id(2), id(4)]));
         assert!(l.switch_workspace(index(3), None));
@@ -527,7 +517,10 @@ mod tests {
         assert!(!l.switch_workspace(Up, None));
         assert_eq!(l.workspaces().count(), 1);
         l.insert_window(id(1), Limits::default());
-        assert!(!l.switch_workspace(index(1), Some(Window)));
+        let leading = l.workspaces().next().unwrap().id;
+        assert_eq!(l.navigate_workspace(index(1), Some(Window)), Some(-1));
+        assert_eq!(l.active_workspace_id(), leading);
+        assert_eq!(l.workspaces().count(), 2);
         l.insert_window(id(2), Limits::default());
         assert!(l.switch_workspace(Up, Some(Column)));
         assert!(
@@ -561,7 +554,10 @@ mod tests {
             l.insert_window(id(n), Limits::default());
         }
         assert!(l.consume_or_expel(false));
-        assert!(!l.switch_workspace(Up, Some(Column)));
+        let leading = l.workspaces().next().unwrap().id;
+        assert_eq!(l.navigate_workspace(Up, Some(Column)), Some(-1));
+        assert_eq!(l.active_workspace_id(), leading);
+        assert!(l.ids().eq([id(1), id(2)]));
         assert!(l.switch_workspace(Up, Some(Window)));
         assert_eq!(l.focused_window(), Some(id(2)));
         assert!(l.switch_workspace(Down, None));

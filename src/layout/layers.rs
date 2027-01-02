@@ -146,7 +146,10 @@ mod tests {
         assert!(!l.switch_workspace(Down, Some(Selection::Column)));
         assert!(l.switch_workspace(Down, Some(Selection::Window)));
         assert_eq!(l.geometry(id(2)), Some(rect));
-        assert!(!l.switch_workspace(Down, Some(Selection::Window)));
+        let source = l.active_workspace_id();
+        assert!(l.switch_workspace(Down, Some(Selection::Window)));
+        assert_ne!(l.active_workspace_id(), source);
+        assert_eq!(l.geometry(id(2)), Some(rect));
         assert!(l.switch_workspace(Up, None));
         assert_eq!(l.focused_window(), Some(id(1)));
         l.update_limits(
