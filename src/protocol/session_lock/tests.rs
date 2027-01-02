@@ -78,7 +78,8 @@ fn present(server: &mut Server, output: &Output) {
 
 #[test]
 fn lock_tree_prefers_its_own_output_before_the_first_buffer() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let other = Output::new("second".into(), server.output.physical_properties());
     other.change_current_state(
         server.output.current_mode(),
@@ -133,7 +134,8 @@ fn lock_tree_prefers_its_own_output_before_the_first_buffer() {
 
 #[test]
 fn only_matching_presentations_on_all_live_outputs_confirm_a_lock() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let primary = server.output.clone();
     let secondary = Output::new(
         "second".into(),
@@ -176,7 +178,9 @@ fn only_matching_presentations_on_all_live_outputs_confirm_a_lock() {
 #[test]
 fn owner_loss_cancels_only_unconfirmed_requests() {
     for confirmed in [false, true] {
-        let (mut server, mut peer, mut other) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
+        let mut other = server.connect();
         let primary = server.output.clone();
         let (owner, _) = lock(&mut peer, &mut server);
         if confirmed {
@@ -204,7 +208,9 @@ fn owner_loss_cancels_only_unconfirmed_requests() {
 fn only_the_lockers_cursor_receives_frames_during_lock() {
     use smithay::input::pointer::CursorImageStatus;
     use wayland_client::Proxy;
-    let (mut server, mut peer, mut other) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
+    let mut other = server.connect();
     let output = server.output.clone();
     output.create_global::<Nagi>(&server.display.handle());
     peer.sync(&mut server);
@@ -270,7 +276,8 @@ fn only_the_lockers_cursor_receives_frames_during_lock() {
 
 #[test]
 fn destroying_the_lock_role_retires_input_before_its_replacement() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     server.nagi.seat.add_touch();
     let primary = server.output.clone();
     primary.change_current_state(
@@ -393,7 +400,9 @@ fn destroying_the_lock_role_retires_input_before_its_replacement() {
 
 #[test]
 fn locking_during_dispatch_does_not_release_a_consumed_shortcut_to_the_editor() {
-    let (mut server, mut app, mut locker) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut locker = server.connect();
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     app.editor(&mut server);
@@ -429,7 +438,9 @@ fn locker_needs_a_committed_buffer_and_never_shares_keys_with_the_editor() {
 }
 
 fn check_locker(replace: bool, suspended: bool) {
-    let (mut server, mut app, mut peer) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut peer = server.connect();
     let primary = server.output.clone();
     primary.create_global::<Nagi>(&server.display.handle());
     peer.sync(&mut server);
@@ -568,6 +579,10 @@ fn check_locker(replace: bool, suspended: bool) {
             .is_none()
     );
     if suspended {
+        server.nagi.suspend_input();
+        server.nagi.resume_input();
+        peer.sync(&mut server);
+        assert_eq!(peer.events.grab_locked, Some(0));
         server.nagi.suspend_input();
     }
     lock.unlock_and_destroy();

@@ -122,7 +122,8 @@ fn mapping(server: &Server) -> crate::scene::SurfaceMapping {
 #[test]
 fn drag_uses_only_its_own_live_chord_and_rejected_starts_do_not_claim_the_icon() {
     use smithay::backend::input::ButtonState::{Pressed, Released};
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let trace = Trace::default();
     let q = app.queue.handle();
     let seat = app.bind::<WlSeat>();
@@ -188,7 +189,8 @@ fn drag_uses_only_its_own_live_chord_and_rejected_starts_do_not_claim_the_icon()
 
 #[test]
 fn lock_delivers_only_relative_motion_and_applies_only_committed_unlock_hint() {
-    let (mut server, mut app, _ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let trace = Trace::default();
     let q = app.queue.handle();
     let pointer = app.bind::<WlSeat>().get_pointer(&q, trace.clone());
@@ -233,7 +235,8 @@ fn lock_delivers_only_relative_motion_and_applies_only_committed_unlock_hint() {
 
 #[test]
 fn confinement_respects_region_holes_and_one_shot_expiry_on_stationary_commit() {
-    let (mut server, mut app, _ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let trace = Trace::default();
     let q = app.queue.handle();
     let pointer = app.bind::<WlSeat>().get_pointer(&q, trace.clone());
@@ -300,7 +303,8 @@ fn chord(server: &mut Server, key: u32) {
 
 #[test]
 fn escape_releases_both_grants_until_keyboard_focus_changes() {
-    let (mut server, mut app, _ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let trace = Trace::default();
     let q = app.queue.handle();
     let seat = app.bind::<WlSeat>();

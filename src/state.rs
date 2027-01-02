@@ -26,7 +26,6 @@ pub struct Nagi {
     pub start_time: Instant,
     pub loop_signal: LoopSignal,
     pub(crate) stopping: bool,
-    pub(crate) input_method: Option<Box<crate::session::InputMethod>>,
     pub events: LoopHandle<'static, Self>,
     pub(crate) nagi_shell: crate::protocol::nagi_shell::Shell,
     pub(crate) output_management: crate::protocol::output_management::OutputManagement,
@@ -72,7 +71,8 @@ pub struct Nagi {
     pub seat: Seat<Self>,
     pub consumed_keys: Vec<smithay::backend::input::Keycode>,
     pub(crate) key_repeat: Option<crate::input::KeyRepeat>,
-    pub(crate) ime_keys: Option<crate::input::ImeKeys>,
+    pub(crate) ime_keys: crate::input::ImeKeys,
+    pub(crate) input_suspended: bool,
     pub(crate) environment: crate::session::Environment,
     pub(crate) desktop_session: crate::session::DesktopSession,
     pub keybinds: crate::input::Keybinds,
@@ -111,10 +111,7 @@ impl Nagi {
         seat.add_pointer();
         crate::protocol::cursor::register(&display_handle);
         crate::protocol::nagi_shell::register::<Self>(&display_handle);
-        let has_input_method = config.startup.input_method.is_some();
-        if has_input_method {
-            Self::register_input_method(&display_handle);
-        }
+        Self::register_input_method(&display_handle);
         PresentationState::new::<Self>(&display_handle, Monotonic::ID as u32);
         OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         crate::protocol::screencopy::Screencopy::register(&display_handle);
@@ -139,7 +136,6 @@ impl Nagi {
             start_time: Instant::now(),
             loop_signal: event_loop.get_signal(),
             stopping: false,
-            input_method: None,
             events: event_loop.handle(),
             nagi_shell: Default::default(),
             output_management: Default::default(),
@@ -196,7 +192,8 @@ impl Nagi {
             seat,
             consumed_keys: Vec::new(),
             key_repeat: None,
-            ime_keys: has_input_method.then(Default::default),
+            ime_keys: Default::default(),
+            input_suspended: false,
             environment: std::mem::take(&mut config.environment).into(),
             desktop_session: crate::session::DesktopSession::AdHoc,
             keybinds: std::mem::take(&mut config.keybinds).with_defaults(),

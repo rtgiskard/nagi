@@ -196,7 +196,7 @@ impl Scene {
     }
 
     pub(super) fn leave_seat_output(&mut self, old: &smithay::output::Output) {
-        self.leave_input_popup(old);
+        self.leave_input_popups(old);
         for overlay in self.overlays_mut() {
             overlay.leave(old);
             overlay.dirty = true;

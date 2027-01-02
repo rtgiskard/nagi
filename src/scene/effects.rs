@@ -156,7 +156,8 @@ mod tests {
     #[test]
     fn switching_back_to_an_urgent_tab_retires_the_hidden_fade() {
         use crate::layout::{ColumnDisplay, Step};
-        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        let mut server = crate::protocol::test_support::Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let first = server.nagi.scene.layout.focused_window().unwrap();
         app.editor(&mut server);

@@ -66,7 +66,7 @@ impl Nagi {
             });
         }
         if self.scene.is_active_output(output) {
-            if let Some((root, _)) = self.scene.input_popup_tree() {
+            for (root, _) in self.scene.input_popup_trees() {
                 send_frames_surface_tree(
                     root,
                     output,
@@ -183,7 +183,7 @@ pub(crate) fn collect_feedback(
         if let Some(icon) = scene.drag_icon() {
             take_presentation_feedback_surface_tree(&icon.surface, &mut feedback, primary, flags);
         }
-        if let Some((root, _)) = scene.input_popup_tree() {
+        for (root, _) in scene.input_popup_trees() {
             take_presentation_feedback_surface_tree(root, &mut feedback, primary, flags);
         }
     }

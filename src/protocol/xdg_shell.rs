@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::cell::Cell;
 
 use smithay::{
@@ -13,7 +16,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
     wayland::compositor::with_states,
-    wayland::input_method::InputMethodKeyboardGrab,
+    wayland::input_method::InputMethodSeat,
     wayland::shell::xdg::{
         PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
@@ -167,7 +170,7 @@ impl XdgShellHandler for Nagi {
             }
             // A submenu can reuse the same serial as its parent.
             let keyboard = self.seat.get_keyboard().expect("keyboard device");
-            let ime = keyboard.with_grab(|_, g| g.is::<InputMethodKeyboardGrab>()) == Some(true);
+            let ime = self.seat.input_method().keyboard_grabbed();
             if !ime && self.popup_grab.is_some() {
                 keyboard.unset_grab(self);
             }

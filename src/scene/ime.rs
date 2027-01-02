@@ -4,15 +4,14 @@ use smithay::{
     desktop::utils::with_surfaces_surface_tree,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size},
-    wayland::input_method::PopupSurface,
 };
 
 type Pixel = Point<i32, Physical>;
 
-// One input method per seat. Unlike xdg_popup, this role survives disable,
-// reactivation and a change of parent, and must never take keyboard focus.
+// Smithay owns the persistent role. Scene membership lasts one activation.
 pub(super) struct InputPopup {
-    role: PopupSurface,
+    root: WlSurface,
+    parent: WlSurface,
     caret: Rectangle<i32, Logical>,
     view: Option<SurfaceView>,
     synced: Option<Pixel>,
@@ -50,54 +49,56 @@ pub(crate) enum PopupChange {
 }
 
 impl Scene {
-    pub(crate) fn set_input_popup(&mut self, role: PopupSurface) -> bool {
-        let removed = self.clear_input_popup();
-        if !role.alive() || role.get_parent().is_none() {
-            return removed;
-        }
-        let view = view(role.wl_surface());
-        self.input_popup = Some(InputPopup {
-            caret: role.text_input_rectangle(),
-            role,
+    pub(crate) fn add_input_popup(
+        &mut self,
+        root: &WlSurface,
+        parent: &WlSurface,
+        caret: Rectangle<i32, Logical>,
+    ) -> bool {
+        let view = view(root);
+        self.input_popups.push(InputPopup {
+            root: root.clone(),
+            parent: parent.clone(),
+            caret,
             view,
             synced: None,
             synced_epoch: None,
         });
-        removed || view.is_some()
+        view.is_some()
     }
 
-    pub(crate) fn input_popup_role(&self) -> Option<&PopupSurface> {
-        self.input_popup.as_ref().map(|p| &p.role)
+    pub(super) fn input_popup_for_root(&self, root: &WlSurface) -> Option<&InputPopup> {
+        self.input_popups.iter().find(|p| &p.root == root)
     }
 
-    pub(crate) fn clear_input_popup(&mut self) -> bool {
-        let Some(old) = self.input_popup.take() else {
+    pub(crate) fn remove_input_popup(&mut self, root: &WlSurface) -> bool {
+        let Some(index) = self.input_popups.iter().position(|p| &p.root == root) else {
             return false;
         };
+        let old = self.input_popups.remove(index);
         if let Some(output) = self.output()
             && old.synced.is_some()
         {
-            with_surfaces_surface_tree(old.role.wl_surface(), |s, _| output.leave(s));
+            with_surfaces_surface_tree(&old.root, |s, _| output.leave(s));
         }
         old.view.is_some()
     }
 
-    pub(crate) fn reposition_input_popup(&mut self, role: &PopupSurface) -> bool {
-        let Some(popup) = self.input_popup.as_mut().filter(|p| &p.role == role) else {
+    pub(crate) fn reposition_input_popup(
+        &mut self,
+        root: &WlSurface,
+        rect: Rectangle<i32, Logical>,
+    ) -> bool {
+        let Some(popup) = self.input_popups.iter_mut().find(|p| &p.root == root) else {
             return false;
         };
         // Preedit can grow horizontally without moving either anchor.
-        let rect = role.text_input_rectangle();
         let old = std::mem::replace(&mut popup.caret, rect);
         popup.view.is_some() && (old.loc != rect.loc || old.size.h != rect.size.h)
     }
 
     pub(crate) fn commit_input_popup(&mut self, root: &WlSurface) -> PopupChange {
-        let Some(popup) = self
-            .input_popup
-            .as_mut()
-            .filter(|p| p.role.wl_surface() == root)
-        else {
+        let Some(popup) = self.input_popups.iter_mut().find(|p| &p.root == root) else {
             return PopupChange::Hidden;
         };
         let old = std::mem::replace(&mut popup.view, view(root));
@@ -110,11 +111,11 @@ impl Scene {
     }
 
     pub(crate) fn input_popup_parent(&self, surface: &WlSurface) -> Option<&WlSurface> {
-        let role = self.input_popup_role()?;
-        if crate::window::tree_root(surface).as_ref() != role.wl_surface() {
+        if self.input_popups.is_empty() {
             return None;
         }
-        Some(&role.get_parent()?.surface)
+        let popup = self.input_popup_for_root(&crate::window::tree_root(surface))?;
+        Some(&popup.parent)
     }
 
     pub(crate) fn input_surface_private(&self, surface: &WlSurface) -> bool {
@@ -130,28 +131,38 @@ impl Scene {
             .is_none_or(|panel| panel.policy().block_out_from_capture)
     }
 
-    pub(crate) fn input_popup_private(&self) -> bool {
-        let Some(parent) = self.input_popup_role().and_then(PopupSurface::get_parent) else {
-            return false;
-        };
-        self.input_surface_private(&parent.surface)
+    // All roles on this seat share the active editor, even before they map.
+    pub(crate) fn input_popup_editor(&self) -> Option<&WlSurface> {
+        Some(&self.input_popups.first()?.parent)
     }
 
-    pub(crate) fn input_popup_tree(&self) -> Option<(&WlSurface, Pixel)> {
-        let popup = self.input_popup.as_ref()?;
+    pub(crate) fn input_popup_private(&self) -> bool {
+        self.input_popup_editor()
+            .is_some_and(|editor| self.input_surface_private(editor))
+    }
+
+    // Smithay announces roles in creation order. Import and hit newest first.
+    pub(crate) fn input_popup_trees(&self) -> impl Iterator<Item = (&WlSurface, Pixel)> {
+        self.input_popups
+            .iter()
+            .rev()
+            .filter_map(|popup| Some((&popup.root, self.input_popup_origin(popup)?)))
+    }
+
+    fn input_popup_origin(&self, popup: &InputPopup) -> Option<Pixel> {
         let size = popup.view?.dst;
         let cached = popup.synced_epoch == Some(self.geometry_epoch);
         if cached && !self.overview.visible() {
-            return Some((popup.role.wl_surface(), popup.synced?));
+            return popup.synced;
         }
-        let parent = &popup.role.get_parent()?.surface;
+        let parent = &popup.parent;
         if self.overview.visible() {
             let launcher = self.overview.launcher.as_ref()?;
             if crate::window::tree_root(parent).as_ref() != launcher {
                 return None;
             }
             if cached {
-                return Some((popup.role.wl_surface(), popup.synced?));
+                return popup.synced;
             }
         }
         let mapping = self.surface_mapping(parent)?;
@@ -161,59 +172,58 @@ impl Scene {
         let caret = Rectangle::new(start, (end - start).to_size());
         let state = self.active_state()?;
         let output = state.bounds.size.to_f64().to_logical(state.scale);
-        let origin = position(caret, size.to_f64(), output).to_physical_precise_round(state.scale);
-        Some((popup.role.wl_surface(), origin))
+        Some(position(caret, size.to_f64(), output).to_physical_precise_round(state.scale))
     }
 
-    pub(super) fn leave_input_popup(&mut self, output: &smithay::output::Output) {
-        if let Some(popup) = &mut self.input_popup {
+    pub(super) fn leave_input_popups(&mut self, output: &smithay::output::Output) {
+        for popup in &mut self.input_popups {
             // A transfer can keep the very same text-input focus and caret;
             // its old pixel origin is still invalid on the new output.
             popup.synced_epoch = None;
             if popup.synced.take().is_some() {
-                with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| output.leave(s));
+                with_surfaces_surface_tree(&popup.root, |s, _| output.leave(s));
             }
         }
     }
 
-    pub(super) fn sync_input_popup(&mut self) {
-        let Some(popup) = self.input_popup.as_ref() else {
+    pub(super) fn sync_input_popups(&mut self) {
+        let Some(state) = self.outputs.active() else {
             return;
         };
-        if popup.synced_epoch == Some(self.geometry_epoch) {
-            return;
+        for index in 0..self.input_popups.len() {
+            let popup = &self.input_popups[index];
+            if popup.synced_epoch == Some(self.geometry_epoch) {
+                continue;
+            }
+            let origin = self.input_popup_origin(popup);
+            let popup = &mut self.input_popups[index];
+            let root = &popup.root;
+            if let Some(origin) = origin {
+                surfaces::sync_tree(root, origin, state.scale, state.bounds, &state.output);
+            } else if popup.synced.is_some() {
+                with_surfaces_surface_tree(root, |s, _| state.output.leave(s));
+            }
+            popup.synced = origin;
+            popup.synced_epoch = Some(self.geometry_epoch);
         }
-        let origin = self.input_popup_tree().map(|(_, origin)| origin);
-        let (outputs, input_popup) = (&self.outputs, &mut self.input_popup);
-        let Some(state) = outputs.active() else {
-            return;
-        };
-        let popup = input_popup.as_mut().unwrap();
-        if let Some(origin) = origin {
-            surfaces::sync_tree(
-                popup.role.wl_surface(),
-                origin,
-                state.scale,
-                state.bounds,
-                &state.output,
-            );
-        } else if popup.synced.is_some() {
-            with_surfaces_surface_tree(popup.role.wl_surface(), |s, _| state.output.leave(s));
-        }
-        popup.synced = origin;
-        popup.synced_epoch = Some(self.geometry_epoch);
     }
 
     pub(super) fn input_popup_hit(&self, position: Point<f64, Logical>) -> Option<Hit> {
-        let (root, origin) = self.input_popup_tree()?;
         let scale = self.scale();
-        surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
-            Hit::at(surface, states, area, dst, position, scale, || None)
+        self.input_popup_trees().find_map(|(root, origin)| {
+            surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
+                Hit::at(surface, states, area, dst, position, scale, || None)
+            })
         })
     }
 
-    pub(super) fn input_popup_mapping(&self, surface: &WlSurface) -> Option<SurfaceMapping> {
-        let (root, origin) = self.input_popup_tree()?;
+    pub(super) fn input_popup_mapping(
+        &self,
+        popup: &InputPopup,
+        surface: &WlSurface,
+    ) -> Option<SurfaceMapping> {
+        let root = &popup.root;
+        let origin = self.input_popup_origin(popup)?;
         let scale = self.scale();
         surfaces::find_tree(root, origin, scale, |s, _, area, dst| {
             (s == surface).then(|| SurfaceMapping::new(area, dst, scale))

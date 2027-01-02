@@ -53,7 +53,6 @@ fn large_groups_keep_duplicate_diagnostics_and_repeatable_commands() {
     assert!(
         config
             .startup
-            .programs
             .iter()
             .map(|cmd| cmd[0].as_str())
             .eq(["foo", "bar"].into_iter().cycle().take(20))

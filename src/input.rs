@@ -740,41 +740,40 @@ impl Nagi {
 
     pub(crate) fn suspend_input(&mut self) {
         self.clear_input();
-        if let Some(keys) = &mut self.ime_keys {
-            keys.suspended = true;
-            if !self.session_lock_active() {
-                let serial = SERIAL_COUNTER.next_serial();
-                // A live popup grab rejects focus changes away from the menu.
-                // Dismissal restores the root, now None because we suspended.
-                if self.popup_grab.is_some() {
-                    self.release_popup(serial);
-                } else {
-                    self.restore_keyboard_root(serial);
-                }
-            }
-        }
-    }
-
-    fn ime_suspended(&self) -> bool {
-        self.ime_keys.as_ref().is_some_and(|keys| keys.suspended)
+        self.input_suspended = true;
+        self.sync_text_input();
     }
 
     pub(crate) fn resume_input(&mut self) {
-        if let Some(keys) = &mut self.ime_keys
-            && std::mem::take(&mut keys.suspended)
-            && !self.session_lock_active()
-        {
-            self.restore_keyboard_root(SERIAL_COUNTER.next_serial());
-            self.sync_ime_modifiers();
-        }
+        self.input_suspended = false;
+        self.sync_text_input();
     }
 
-    pub(crate) fn sync_ime_modifiers(&self) {
-        if self.ime_keys.is_some() && !self.ime_suspended() && !self.session_lock_active() {
-            self.seat
+    fn keyboard_focus_pending(&self) -> bool {
+        self.deferred_focus
+            .as_ref()
+            .is_some_and(|pending| pending.keyboard.is_some())
+    }
+
+    pub(crate) fn sync_text_input(&mut self) {
+        use smithay::wayland::text_input::TextInputSeat;
+        let text = self.seat.text_input().clone();
+        if self.input_suspended || self.session_lock_active() {
+            // A method joining during either restriction must also be suspended.
+            text.set_suspended(self, true);
+        } else if self.keyboard_focus_pending() {
+            // Revoke the old editor without suspending the grab and resending
+            // its keymap on every focus change. Don't resume a lock here either.
+            text.set_focus(self, None);
+        } else {
+            // A batch can return to the same surface without a keyboard enter.
+            let focus = self
+                .seat
                 .get_keyboard()
                 .expect("keyboard device")
-                .sync_input_method_modifiers();
+                .current_focus();
+            text.set_focus(self, focus);
+            text.set_suspended(self, false);
         }
     }
 
@@ -824,12 +823,7 @@ impl Nagi {
         let pressed = key_state == KeyState::Pressed;
         // Finish the previous editor press before Smithay adds the new one
         // to wl_keyboard.enter. A late IME release must not clear that set.
-        if pressed
-            && self
-                .ime_keys
-                .as_mut()
-                .is_some_and(|keys| keys.take_pending_release(code))
-        {
+        if pressed && self.ime_keys.take_pending_release(code) {
             keyboard.input_forward_bypassing_grab(
                 self,
                 code,

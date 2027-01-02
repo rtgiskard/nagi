@@ -393,7 +393,8 @@ mod tests {
 
     #[test]
     fn drop_keeps_the_scrolled_destination_under_the_pointer() {
-        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        let mut server = crate::protocol::test_support::Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         app.editor(&mut server);
         let source = server.nagi.scene.layout.active_workspace_id();

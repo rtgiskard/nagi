@@ -14,7 +14,9 @@ wayland_client::delegate_noop!(Events: ignore nagi_control_v1::NagiControlV1);
 
 #[test]
 fn caret_updates_are_distinct_per_role_and_activation() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let (method, _) = ime.input_method();
     let q = ime.queue.handle();
     let compositor = ime.bind::<wl_compositor::WlCompositor>();
@@ -36,7 +38,7 @@ fn caret_updates_are_distinct_per_role_and_activation() {
     let next = method.get_input_popup_surface(&compositor.create_surface(&q, ()), &q, ());
     old.destroy();
     ime.sync(&mut server);
-    assert!(server.nagi.scene.input_popup_role().is_some());
+    assert!(server.nagi.scene.input_popup_editor().is_some());
     text.enable();
     text.set_cursor_rectangle(8, 8, 3, 16);
     text.commit();
@@ -45,12 +47,79 @@ fn caret_updates_are_distinct_per_role_and_activation() {
     assert_eq!(&ime.events.rectangles[2..], &[(8, 8, 3, 16); 2]);
     next.destroy();
     ime.sync(&mut server);
-    assert!(server.nagi.scene.input_popup_role().is_none());
+    assert!(server.nagi.scene.input_popup_editor().is_none());
+}
+
+#[test]
+fn overlapping_candidates_follow_the_caret_and_unmap_independently() {
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
+    let (method, _) = ime.input_method();
+    let q = ime.queue.handle();
+    let compositor = ime.bind::<wl_compositor::WlCompositor>();
+    let lower = compositor.create_surface(&q, ());
+    let upper = compositor.create_surface(&q, ());
+    method.get_input_popup_surface(&lower, &q, ());
+    let role = method.get_input_popup_surface(&upper, &q, ());
+    for surface in [&upper, &lower] {
+        attach(&ime, surface);
+        surface.commit();
+    }
+    ime.sync(&mut server);
+    let (_, _, text) = panel_editor(&mut app, &mut server);
+    enable(&text, &mut app, &mut server);
+    server.nagi.scene.sync_outputs();
+    let lower_id = lower.id().protocol_id();
+    let upper_id = upper.id().protocol_id();
+    let stack = |server: &Server| {
+        server
+            .nagi
+            .scene
+            .input_popup_trees()
+            .map(|(root, origin)| (root.id().protocol_id(), origin))
+            .collect::<Vec<_>>()
+    };
+    let (_, initial) = server.nagi.scene.input_popup_trees().next().unwrap();
+    assert_eq!(stack(&server), [(upper_id, initial), (lower_id, initial)]);
+    text.set_cursor_rectangle(32, 8, 0, 16);
+    text.commit();
+    app.sync(&mut server);
+    let (_, moved) = server.nagi.scene.input_popup_trees().next().unwrap();
+    assert_ne!(moved, initial);
+    assert_eq!(stack(&server), [(upper_id, moved), (lower_id, moved)]);
+
+    let point = (moved + smithay::utils::Point::from((4, 4)))
+        .to_f64()
+        .to_logical(1.25);
+    server.nagi.pointer_absolute(InputTime::now(), point);
+    let pointer = server.nagi.seat.get_pointer().unwrap();
+    let focus = || pointer.current_focus().unwrap().id().protocol_id();
+    assert_eq!(focus(), upper_id);
+    upper.attach(None, 0, 0);
+    upper.commit();
+    ime.sync(&mut server);
+    server.nagi.refresh_pointer();
+    assert_eq!(focus(), lower_id);
+    attach(&ime, &upper);
+    upper.commit();
+    ime.sync(&mut server);
+    server.nagi.refresh_pointer();
+    assert_eq!(focus(), upper_id);
+    role.destroy();
+    ime.sync(&mut server);
+    server.nagi.refresh_pointer();
+    assert_eq!(focus(), lower_id);
+    assert_eq!(stack(&server), [(lower_id, moved)]);
+    lower.destroy();
+    ime.sync(&mut server);
+    assert!(stack(&server).is_empty());
 }
 
 #[test]
 fn assigning_two_candidate_roles_to_one_surface_is_a_protocol_error() {
-    let (mut server, _, ime) = Server::new();
+    let mut server = Server::new();
+    let ime = server.connect();
     let (method, _) = ime.input_method();
     let q = ime.queue.handle();
     let popup = ime
@@ -121,7 +190,7 @@ fn protect(server: &mut Server, private: bool) {
     scene
         .layers
         .reload_for(&server.output, false, &scene.layer_rules);
-    if scene.input_popup_role().is_some() {
+    if scene.input_popup_editor().is_some() {
         assert_eq!(scene.input_popup_private(), private);
     }
 }
@@ -129,7 +198,7 @@ fn protect(server: &mut Server, private: bool) {
 fn masks(server: &Server) -> [bool; 2] {
     let scene = &server.nagi.scene;
     assert!(!scene.input_popup_private());
-    let (root, _) = scene.input_popup_tree().unwrap();
+    let (root, _) = scene.input_popup_trees().next().unwrap();
     let mut masks = [None; 2];
     smithay::desktop::utils::with_surfaces_surface_tree(root, |surface, states| {
         masks[usize::from(surface != root)] = Some(super::super::private_pixels(states));
@@ -145,7 +214,9 @@ fn attach(ime: &Peer, surface: &wl_surface::WlSurface) {
 #[test]
 fn private_pixels_can_predate_the_candidate_role() {
     for (private_attach, early_commit) in [(true, false), (true, true), (false, true)] {
-        let (mut server, mut app, mut ime) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
+        let mut ime = server.connect();
         let q = ime.queue.handle();
         let (method, _) = ime.input_method();
         let compositor = ime.bind::<wl_compositor::WlCompositor>();
@@ -188,8 +259,50 @@ fn private_pixels_can_predate_the_candidate_role() {
 }
 
 #[test]
+fn parent_commit_classifies_pending_pixels_through_synchronized_subtrees() {
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
+    let [popup, child] = candidate(&mut ime, &mut server);
+    let (_, _, text) = panel_editor(&mut app, &mut server);
+    enable(&text, &mut app, &mut server);
+    let q = ime.queue.handle();
+    let compositor = ime.bind::<wl_compositor::WlCompositor>();
+    let nested = compositor.create_surface(&q, ());
+    let sibling = compositor.create_surface(&q, ());
+    let subs = ime.bind::<wl_subcompositor::WlSubcompositor>();
+    subs.get_subsurface(&nested, &child, &q, ()).set_desync();
+    subs.get_subsurface(&sibling, &popup, &q, ()).set_desync();
+    let surfaces = [&popup, &child, &nested, &sibling];
+    for private in [true, false] {
+        for surface in [&child, &nested, &sibling] {
+            attach(&ime, surface);
+        }
+        ime.sync(&mut server);
+        protect(&mut server, private);
+        popup.commit();
+        ime.sync(&mut server);
+        protect(&mut server, false);
+        sibling.commit();
+        ime.sync(&mut server);
+        let (root, _) = server.nagi.scene.input_popup_trees().next().unwrap();
+        let mut masks = [None; 4];
+        smithay::desktop::utils::with_surfaces_surface_tree(root, |surface, states| {
+            let index = surfaces
+                .iter()
+                .position(|s| s.id().protocol_id() == surface.id().protocol_id())
+                .unwrap();
+            masks[index] = Some(super::super::private_pixels(states));
+        });
+        assert_eq!(masks.map(Option::unwrap), [false, private, private, false]);
+    }
+}
+
+#[test]
 fn private_attachments_survive_commit_while_disabled_and_under_another_editor() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let [popup, child] = candidate(&mut ime, &mut server);
     let (surface, panel, text) = panel_editor(&mut app, &mut server);
     enable(&text, &mut app, &mut server);
@@ -201,7 +314,7 @@ fn private_attachments_survive_commit_while_disabled_and_under_another_editor() 
     text.disable();
     text.commit();
     app.sync(&mut server);
-    assert!(server.nagi.scene.input_popup_role().is_none());
+    assert!(server.nagi.scene.input_popup_editor().is_none());
     popup.commit();
     ime.sync(&mut server);
 
@@ -225,7 +338,9 @@ fn private_attachments_survive_commit_while_disabled_and_under_another_editor() 
 
 #[test]
 fn only_the_last_attachment_carries_risk_across_rule_reload() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let [popup, child] = candidate(&mut ime, &mut server);
     let (_, _, text) = panel_editor(&mut app, &mut server);
     enable(&text, &mut app, &mut server);
@@ -281,7 +396,8 @@ fn overview_dismisses_only_the_menu_grab_without_refocusing_the_editor() {
         Swipe,
     }
     for entry in [Entry::Shortcut, Entry::Control, Entry::Swipe] {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         let q = app.queue.handle();
         server.nagi.seat.add_touch();
         let seat = app.bind::<wl_seat::WlSeat>();
@@ -351,9 +467,17 @@ fn overview_dismisses_only_the_menu_grab_without_refocusing_the_editor() {
 }
 
 #[test]
-fn suspension_ends_menu_editing_even_without_an_ime_keyboard_grab() {
-    let (mut server, mut app, mut ime) = Server::new();
-    let (method, _) = ime.input_method();
+fn suspension_preserves_menu_focus_with_or_without_an_input_method() {
+    for connected in [false, true] {
+        check_menu_suspension(connected);
+    }
+}
+
+fn check_menu_suspension(connected: bool) {
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
+    let method = connected.then(|| ime.input_method().0);
     ime.sync(&mut server);
     let q = app.queue.handle();
     let seat = app.bind::<wl_seat::WlSeat>();
@@ -385,21 +509,30 @@ fn suspension_ends_menu_editing_even_without_an_ime_keyboard_grab() {
     );
     ime.sync(&mut server);
     let old = ime.events.im_done;
-    method.commit_string("menu".into());
+    if let Some(method) = &method {
+        method.commit_string("menu".into());
+    }
     ime.sync(&mut server);
     server.nagi.suspend_input();
-    assert!(!keyboard.is_focused());
-    assert!(server.nagi.popup_grab.is_none());
+    assert_eq!(
+        keyboard.current_focus().unwrap().id().protocol_id(),
+        menu.id().protocol_id()
+    );
+    assert!(server.nagi.popup_grab.is_some());
     role.destroy();
     xdg.destroy();
     menu.destroy();
     app.sync(&mut server);
-    assert!(!keyboard.is_focused());
+    assert_eq!(
+        keyboard.current_focus().unwrap().id().protocol_id(),
+        root.id().protocol_id()
+    );
     server.nagi.resume_input();
     assert_eq!(
         keyboard.current_focus().unwrap().id().protocol_id(),
         root.id().protocol_id()
     );
+    let Some(method) = method else { return };
     method.commit(old);
     ime.sync(&mut server);
     app.sync(&mut server);
@@ -420,7 +553,9 @@ fn menu_grab_admits_its_editors_candidates_but_not_the_ime_client() {
     use TouchNotice::{Down, Frame, Up};
     use wl_pointer::ButtonState::{Pressed, Released};
 
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     server.nagi.seat.add_touch();
     let buttons = Buttons::default();
     let seat = ime.bind::<wl_seat::WlSeat>();
@@ -464,7 +599,7 @@ fn menu_grab_admits_its_editors_candidates_but_not_the_ime_client() {
         enable(&text, &mut app, &mut server);
         let editor = keyboard.current_focus().unwrap();
         assert_eq!(editor.id().protocol_id(), menu.id().protocol_id());
-        let (_, origin) = server.nagi.scene.input_popup_tree().unwrap();
+        let (_, origin) = server.nagi.scene.input_popup_trees().next().unwrap();
         let point = |x| {
             (origin + smithay::utils::Point::from((x, 4)))
                 .to_f64()

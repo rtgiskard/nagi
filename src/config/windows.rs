@@ -1144,7 +1144,8 @@ mod tests {
         use wayland_client::protocol::wl_compositor::WlCompositor;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         server.nagi.scene.windows.rules = Config::for_test(
             r#"rules { window { rule { match title=rounded; corner-radius 4; }; } }"#,
         )
@@ -1182,7 +1183,8 @@ mod tests {
         };
         use wayland_client::protocol::wl_compositor::WlCompositor;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         server.nagi.scene.windows.rules = Config::for_test(
             r#"rules { window {
             rule { match title=wide; open { width 350; }; opacity 0.5; }
@@ -1239,7 +1241,8 @@ mod tests {
     #[test]
     fn opening_width_survives_mapping_but_not_a_later_user_resize() {
         use crate::{layout::Resize, protocol::test_support::Server};
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         server.nagi.scene.windows.rules =
             Config::parse("rules { window { rule { open { width 310; } } } }".into())
                 .unwrap()

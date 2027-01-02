@@ -225,6 +225,7 @@ impl SessionLockHandler for Nagi {
             return;
         }
         self.session_lock.phase = Phase::Pending(confirmation);
+        self.sync_text_input();
         self.dismiss_overview();
         self.screencopy.cancel();
         self.capture.cancel();
@@ -237,7 +238,7 @@ impl SessionLockHandler for Nagi {
         self.block_input();
         self.session_lock = SessionLock::default();
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
-        self.sync_ime_modifiers();
+        self.sync_text_input();
         self.invalidate_pointer();
         self.request_redraw();
     }

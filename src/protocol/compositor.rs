@@ -401,15 +401,7 @@ impl CompositorHandler for Nagi {
             }
             Some(XDG_POPUP_ROLE) => self.remove_popup(surface),
             Some(LAYER_SURFACE_ROLE) => self.remove_layer(surface),
-            Some(INPUT_POPUP_SURFACE_ROLE) => {
-                if self
-                    .scene
-                    .input_popup_role()
-                    .is_some_and(|role| role.wl_surface() == surface)
-                {
-                    self.dismiss_input_popup();
-                }
-            }
+            Some(INPUT_POPUP_SURFACE_ROLE) => self.dismiss_input_popup(surface),
             _ => self.destroy_toplevel(surface),
         }
     }

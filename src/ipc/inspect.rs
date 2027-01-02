@@ -565,7 +565,7 @@ mod tests {
         use crate::protocol::{ClientState, test_support::Server};
         use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
         use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
-        let (mut server, _app, _ime) = Server::new();
+        let mut server = Server::new();
         let second =
             smithay::output::Output::new("other".into(), server.output.physical_properties());
         second.change_current_state(server.output.current_mode(), None, None, None);
@@ -787,7 +787,7 @@ mod tests {
         use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
         use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
 
-        let (mut server, _app, _ime) = Server::new();
+        let mut server = Server::new();
         let (socket, peer) = UnixStream::pair().unwrap();
         server
             .display

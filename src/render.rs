@@ -352,8 +352,8 @@ pub(crate) fn append_scene(
                 1.0,
             );
         }
-        if let Some((root, origin)) = scene.input_popup_tree() {
-            let private = scene.input_popup_private();
+        let private = scene.input_popup_private();
+        for (root, origin) in scene.input_popup_trees() {
             import_tree(
                 renderer,
                 root,
@@ -688,7 +688,7 @@ fn finish_mask(id: &Id, states: &mut RenderElementStates) {
 
 #[test]
 fn offscreen_card_still_casts_a_shadow_into_the_output() {
-    let (mut server, _app, _peer) = crate::protocol::test_support::Server::new();
+    let mut server = crate::protocol::test_support::Server::new();
     server.nagi.scene.layout.options.animation_duration_ms = 0;
     server.nagi.scene.overview.options.zoom = 0.7;
     assert!(server.nagi.set_overview(Some(true)));
@@ -767,7 +767,8 @@ mod tests {
     #[test]
     fn hidden_tab_urgency_changes_only_its_segment_with_the_ring_off() {
         use smithay::backend::renderer::element::Element;
-        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        let mut server = crate::protocol::test_support::Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let hidden = server.nagi.scene.layout.focused_window().unwrap();
         app.editor(&mut server);
@@ -801,7 +802,9 @@ mod tests {
         use crate::protocol::test_support::Server;
         use smithay::utils::SERIAL_COUNTER;
         use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
-        let (mut server, mut app, mut shell) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
+        let mut shell = server.connect();
         app.editor(&mut server);
         app.editor(&mut server);
         let layout = &mut server.nagi.scene.layout;
@@ -847,7 +850,8 @@ mod tests {
         use crate::protocol::test_support::Server;
         use std::time::Instant;
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         server.nagi.scene.windows.rules = crate::config::Config::for_test(
             r##"
             rules { window {
@@ -904,7 +908,8 @@ mod tests {
     #[test]
     fn tab_segments_follow_the_departing_column_until_a_member_closes() {
         use crate::protocol::test_support::Server;
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         let first = app.editor(&mut server);
         let hidden = app.editor(&mut server);
         app.editor(&mut server);

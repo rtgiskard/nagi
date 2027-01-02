@@ -1,5 +1,3 @@
-mod input_method;
-pub(crate) use input_method::InputMethod;
 #[cfg(feature = "xwayland")]
 pub(crate) mod xwayland;
 
@@ -69,7 +67,7 @@ fn display_env<'a>(command: &'a mut Command, state: &Nagi) -> &'a mut Command {
     command
 }
 
-// Startup and its trusted input method keep the startup environment.
+// Pending startup keeps its original environment across a reload.
 pub(crate) type Environment = Rc<BTreeMap<String, String>>;
 
 fn application_env<'a>(
@@ -128,7 +126,7 @@ pub(crate) fn run(
 }
 
 struct PendingStartup {
-    startup: config::Startup,
+    startup: Vec<Vec<String>>,
     command: Option<Command>,
     environment: Environment,
 }
@@ -141,7 +139,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(state: &Nagi, startup: config::Startup, command: Option<Command>) -> Result<Self> {
+    fn new(state: &Nagi, startup: Vec<Vec<String>>, command: Option<Command>) -> Result<Self> {
         // Wake calloop without blocking signals in threads or exec'd children.
         let (read, write) = UnixStream::pair()?;
         state.events.insert_source(
@@ -230,18 +228,15 @@ impl Session {
             command,
             environment,
         } = self.pending.take().unwrap();
-        if let Some(args) = startup.input_method {
-            InputMethod::start(state, args, environment.clone());
-        }
         self.children
-            .reserve(startup.programs.len() + usize::from(command.is_some()));
+            .reserve(startup.len() + usize::from(command.is_some()));
         let mut launch = |mut command: Command| -> Result<()> {
             application_env(&mut command, state, &environment);
             let fd = SessionChild::managed(state, &mut command, |_, status| status.map(drop))?;
             self.children.push(fd);
             Ok(())
         };
-        for args in startup.programs {
+        for args in startup {
             if let Err(error) = launch(configured_command(&args)) {
                 eprintln!("nagi: launching startup command {:?}: {error}", args[0]);
             }
@@ -255,11 +250,7 @@ impl Session {
     fn shutdown(self, state: &Nagi) {
         // Notify everyone before waiting. Event source teardown reaps survivors.
         let live = || {
-            let children = self
-                .children
-                .iter()
-                .filter_map(Weak::upgrade)
-                .chain(state.input_method.as_ref().and_then(|ime| ime.pidfd()));
+            let children = self.children.iter().filter_map(Weak::upgrade);
             #[cfg(feature = "xwayland")]
             let children = children.chain(state.xwayland.as_ref().and_then(|s| s.pidfd()));
             children

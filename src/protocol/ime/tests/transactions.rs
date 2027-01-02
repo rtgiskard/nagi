@@ -11,7 +11,9 @@ fn enable(text: &ZwpTextInputV3, app: &mut Peer, ime: &mut Peer, server: &mut Se
 
 #[test]
 fn suspended_input_revokes_text_and_virtual_keys_until_reentry() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     app.editor(&mut server);
@@ -57,7 +59,9 @@ fn suspended_input_revokes_text_and_virtual_keys_until_reentry() {
 
 #[test]
 fn edits_are_atomic_and_do_not_cross_an_activation() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let (method, _) = ime.input_method();
     ime.sync(&mut server);
     let text = app.text_input();
@@ -120,7 +124,9 @@ fn edits_are_atomic_and_do_not_cross_an_activation() {
 
 #[test]
 fn reenable_and_object_replacement_reset_edits_but_not_the_editors_commit_count() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let (method, _) = ime.input_method();
     ime.sync(&mut server);
     app.editor(&mut server);
@@ -157,8 +163,10 @@ fn reenable_and_object_replacement_reset_edits_but_not_the_editors_commit_count(
 }
 
 #[test]
-fn a_new_private_connection_can_edit_without_inheriting_the_old_grab_or_text() {
-    let (mut server, mut app, mut ime) = Server::new();
+fn reconnecting_an_external_method_drops_uncommitted_text_and_old_grabs() {
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let (method, _) = ime.input_method();
     method.grab_keyboard(&ime.queue.handle(), ());
     ime.sync(&mut server);
@@ -170,16 +178,14 @@ fn a_new_private_connection_can_edit_without_inheriting_the_old_grab_or_text() {
     drop(method);
     drop(ime);
     app.sync(&mut server);
-    app.events.edits.clear();
-
-    let (socket, _) = server.nagi.input_method_socket().unwrap();
-    let mut replacement = Peer::new(socket, &mut server);
+    let mut replacement = server.connect();
     let (fresh, _) = replacement.input_method();
     fresh.grab_keyboard(&replacement.queue.handle(), ());
     replacement.sync(&mut server);
     let serial = enable(&text, &mut app, &mut replacement, &mut server);
     physical(&mut server, 1, 30, Pressed);
     physical(&mut server, 2, 30, Released);
+    fresh.commit(serial);
     fresh.commit_string("fresh".into());
     fresh.commit(serial);
     replacement.sync(&mut server);
@@ -188,15 +194,47 @@ fn a_new_private_connection_can_edit_without_inheriting_the_old_grab_or_text() {
         replacement.events.grab_keys.as_slice(),
         [(_, 30, _), (_, 30, _)]
     ));
-    assert!(matches!(
-        app.events.edits.as_slice(),
-        [Edit::CommitString { text: Some(s) }, Edit::Done { .. }] if s == "fresh"
-    ));
+    assert!(
+        matches!(app.events.edits.as_slice(), [Edit::Done { .. }, Edit::CommitString { text: Some(s) }, Edit::Done { .. }] if s == "fresh")
+    );
+}
+
+#[test]
+fn an_input_method_joining_during_suspension_waits_for_a_fresh_enable() {
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
+    app.bind::<wl_seat::WlSeat>()
+        .get_keyboard(&app.queue.handle(), ());
+    app.editor(&mut server);
+    let keyboard = server.nagi.seat.get_keyboard().unwrap();
+    let focus = keyboard.current_focus().unwrap();
+    server.nagi.suspend_input();
+    assert_eq!(keyboard.current_focus().as_ref(), Some(&focus));
+    let (method, virtual_keyboard) = ime.input_method();
+    method.grab_keyboard(&ime.queue.handle(), ());
+    virtual_keyboard.key(1, 30, 1);
+    virtual_keyboard.key(2, 30, 0);
+    ime.sync(&mut server);
+    let text = app.text_input();
+    text.enable();
+    text.set_surrounding_text("hidden".into(), 6, 6);
+    text.commit();
+    app.sync(&mut server);
+    ime.sync(&mut server);
+    assert!(ime.events.surrounding.is_none());
+    assert!(app.events.keys.is_empty());
+    server.nagi.resume_input();
+    ime.sync(&mut server);
+    assert_eq!(ime.events.im_done, 0);
+    assert_ne!(enable(&text, &mut app, &mut ime, &mut server), 0);
 }
 
 #[test]
 fn replacing_a_grab_retires_its_keys_and_keeps_new_key_serials_independent_of_text() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     app.editor(&mut server);
@@ -227,7 +265,9 @@ fn replacing_a_grab_retires_its_keys_and_keeps_new_key_serials_independent_of_te
 
 #[test]
 fn virtual_presses_need_a_target_but_releases_can_close_an_old_hold_without_one() {
-    let (mut server, mut app, mut ime) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
+    let mut ime = server.connect();
     let (_, keyboard) = grabbed_editor(&mut server, &mut app, &mut ime);
     keyboard.key(1, 30, 1);
     ime.sync(&mut server);

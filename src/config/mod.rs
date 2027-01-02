@@ -26,7 +26,7 @@ pub(crate) use drm::CursorMode;
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Config {
-    pub startup: Startup,
+    pub startup: Vec<Vec<String>>,
     pub xwayland: Xwayland,
     pub environment: BTreeMap<String, String>,
     pub input: input::Input,
@@ -123,7 +123,8 @@ pub(crate) struct BackendConfig {
 
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeConfig {
-    pub startup: Startup,
+    pub startup: Vec<Vec<String>>,
+    #[cfg(feature = "xwayland")]
     pub xwayland: Xwayland,
     pub backend: BackendConfig,
 }
@@ -132,6 +133,7 @@ impl Config {
     pub(crate) fn take_runtime(&mut self) -> RuntimeConfig {
         RuntimeConfig {
             startup: std::mem::take(&mut self.startup),
+            #[cfg(feature = "xwayland")]
             xwayland: std::mem::take(&mut self.xwayland),
             backend: BackendConfig {
                 input: std::mem::take(&mut self.input),
@@ -182,12 +184,6 @@ impl Group for Workspaces {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Startup {
-    pub input_method: Option<Vec<String>>,
-    pub programs: Vec<Vec<String>>,
 }
 
 impl Group for BTreeMap<String, String> {
@@ -328,8 +324,7 @@ impl Config {
             match item.name() {
                 "environment" => decoder.group(item, &mut self.environment)?,
                 "xwayland" => self.xwayland = Xwayland::scalar(item)?,
-                "spawn" => self.startup.programs.push(item.command(item.words()?)?),
-                "input-method" => self.startup.input_method = Some(item.command(item.words()?)?),
+                "spawn" => self.startup.push(item.command(item.words()?)?),
                 _ => return Err(item.unknown()),
             }
             Ok(())
@@ -471,7 +466,6 @@ mod tests {
         let config = Config::parse(
             r#"session {
                 spawn "foot"
-                input-method "fcitx5" "-D" "a b" ""
                 spawn "notify-send" "Hello $USER" ""
                 spawn "foot"
             }"#
@@ -479,11 +473,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            config.startup.input_method.unwrap(),
-            ["fcitx5", "-D", "a b", ""]
-        );
-        assert_eq!(
-            config.startup.programs,
+            config.startup,
             [
                 vec!["foot"],
                 vec!["notify-send", "Hello $USER", ""],
@@ -497,14 +487,6 @@ mod tests {
         for source in [
             "session {}\nsession {}",
             "startup foot",
-            r#"session { startup { input-method "fcitx5"; } }"#,
-            "session { input-method; }",
-            r#"session { input-method "" "-D"; }"#,
-            r#"session { input-method "  "; }"#,
-            r#"session { input-method "fc\u{0}itx5"; }"#,
-            r#"session { input-method "fcitx5" "-\u{0}D"; }"#,
-            r#"session { input-method "fcitx5" 1; }"#,
-            "session { input-method fcitx5; spawn foot; input-method other; }",
             "session { spawn 1; }",
             "session { spawn foot { extra; } }",
             r#"session { spawn "  "; }"#,

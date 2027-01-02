@@ -80,7 +80,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
 
 #[test]
 fn only_committed_layer_changes_affect_capture_and_backdrop_input() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     server.nagi.scene.layer_rules = crate::config::Config::for_test(
         r#"rules { layer {
             rule { match layer=background namespace="^wall$"; place-within-backdrop; block-out-from "capture"; }
@@ -189,7 +190,8 @@ fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
     use crate::input::{Chord, Key};
     use smithay::input::keyboard::keysyms;
 
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     peer.editor(&mut server);
     let editor = server.nagi.keyboard_root_surface();
     let (_surface, _panel) = launcher(&mut server, &mut peer);
@@ -231,7 +233,8 @@ fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
 
 #[test]
 fn lower_layer_inhibitor_uses_projected_card_corner() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     server.nagi.scene.layout.options.animation_duration_ms = 0;
     assert!(server.nagi.set_overview(Some(true)));
     let (surface, panel) = peer.on_demand(&mut server, Layer::Background, "background");
@@ -257,7 +260,8 @@ fn lower_layer_inhibitor_uses_projected_card_corner() {
 
 #[test]
 fn launcher_inherits_and_releases_shift_held_before_mapping() {
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     server.nagi.scene.layer_rules =
@@ -281,7 +285,8 @@ fn launcher_inherits_and_releases_shift_held_before_mapping() {
 
 #[test]
 fn overview_launcher_loses_focus_on_unmap_and_exclusive_takeover() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let (surface, _panel) = launcher(&mut server, &mut peer);
     tap(&mut server, 30);
     assert!(matches!(server.nagi.keyboard_root, Some(Target::Layer(_))));
@@ -310,7 +315,8 @@ fn overview_launcher_loses_focus_on_unmap_and_exclusive_takeover() {
 fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
     use crate::protocol::test_support::TouchNotice::*;
     use smithay::backend::input::ButtonState;
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     server.nagi.seat.add_touch();
     app.bind::<wl_seat::WlSeat>()
         .get_touch(&app.queue.handle(), ());
@@ -357,7 +363,8 @@ fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
 
 #[test]
 fn projected_layer_only_blocks_the_launcher_inside_its_workspace() {
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     server.nagi.scene.layout.options.animation_duration_ms = 0;
     let (surface, panel) = launcher(&mut server, &mut app);
     panel.set_layer(Layer::Background);
@@ -382,7 +389,8 @@ fn projected_layer_only_blocks_the_launcher_inside_its_workspace() {
 #[test]
 fn lower_launcher_menu_is_interactive_only_outside_previews() {
     use smithay::backend::input::ButtonState;
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     server.nagi.scene.layout.options.animation_duration_ms = 0;
     app.editor(&mut server);
     let (surface, panel) = launcher(&mut server, &mut app);
@@ -487,7 +495,8 @@ fn activation_token(
 #[test]
 fn overview_press_revokes_launcher_grants_even_without_a_client_hit() {
     use smithay::backend::input::ButtonState;
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     server.nagi.seat.add_touch();
     let editor = app.editor(&mut server);
     let (surface, _) = launcher(&mut server, &mut app);
@@ -522,7 +531,8 @@ fn overview_press_revokes_launcher_grants_even_without_a_client_hit() {
 #[test]
 fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
     for remote in [false, true] {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         let editor = app.editor(&mut server);
         let original = server.nagi.keyboard_root_surface().unwrap();
         let blocker = remote.then(|| app.on_demand(&mut server, Layer::Overlay, "bar"));
@@ -595,7 +605,8 @@ fn launcher_activation_transfers_the_keyboard_only_for_a_live_grant() {
 
 #[test]
 fn background_panel_content_only_wakes_its_output_when_shown() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let other = Output::new("other".into(), server.output.physical_properties());
     other.change_current_state(server.output.current_mode(), None, None, None);
     server.nagi.attach_secondary_output(&other);
@@ -649,7 +660,8 @@ fn background_panel_content_only_wakes_its_output_when_shown() {
 
 #[test]
 fn panel_reserves_and_receives_hits_only_on_its_output() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let other = Output::new(
         "other".into(),
         PhysicalProperties {

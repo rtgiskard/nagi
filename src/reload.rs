@@ -126,7 +126,8 @@ mod tests {
         use KeyState::{Pressed, Released};
         use wayland_client::protocol::wl_seat::WlSeat;
 
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         app.bind::<WlSeat>().get_keyboard(&app.queue.handle(), ());
         app.editor(&mut server);
         for (settings, forwarded) in [
@@ -165,7 +166,8 @@ mod tests {
     #[test]
     fn repeat_reload_reaches_only_the_current_input_method_grab() {
         use wayland_client::Proxy;
-        let (mut server, _, mut ime) = Server::new();
+        let mut server = Server::new();
+        let mut ime = server.connect();
         let (method, _) = ime.input_method();
         let first = method.grab_keyboard(&ime.queue.handle(), ());
         ime.sync(&mut server);
@@ -193,7 +195,7 @@ mod tests {
 
     #[test]
     fn updating_repeat_settings_keeps_locked_modifiers() {
-        let (mut server, _, _) = Server::new();
+        let mut server = Server::new();
         let state = &mut server.nagi;
         let keyboard = state.seat.get_keyboard().unwrap();
         for event in [KeyState::Pressed, KeyState::Released] {
@@ -210,7 +212,8 @@ mod tests {
     #[test]
     fn reloading_future_preferences_keeps_a_resize_but_new_margins_end_it() {
         use smithay::backend::input::ButtonState;
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let state = &mut server.nagi;
         let now = InputTime::now();
@@ -255,7 +258,8 @@ mod tests {
     #[test]
     fn a_new_higher_launcher_does_not_interrupt_an_existing_edit() {
         use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         let rules = |namespace: &str| {
             config::Config::for_test(&format!(
                 r#"rules {{ layer {{ rule {{ match namespace="{namespace}"; focus-on-type-in-overview; }} }} }}"#
@@ -286,7 +290,8 @@ mod tests {
     fn reloading_rules_distinguishes_hidden_tiles_and_active_floats() {
         use crate::layout::Selection;
 
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         peer.editor(&mut server);
         let first = server.nagi.scene.layout.focused_window().unwrap();
         peer.editor(&mut server);

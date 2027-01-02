@@ -529,7 +529,8 @@ mod tests {
         Peer,
         wayland_client::protocol::wl_surface::WlSurface,
     ) {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         server.nagi.seat.add_touch();
         app.bind::<WlSeat>().get_touch(&app.queue.handle(), ());
         let root = app.editor(&mut server);

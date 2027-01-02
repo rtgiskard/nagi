@@ -168,12 +168,12 @@ impl Nagi {
 
     pub(crate) fn restore_keyboard_root(&mut self, serial: Serial) {
         if let Some(pending) = &mut self.deferred_focus {
-            pending.keyboard = Some(serial);
+            if pending.keyboard.replace(serial).is_none() {
+                self.sync_text_input();
+            }
             return;
         }
-        let focus = if self.ime_suspended() {
-            None
-        } else if let Some(grab) = self.popup_grab.as_ref().filter(|grab| !grab.has_ended()) {
+        let focus = if let Some(grab) = self.popup_grab.as_ref().filter(|grab| !grab.has_ended()) {
             grab.current_grab()
         } else {
             self.keyboard_root_surface()

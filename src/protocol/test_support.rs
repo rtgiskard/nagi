@@ -469,11 +469,10 @@ pub(crate) fn presented(
 }
 
 impl Server {
-    pub(crate) fn new() -> (Self, Peer, Peer) {
+    pub(crate) fn new() -> Self {
         let display = Display::new().unwrap();
         let events = EventLoop::try_new().unwrap();
         let mut config = Config::default();
-        config.startup.input_method = Some(vec!["fcitx5".into()]);
         let mut nagi =
             Nagi::with_display(&events, display.handle(), Default::default(), &mut config).unwrap();
         let output = Output::new(
@@ -496,21 +495,21 @@ impl Server {
             None,
         );
         nagi.scene.set_output(&output);
-        let (server, socket) = UnixStream::pair().unwrap();
-        display
-            .handle()
-            .insert_client(server, Arc::new(ClientState::default()))
-            .unwrap();
-        let (private, _) = nagi.input_method_socket().unwrap();
-        let mut server = Self {
+        Self {
             nagi,
             display,
             events,
             output,
-        };
-        let app = Peer::new(socket, &mut server);
-        let ime = Peer::new(private, &mut server);
-        (server, app, ime)
+        }
+    }
+
+    pub(crate) fn connect(&mut self) -> Peer {
+        let (server, socket) = UnixStream::pair().unwrap();
+        self.display
+            .handle()
+            .insert_client(server, Arc::new(ClientState::default()))
+            .unwrap();
+        Peer::new(socket, self)
     }
 
     pub(crate) fn settle_motion(&mut self) {

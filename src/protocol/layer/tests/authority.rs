@@ -70,7 +70,8 @@ fn menu_opened_during_overview_exit_follows_panel_visibility() {
         (Layer::Overlay, true),
         (Layer::Top, false),
     ] {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let keyboard = server.nagi.seat.get_keyboard().unwrap();
         let editor = keyboard.current_focus().unwrap();
@@ -118,7 +119,9 @@ fn fullscreen_pairs_pointer_releases_and_cancels_only_hidden_contacts() {
         (Layer::Top, &[Down, Cancel][..]),
         (Layer::Overlay, &[Down, Up, Frame][..]),
     ] {
-        let (mut server, mut app, mut other) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
+        let mut other = server.connect();
         server.nagi.seat.add_touch();
         app.bind::<wl_seat::WlSeat>()
             .get_touch(&app.queue.handle(), ());
@@ -148,7 +151,8 @@ fn fullscreen_pairs_pointer_releases_and_cancels_only_hidden_contacts() {
 #[test]
 fn fullscreen_revokes_only_the_hidden_panels_grant_and_press() {
     for source in [Some(Layer::Top), Some(Layer::Overlay), None] {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         let target = app.editor(&mut server);
         let destination = server.nagi.keyboard_root_surface();
         let editor = app.editor(&mut server);

@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn overview_animation_only_keeps_the_active_output_running() {
-        let (mut server, _, _) = Server::new();
+        let mut server = Server::new();
         let other = secondary(&mut server);
         let nagi = &mut server.nagi;
         nagi.scene.layout.options.animation_duration_ms = 200;
@@ -206,7 +206,8 @@ mod tests {
 
     #[test]
     fn successive_transfers_retire_each_source_without_disturbing_other_outputs() {
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         let root = peer.editor(&mut server);
         let second = secondary(&mut server);
         let add = |name: &str, x| {
@@ -256,7 +257,8 @@ mod tests {
 
     #[test]
     fn destination_draw_before_source_retirement_keeps_the_window_live() {
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         peer.editor(&mut server);
         let id = server.nagi.focused_window().unwrap();
         let other = secondary(&mut server);
@@ -290,7 +292,8 @@ mod tests {
 
     #[test]
     fn fullscreen_preference_and_background_unmap_use_the_windows_own_output() {
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         let first = peer.editor(&mut server);
         let original = server.nagi.focused_window().unwrap();
         let other = secondary(&mut server);
@@ -392,7 +395,8 @@ mod tests {
 
     #[test]
     fn late_scale_binding_follows_opening_rules_until_the_target_leaves() {
-        let (mut server, mut peer, _) = Server::new();
+        let mut server = Server::new();
+        let mut peer = server.connect();
         let other = secondary(&mut server);
         server.nagi.scene.windows.rules = crate::config::Config::for_test(
             r#"rules { window { rule { match app-id=editor; open { output "DP-2"; }; }; } }"#,
@@ -426,7 +430,8 @@ mod tests {
 
     #[test]
     fn overview_zoom_does_not_change_the_preferred_buffer_scale_after_a_transfer() {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         secondary(&mut server);
         let root = app.editor(&mut server);
         app.track_scale(&root);
@@ -458,7 +463,9 @@ mod tests {
     fn transferring_the_focused_client_moves_its_ime_popup_without_reactivation() {
         use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
         use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
-        let (mut server, mut app, mut ime) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
+        let mut ime = server.connect();
         let other = secondary(&mut server);
         let q = ime.queue.handle();
         let method = ime
@@ -483,7 +490,7 @@ mod tests {
         app.sync(&mut server);
         let state = &mut server.nagi;
         state.scene.sync_outputs();
-        let (surface, origin) = state.scene.input_popup_tree().unwrap();
+        let (surface, origin) = state.scene.input_popup_trees().next().unwrap();
         let surface = surface.clone();
         assert_eq!(origin, (840, 670).into());
         let focus = state.seat.get_keyboard().unwrap().current_focus();
@@ -498,7 +505,7 @@ mod tests {
         assert_eq!(state.scene.output(), Some(&other));
         assert_eq!(state.seat.get_keyboard().unwrap().current_focus(), focus);
         assert_eq!(
-            state.scene.input_popup_tree(),
+            state.scene.input_popup_trees().next(),
             Some((&surface, (708, 504).into()))
         );
         let hit = state.scene.hit((475., 340.).into()).unwrap();

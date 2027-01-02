@@ -147,7 +147,7 @@ fn init_session() -> Result<(EventLoop<'static, Nagi>, Nagi, config::RuntimeConf
     // Show diagnostics in the terminal, not in argv (which may be public
     // and has a size limit). Never execute a partially decoded startup list.
     let mut config = config::Config::default();
-    config.startup.programs.push(vec![
+    config.startup.push(vec![
         "foot".into(),
         "--title".into(),
         "nagi configuration error".into(),

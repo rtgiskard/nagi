@@ -78,7 +78,8 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, Constraints> for Events {
 #[test]
 fn window_stream_tracks_scale_but_cannot_follow_a_new_mapping() {
     use smithay::output::Scale;
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     let root = peer.editor(&mut server);
     let _list = peer.bind::<List>();
     peer.sync(&mut server);
@@ -183,7 +184,8 @@ fn resize(server: &mut Server, width: i32) {
 fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move() {
     use crate::operation::Operation;
     use smithay::output::{Output, Scale};
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     server
         .output
         .change_current_state(None, None, Some(Scale::Integer(1)), None);
@@ -274,7 +276,8 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
 
 #[test]
 fn pending_copy_preserves_but_cannot_restore_callback_eligibility() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     resize(&mut server, 128);
     server
         .output
@@ -332,7 +335,8 @@ fn pending_copy_preserves_but_cannot_restore_callback_eligibility() {
 
 #[test]
 fn cancelling_one_frame_does_not_retire_another_session_or_its_replacement() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     resize(&mut server, 128);
     server
         .output
@@ -376,7 +380,8 @@ fn cancelling_one_frame_does_not_retire_another_session_or_its_replacement() {
 
 #[test]
 fn frames_follow_live_size_and_survive_parent_destruction() {
-    let (mut server, mut peer, _) = Server::new();
+    let mut server = Server::new();
+    let mut peer = server.connect();
     resize(&mut server, 128);
     server
         .output

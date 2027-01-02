@@ -692,7 +692,8 @@ mod tests {
 
     #[test]
     fn workspace_wrap_cycles_existing_slots_without_creating_another() {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let state = &mut server.nagi;
         state.scene.layout.empty_above_first = true;
@@ -711,7 +712,8 @@ mod tests {
 
     #[test]
     fn ordered_moves_do_not_nudge_a_float_or_reorder_tiles_behind_it() {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         for _ in 0..3 {
             app.editor(&mut server);
         }
@@ -752,7 +754,8 @@ mod tests {
 
     #[test]
     fn rejected_move_preserves_active_window_drag() {
-        let (mut server, mut app, _) = Server::new();
+        let mut server = Server::new();
+        let mut app = server.connect();
         app.editor(&mut server);
         let state = &mut server.nagi;
         let now = InputTime::now();

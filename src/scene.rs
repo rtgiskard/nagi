@@ -237,7 +237,7 @@ pub(crate) struct Scene {
     pub(crate) interactive_drop: Option<Rectangle<f64, Logical>>,
     pub(crate) layers: layers::Layers,
     pub(crate) layer_rules: crate::config::layers::Layers,
-    input_popup: Option<ime::InputPopup>,
+    input_popups: Vec<ime::InputPopup>,
     outputs: OutputRegistry,
     cursor: Option<overlay::Overlay>,
     icon: Option<overlay::Overlay>,
@@ -1121,11 +1121,8 @@ impl Scene {
         let scale = state.scale;
         let root = crate::window::tree_root(surface);
         let Some(id) = self.windows.id_for_surface(&root) else {
-            if self
-                .input_popup_role()
-                .is_some_and(|role| role.wl_surface() == root.as_ref())
-            {
-                return self.input_popup_mapping(surface);
+            if let Some(popup) = self.input_popup_for_root(&root) {
+                return self.input_popup_mapping(popup, surface);
             }
             return self.panel_mapping(surface, &root, previous);
         };
@@ -1454,7 +1451,7 @@ impl Scene {
     }
 
     pub fn sync_outputs(&mut self) {
-        self.sync_input_popup();
+        self.sync_input_popups();
         for index in 0..self.outputs.states.len() {
             let update = std::mem::take(&mut self.outputs.states[index].frame.membership);
             let state = &self.outputs.states[index];

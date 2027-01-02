@@ -36,7 +36,8 @@ fn a_clipped_subsurface_only_inhibits_while_inside_the_window_mask() {
     };
     use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let q = app.queue.handle();
     let compositor = app.bind::<WlCompositor>();
     let root = compositor.create_surface(&q, ());
@@ -85,7 +86,8 @@ fn a_clipped_subsurface_only_inhibits_while_inside_the_window_mask() {
 
 #[test]
 fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
-    let (mut server, mut app, _) = Server::new();
+    let mut server = Server::new();
+    let mut app = server.connect();
     let surface = app.editor(&mut server);
     let queue = app.queue.handle();
     let manager = app.bind::<ZwpIdleInhibitManagerV1>();
