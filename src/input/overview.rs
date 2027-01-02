@@ -49,17 +49,23 @@ impl Controls {
 }
 impl Nagi {
     pub(crate) fn start_device_swipe(&mut self, device: Device) {
-        if !self.pointer_state.overview.pressed()
-            && self
-                .seat
-                .get_pointer()
-                .is_some_and(|pointer| self.overview_pointer_free(&pointer))
-            && !self
+        if self.pointer_state.overview.pressed() || !self.pointer_state.buttons.is_empty() {
+            return;
+        }
+        // Opening checks grabs in set_overview; closing must not take over a launcher.
+        if self.scene.overview.open()
+            && (self
                 .seat
                 .get_touch()
                 .is_some_and(|touch| touch.is_grabbed())
-            && self.overview_swipe_begin()
+                || !self
+                    .seat
+                    .get_pointer()
+                    .is_some_and(|p| self.overview_pointer_free(&p)))
         {
+            return;
+        }
+        if self.overview_swipe_begin() {
             self.pointer_state.overview.swipe = Some(device);
         }
     }

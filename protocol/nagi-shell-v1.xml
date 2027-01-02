@@ -384,12 +384,16 @@
 
     <!-- Session -->
     <request name="set_overview">
+      <description summary="open, close or toggle the overview">
+        Opening dismisses a grabbed application menu. A panel or launcher
+        menu grab blocks the request instead.
+      </description>
       <arg name="serial" type="uint"/>
       <arg name="state" type="uint" enum="state"/>
     </request>
     <request name="reload">
       <description summary="reload and apply the active configuration">
-        Unlike other controls this bypasses lock, popup grab and shutdown checks.
+        This bypasses lock, popup grab and shutdown checks.
         Parsing, validation or application failure returns rejected.
       </description>
       <arg name="serial" type="uint"/>

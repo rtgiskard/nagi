@@ -37,6 +37,7 @@ pub(crate) use touch::Contacts;
 
 use crate::{
     backend::Backend,
+    operation::Operation,
     scene::{Hit, Target},
     state::Nagi,
 };
@@ -445,12 +446,23 @@ impl Nagi {
             return None;
         }
         let ticks = event.amount_v120(Axis::Vertical)?;
-        if ticks == 0. || self.shortcuts_blocked() || self.seat.get_pointer().unwrap().is_grabbed()
-        {
+        if ticks == 0. {
             return None;
         }
         let mods = self.seat.get_keyboard().unwrap().modifier_state();
-        self.keybinds.wheel(&mods, ticks > 0.)
+        self.keybinds
+            .wheel(&mods, ticks > 0.)
+            .filter(|(_, binding)| {
+                !(self.shortcuts_blocked() || self.seat.get_pointer().unwrap().is_grabbed())
+                    || self.opens_overview(binding)
+            })
+    }
+
+    fn opens_overview(&self, binding: &Binding) -> bool {
+        let BindingAction::Operation(Operation::SetOverview(state)) = binding.action else {
+            return false;
+        };
+        state.enabled() != Some(false) && self.can_open_overview()
     }
 
     fn overview_pointer_free(&self, pointer: &PointerHandle<Self>) -> bool {
@@ -874,10 +886,16 @@ impl Nagi {
                 state.consumed_keys.push(code);
                 return FilterResult::Intercept(None);
             }
-            if state.shortcuts_blocked() || state.client_input.inhibited() {
+            if state.client_input.inhibited() {
                 return FilterResult::Forward;
             }
-            if let Some(binding) = bindings::resolve(&state.keybinds, mods, raw) {
+            let binding = bindings::resolve(&state.keybinds, mods, raw);
+            if state.shortcuts_blocked()
+                && !binding.as_ref().is_some_and(|b| state.opens_overview(b))
+            {
+                return FilterResult::Forward;
+            }
+            if let Some(binding) = binding {
                 state.consumed_keys.push(code);
                 FilterResult::Intercept(Some((binding, *mods)))
             } else if state.scene.overview.open() && state.keyboard_root.is_none() {

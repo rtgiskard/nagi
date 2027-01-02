@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{animation::Motion, config::layout::LayoutConfig, layout::WorkspaceId, state::Nagi};
+use crate::{
+    animation::Motion, config::layout::LayoutConfig, input::ButtonGrab, layout::WorkspaceId,
+    scene::Target, state::Nagi,
+};
 use smithay::utils::SERIAL_COUNTER;
 
 type Position = smithay::utils::Point<f64, smithay::utils::Logical>;
@@ -145,23 +148,46 @@ impl Overview {
 }
 
 impl Nagi {
-    pub(crate) fn set_overview(&mut self, enable: Option<bool>) -> bool {
-        let open = enable.unwrap_or(!self.scene.overview.open());
-        if open == self.scene.overview.open() {
+    pub(crate) fn can_open_overview(&self) -> bool {
+        if self.scene.overview.open()
+            || self.stopping
+            || self.scene.output().is_none()
+            || self.session_lock_active()
+            || self.scene.exclusive_layer().is_some()
+            || self.drag.is_some()
+            || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
+        {
             return false;
         }
-        if open
-            && (self.scene.output().is_none()
-                || self.session_lock_active()
-                || self.scene.exclusive_layer().is_some()
-                || self.drag.is_some()
-                || self
-                    .popup_grab
-                    .as_ref()
-                    .is_some_and(|grab| !grab.has_ended())
-                || self.seat.get_touch().is_some_and(|t| t.is_grabbed())
-                || self.seat.get_pointer().is_some_and(|p| p.is_grabbed()))
-        {
+        // A panel can own the popup while a window still owns the keyboard.
+        let menu = self.popup_grab.as_ref().filter(|grab| !grab.has_ended());
+        if let Some(grab) = menu {
+            let root = grab.keyboard_grab_start_data().focus.as_ref();
+            if !matches!(
+                root.and_then(|s| self.scene.owner(s)),
+                Some(Target::Window(_))
+            ) {
+                return false;
+            }
+        }
+        // Changing keyboard root dismisses the menu. Its pointer grab can
+        // remain installed until the end of this Wayland dispatch.
+        self.seat.get_pointer().is_none_or(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    menu.is_some()
+                        && matches!(
+                            grab.downcast_ref::<ButtonGrab>(),
+                            Some(ButtonGrab::Popup(_))
+                        )
+                })
+                .unwrap_or(true)
+        })
+    }
+
+    pub(crate) fn set_overview(&mut self, enable: Option<bool>) -> bool {
+        let open = enable.unwrap_or(!self.scene.overview.open());
+        if open == self.scene.overview.open() || (open && !self.can_open_overview()) {
             return false;
         }
         self.cancel_key_repeat();

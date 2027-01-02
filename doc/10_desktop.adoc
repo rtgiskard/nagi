@@ -250,7 +250,9 @@ capture; persistent requests can take effect again when you return.
 Press Super+V to zoom out on the active output. Each horizontal strip is a
 workspace. The columns on either side of its normal viewport become visible
 without rearranging the windows. Use `nagi msg action set-overview on` or
-`off` to request a specific state. See the
+`off` to request a specific state. Opening the overview dismisses a grabbed
+application menu. Window previews omit application popups. A panel or
+launcher menu that holds a grab keeps it until dismissed. See the
 link:12_configuration.adoc#overview[zoom and shortcut settings].
 
 Use Left and Right to select columns. Up and Down step through a column's

@@ -194,7 +194,8 @@ an action on timeout: it may already have taken effect.
   move a whole workspace. A missing connector returns `not_found`; no
   relative neighbor returns `not_applied`.
 * `set_overview` takes `on`, `off` or `toggle`. The `overview` subscription
-  is only needed to observe changes.
+  is only needed to observe changes. Opening the overview can dismiss an
+  application menu grab, but not a panel or launcher grab.
 * `reload` validates and applies the active configuration, even during lock,
   a popup grab or shutdown. A failed reload reports `rejected`.
 * `quit` requests an orderly compositor exit. nagi reports `applied` before

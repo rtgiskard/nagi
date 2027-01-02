@@ -157,7 +157,12 @@ fn control_output(
 
 impl Nagi {
     pub(super) fn apply_control(&mut self, action: Operation) -> Status {
-        if !matches!(action, Operation::ReloadConfig)
+        let allowed_during_grab = match action {
+            Operation::ReloadConfig => true,
+            Operation::SetOverview(_) => !self.scene.overview.open(),
+            _ => false,
+        };
+        if !allowed_during_grab
             && self
                 .popup_grab
                 .as_ref()

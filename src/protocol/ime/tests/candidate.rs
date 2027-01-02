@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::nagi_shell::client::{nagi_control_v1, nagi_shell_v1::NagiShellV1};
 use smithay::backend::input::{ButtonState, KeyState, Keycode};
 use std::sync::Mutex;
 use wayland_client::protocol::wl_pointer;
@@ -7,6 +8,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 use wayland_server::Resource as _;
+
+wayland_client::delegate_noop!(Events: ignore NagiShellV1);
+wayland_client::delegate_noop!(Events: ignore nagi_control_v1::NagiControlV1);
 
 #[test]
 fn caret_updates_are_distinct_per_role_and_activation() {
@@ -266,6 +270,83 @@ impl Dispatch<wl_pointer::WlPointer, Buttons> for Events {
         if let wl_pointer::Event::Button { state, .. } = event {
             buttons.lock().unwrap().push(state.into_result().unwrap());
         }
+    }
+}
+
+#[test]
+fn overview_dismisses_only_the_menu_grab_without_refocusing_the_editor() {
+    enum Entry {
+        Shortcut,
+        Control,
+        Swipe,
+    }
+    for entry in [Entry::Shortcut, Entry::Control, Entry::Swipe] {
+        let (mut server, mut app, _) = Server::new();
+        let q = app.queue.handle();
+        server.nagi.seat.add_touch();
+        let seat = app.bind::<wl_seat::WlSeat>();
+        seat.get_keyboard(&q, ());
+        seat.get_touch(&q, ());
+        let shell = app.bind::<XdgWmBase>();
+        let compositor = app.bind::<wl_compositor::WlCompositor>();
+        let root = compositor.create_surface(&q, ());
+        let parent = shell.get_xdg_surface(&root, &q, ());
+        parent.get_toplevel(&q, ());
+        root.commit();
+        app.sync(&mut server);
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        let editor = server.nagi.keyboard_root_surface().unwrap();
+        let mapping = server.nagi.scene.surface_mapping(&editor).unwrap();
+        server
+            .nagi
+            .touch_down(1, 0, mapping.global((24., 24.).into()), InputTime::now());
+        server.nagi.finish_touch_frame();
+        physical(&mut server, 1, 30, KeyState::Pressed);
+        physical(&mut server, 2, 30, KeyState::Released);
+        app.sync(&mut server);
+        let positioner = shell.create_positioner(&q, ());
+        positioner.set_size(128, 64);
+        positioner.set_anchor_rect(0, 0, 128, 64);
+        let menu = compositor.create_surface(&q, ());
+        let xdg = shell.get_xdg_surface(&menu, &q, ());
+        let role = xdg.get_popup(Some(&parent), &positioner, &q, ());
+        role.grab(&seat, app.events.press_serial.take().unwrap());
+        menu.commit();
+        app.sync(&mut server);
+        menu.attach(Some(&app.buffer()), 0, 0);
+        menu.commit();
+        app.sync(&mut server);
+        assert!(server.nagi.popup_grab.is_some());
+        assert!(!server.nagi.set_overview(Some(true)));
+        app.sync(&mut server);
+        assert!(!app.events.popup_done);
+        server.nagi.touch_up(0, InputTime::now());
+        server.nagi.finish_touch_frame();
+        app.events.entered_keys = None;
+        match entry {
+            Entry::Shortcut => {
+                physical(&mut server, 3, 125, KeyState::Pressed);
+                physical(&mut server, 4, 47, KeyState::Pressed);
+                physical(&mut server, 5, 47, KeyState::Released);
+                physical(&mut server, 6, 125, KeyState::Released);
+            }
+            Entry::Control => {
+                app.bind_version::<NagiShellV1>(2)
+                    .control(&q, ())
+                    .set_overview(1, nagi_control_v1::State::On);
+                app.connection.flush().unwrap();
+                server.nagi.dispatch_wayland(&mut server.display).unwrap();
+            }
+            Entry::Swipe => assert!(server.nagi.overview_swipe_begin()),
+        }
+        app.sync(&mut server);
+        assert!(app.events.popup_done);
+        assert!(app.events.entered_keys.is_none());
+        assert!(server.nagi.scene.overview.open());
+        assert!(!server.nagi.seat.get_keyboard().unwrap().is_focused());
+        assert!(!server.nagi.seat.get_pointer().unwrap().is_grabbed());
     }
 }
 

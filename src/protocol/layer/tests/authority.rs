@@ -88,6 +88,8 @@ fn menu_opened_during_overview_exit_follows_panel_visibility() {
         let popup = keyboard.current_focus().unwrap();
         assert_ne!(popup, editor);
         assert!(server.nagi.popup_grab.is_some());
+        assert!(!server.nagi.set_overview(Some(true)));
+        assert_eq!(keyboard.current_focus().as_ref(), Some(&popup));
         server.settle_motion();
         app.sync(&mut server);
         assert!(!server.nagi.scene.overview.visible());
