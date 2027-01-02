@@ -13,7 +13,7 @@
       requesting a replacement. Boolean arguments are zero or one.
     </description>
     <enum name="capability" bitfield="true">
-      <entry name="desktop" value="0x01" summary="outputs, workspaces, toplevels, focus and live object actions"/>
+      <entry name="desktop" value="0x01" summary="output, workspace, toplevel and focus state"/>
       <entry name="overview" value="0x02" summary="overview state subscription"/>
       <entry name="control" value="0x04" summary="actions with correlated results"/>
       <entry name="inspection" value="0x08" summary="scoped snapshots and change notifications"/>
