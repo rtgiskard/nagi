@@ -9,18 +9,15 @@ use smithay::{backend::input::InputTime, output::Output, utils::SERIAL_COUNTER};
 impl WindowRegistry {
     pub(super) fn resize_stack(&mut self, layout: &LayoutState, column: Option<usize>) {
         let selected = layout.focused_window();
-        for (id, size) in layout.sizes(column) {
+        for (id, size, floating) in layout.sizes(column) {
             let window = self.windows.get_mut(&id).expect("mapped window");
-            if !window.modes.active() {
-                window.resize_to(size);
-            } else if selected == Some(id) {
+            if window.modes.active() && selected == Some(id) {
                 window.resize_to(window.modes.size(layout));
             } else {
                 // Only a change of selection *within this workspace* displaces
                 // its cover. Moving keyboard focus to another output doesn't.
-                window.restore_mode(size);
+                window.configure_layout(size, floating);
             }
-            window.update_tiled_state(!layout.is_floating(id) && !window.modes.active());
         }
     }
 }

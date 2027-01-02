@@ -769,7 +769,7 @@ impl LayoutState {
     pub fn sizes(
         &self,
         column: Option<usize>,
-    ) -> impl Iterator<Item = (WindowId, Option<Size<i32, Logical>>)> + '_ {
+    ) -> impl Iterator<Item = (WindowId, Option<Size<i32, Logical>>, bool)> + '_ {
         let cols = &self.workspace().columns;
         let slice = match column {
             Some(index) => &cols[index..=index],
@@ -778,9 +778,13 @@ impl LayoutState {
         slice
             .iter()
             .flat_map(move |c| {
-                c.tiles
-                    .iter()
-                    .map(move |t| (t.id, self.request_size((c.resolved, t.height).into())))
+                c.tiles.iter().map(move |t| {
+                    (
+                        t.id,
+                        self.request_size((c.resolved, t.height).into()),
+                        false,
+                    )
+                })
             })
             .chain(
                 self.workspace()
@@ -791,7 +795,7 @@ impl LayoutState {
                     } else {
                         0
                     })
-                    .map(|item| (item.tile.id, self.request_size(item.rect.size))),
+                    .map(|item| (item.tile.id, self.request_size(item.rect.size), true)),
             )
     }
 

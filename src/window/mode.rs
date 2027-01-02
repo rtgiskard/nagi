@@ -75,9 +75,8 @@ impl Modes {
 }
 
 impl WindowState {
-    pub(super) fn update_tiled_state(&mut self, tiled: bool) {
-        let surface = self.toplevel();
-        let changed = surface.with_pending_state(|state| {
+    pub(super) fn update_tiled_state(&mut self, tiled: bool) -> bool {
+        self.toplevel().with_pending_state(|state| {
             let mut changed = false;
             for flag in [
                 State::TiledLeft,
@@ -92,13 +91,19 @@ impl WindowState {
                 };
             }
             changed
-        });
-        if changed && let Some(resize) = &self.resize {
-            let latest = resize.latest;
-            surface.with_pending_state(|state| state.size = latest);
-            if let Some(serial) = surface.send_pending_configure() {
-                self.resize.as_mut().unwrap().serial = serial;
-            }
+        })
+    }
+
+    pub(super) fn configure_layout(&mut self, size: Option<Size<i32, Logical>>, floating: bool) {
+        let restore = self.modes.active();
+        if restore {
+            self.modes = Modes::default();
+            self.fullscreen_output = None;
+        }
+        if self.update_tiled_state(!floating) || restore {
+            self.configure_mode(size);
+        } else {
+            self.resize_to(size);
         }
     }
 }
@@ -141,11 +146,6 @@ impl WindowRegistry {
 }
 
 impl WindowState {
-    pub(super) fn restore_mode(&mut self, size: Option<Size<i32, Logical>>) {
-        self.modes = Modes::default();
-        self.configure_mode(size);
-    }
-
     // State transitions require a configure even with a size-only request
     // in flight. Its replacement must retire the old queued resize target.
     pub(super) fn configure_mode(&mut self, size: Option<Size<i32, Logical>>) {

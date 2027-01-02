@@ -69,7 +69,8 @@ impl WindowState {
     fn configure_placement(&mut self, layout: &crate::layout::LayoutState, id: WindowId) {
         // Metadata, opening rules or the connector may have changed since
         // initial configure. Hidden dialogs defer their size until entry.
-        self.update_tiled_state(!layout.is_floating(id) && !self.modes.active());
+        let tiled_changed =
+            self.update_tiled_state(!layout.is_floating(id) && !self.modes.active());
         let target = layout.target_size(id);
         let size = if target.is_some() && self.modes.active() {
             self.modes.size(layout)
@@ -83,8 +84,8 @@ impl WindowState {
             }
             self.modes.apply(pending)
         });
-        if changed {
-            // A mode change need not be followed by a buffer commit.
+        if changed || tiled_changed {
+            // A state change need not be followed by a buffer commit.
             toplevel.send_configure();
         } else if target.is_some() {
             self.send_resize(size);
@@ -577,9 +578,11 @@ impl Nagi {
     pub(crate) fn resize_window(&mut self, id: WindowId) {
         let window = self.scene.windows.windows.get_mut(&id).unwrap();
         if !window.modes.active() {
-            window.resize_to(self.scene.layout.target_size(id));
+            window.configure_layout(
+                self.scene.layout.target_size(id),
+                self.scene.layout.is_floating(id),
+            );
         }
-        window.update_tiled_state(!self.scene.layout.is_floating(id) && !window.modes.active());
     }
 
     pub(crate) fn resize_layout(&mut self, column: Option<usize>) {
@@ -759,7 +762,7 @@ impl Nagi {
                 .windows
                 .get_mut(&id)
                 .unwrap()
-                .restore_mode(Some(size));
+                .configure_layout(Some(size), self.scene.layout.is_floating(id));
             self.scene.snap_to_target();
         }
         self.focus_selection(serial);
