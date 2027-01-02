@@ -606,7 +606,11 @@ mod tests {
             assert!(!client.take_inspection_change());
             overview.destroy();
             let control = client.shell().control(&queue.handle(), ());
-            control.activate_workspace(1, id);
+            control.focus(
+                1,
+                crate::protocol::nagi_shell::client::nagi_control_v1::FocusTarget::Workspace,
+                Some(id),
+            );
             client.next_batch(&mut queue).unwrap();
             let next =
                 serde_json::to_value(super::snapshot(&mut client, &mut queue).unwrap()).unwrap();

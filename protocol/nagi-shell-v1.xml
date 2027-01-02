@@ -147,9 +147,6 @@
     <event name="removed">
       <description summary="the object is no longer part of the desktop; destroy it after receiving this event"/>
     </event>
-    <request name="activate">
-      <description summary="activate this workspace on its owning output regardless of its current index"/>
-    </request>
     <request name="destroy" type="destructor"/>
   </interface>
 
@@ -191,8 +188,6 @@
     <event name="removed">
       <description summary="the object is no longer part of the desktop; destroy it after receiving this event"/>
     </event>
-    <request name="activate"/>
-    <request name="close"/>
     <request name="destroy" type="destructor"/>
   </interface>
 
@@ -233,6 +228,11 @@
       <entry name="down_wrap" value="5"/>
       <entry name="urgent" value="6"/>
       <entry name="previous" value="7"/>
+      <entry name="layer" value="8"/>
+      <entry name="floating" value="9"/>
+      <entry name="toplevel" value="10"/>
+      <entry name="workspace" value="11"/>
+      <entry name="output" value="12"/>
     </enum>
     <enum name="direction">
       <entry name="up" value="0"/>
@@ -310,27 +310,16 @@
     </event>
 
     <!-- Focus and window lifetime -->
-    <request name="focus_window">
+    <request name="focus">
+      <description summary="focus a semantic target; identifier is required for toplevel, workspace and output"/>
       <arg name="serial" type="uint"/>
       <arg name="target" type="uint" enum="focus_target"/>
+      <arg name="identifier" type="string" allow-null="true" summary="decimal toplevel/workspace ID or connector, according to target"/>
     </request>
-    <request name="activate_toplevel">
+    <request name="close">
+      <description summary="close the selected toplevel when identifier is null, otherwise the named toplevel"/>
       <arg name="serial" type="uint"/>
-      <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
-    </request>
-    <request name="switch_layer">
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="cycle_floating">
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="close_selected">
-      <description summary="close the active workspace selection, even while overview owns focus"/>
-      <arg name="serial" type="uint"/>
-    </request>
-    <request name="close_toplevel">
-      <arg name="serial" type="uint"/>
-      <arg name="identifier" type="string" summary="decimal identifier from nagi_toplevel_v1.id"/>
+      <arg name="identifier" type="string" allow-null="true" summary="decimal identifier from nagi_toplevel_v1.id"/>
     </request>
 
     <!-- Window and column layout -->
@@ -425,14 +414,6 @@
       <arg name="serial" type="uint"/>
       <arg name="connector" type="string"/>
       <arg name="transfer" type="uint" enum="output_transfer"/>
-    </request>
-    <request name="activate_workspace">
-      <description summary="activate a workspace by session ID on its current output">
-        The identifier is a positive decimal without a sign or leading zero.
-        A workspace absent from the current catalog returns not_found.
-      </description>
-      <arg name="serial" type="uint"/>
-      <arg name="identifier" type="string" summary="decimal identifier from nagi_workspace_v1.id"/>
     </request>
   </interface>
 

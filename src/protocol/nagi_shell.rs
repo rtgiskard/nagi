@@ -218,13 +218,6 @@ enum Watch {
     Notified,
 }
 impl Stream {
-    fn desktop(&self) -> Option<&desktop::Desktop> {
-        if let Self::Desktop(d) = self {
-            Some(d)
-        } else {
-            None
-        }
-    }
     fn invalidate(&mut self) -> bool {
         match self {
             Self::Inspection(w @ Watch::Ready) => {

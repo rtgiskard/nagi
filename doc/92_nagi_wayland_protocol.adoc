@@ -35,8 +35,8 @@ version and mark them with `since`.
 |===
 |Interface |Capability |Use
 |`nagi_shell_v1` |`desktop` |Track outputs, live objects and keyboard focus. Publish changes at the root's `done` event.
-|`nagi_workspace_v1` |`desktop` |Track workspace order, output, state and selection. Activate a workspace by identity.
-|`nagi_toplevel_v1` |`desktop` |Track window metadata, state and workspace membership. Request activation or close on the window itself.
+|`nagi_workspace_v1` |`desktop` |Track workspace order, output, state and selection.
+|`nagi_toplevel_v1` |`desktop` |Track window metadata, state and workspace membership.
 |`nagi_overview_v1` |`overview` |Observe overview state.
 |`nagi_control_v1` |`control` |Send typed actions and receive a result for each request.
 |`nagi_inspect_v1` |`inspection` |Request detailed snapshots with `inspect`; use its watch notifications to follow changes without a desktop stream.
@@ -136,11 +136,31 @@ root instead. Neither path closes application windows.
 
 == Actions and results
 
-Use `activate` on a live workspace to follow it across reordering and output
-changes. A toplevel also accepts `activate` and `close`. These object requests
-are best effort. Observe the resulting state in the root stream. A
-`wl_display.sync` round trip confirms processing, not that an application
-closed or a focus change took effect.
+The control surface is organized around a small set of compositor semantics,
+not around every CLI spelling. Focus, close, selection movement, transfer,
+window mode, resize, tags, workspace ordering, overview, reload and quit are
+semantic operations with typed targets and values. A new CLI alias or argument
+form reuses one of these operations; it does not create a new wire request.
+
+The XML is the typed Wayland projection of those semantics. Its request names,
+targets, arguments and result meanings should stay close to the semantic
+operation, while retaining wire-specific details such as serials, object
+lifetime and enum encoding. Do not replace this with a string-valued generic
+action request: the protocol must keep type checking, explicit target
+identity and compositor-owned validation.
+
+`nagi msg action` is a CLI composition layer. It may normalize aliases or
+compose several semantic operations for convenience, but a multi-step command
+is not atomic unless the compositor exposes one semantic operation for it.
+Partial success and asynchronous state changes must remain visible. Operations
+that need compositor-side atomicity belong in the semantic and XML interfaces,
+not in a hidden CLI macro.
+
+Object proxies are observation handles, not a second mutation interface. Use
+`nagi_control_v1` for every focus, close and other compositor action. This
+keeps target validation and correlated result semantics in one place. Observe
+the resulting state in the root stream. A `wl_display.sync` round trip confirms
+processing, not that an application closed or a focus change took effect.
 
 Use `nagi_control_v1` for a correlated result. Supply a serial for the action
 and match it to `result(serial, status)`, independently of root batch numbers.
@@ -153,16 +173,19 @@ an action on timeout: it may already have taken effect.
 
 === Choosing a control request
 
-* `focus_window` navigates by direction, urgency or focus history. Use `activate_toplevel` or `close_toplevel` with a decimal window ID to target
-  a specific window. `close_selected` acts on the current selection; focus and
-  selection are distinct, so the selected window need not own keyboard focus.
+* `focus` is the single focus semantic request. Its target selects direction,
+  urgency, focus history, layer, floating, toplevel, workspace or output;
+  toplevel, workspace and output targets carry an identifier. `close` uses a
+  nullable decimal toplevel ID: null targets the current selection, while an
+  ID targets that specific window. Focus and selection are distinct, so the
+  selected window need not own keyboard focus.
 * `move_selection` moves a window vertically or a column horizontally.
   `set_column_display`, `set_mode`, `resize` and `tag` change the selection
   without requiring a window ID.
-* `activate_workspace` takes a workspace ID, not an index. It follows the
-  workspace to its current output and returns `not_found` if it is no longer
-  in the catalog. Use a positive decimal identifier without a sign or leading
-  zeros for both workspace and window requests.
+* The identity-bearing `workspace` focus target takes a workspace ID, not an
+  index. It follows the workspace to its current output and returns `not_found`
+  if it is no longer in the catalog. Use a positive decimal identifier without
+  a sign or leading zeros for workspace and toplevel targets.
 * `move_workspace` reorders the current workspace. `workspace_relative` targets
   `up` or `down`; `workspace_index` targets a one-based position on the active output. Choose `focus` to switch,
   or `window` or `column` to move the selection there.
@@ -235,12 +258,15 @@ server-side CLI parser is involved.
   `event-stream focused-window` and `event-stream workspaces` request the
   corresponding existing inspection scopes and emit the same projection as
   their one-shot query, without unrelated rows.
-* Every `action` sends one typed control request and waits for its matching
-  result. For example, `focus-window ID` sends the decimal ID directly in
-  `activate_toplevel`; `close-window ID` uses `close_toplevel` and
-  `focus-workspace id:ID` uses `activate_workspace`. The CLI does not look up
-  a proxy or wait for a focus event. Only the `applied` status produces `applied: true`. `spawn` and
-  `unbind` are local binding operations, not IPC actions.
+* `action` parses a CLI spelling into the semantic control operation it
+  represents. Simple commands send one typed control request and wait for its
+  matching result; a future composite command may send several requests and
+  must report the first failure or partial completion rather than claim
+  atomicity. For example, `focus-window ID` sends the decimal ID in `focus`,
+  `close-window ID` uses `close`, and `focus-workspace id:ID` also uses
+  `focus`. The CLI does not look up a proxy or wait for a focus event.
+  Only the `applied` status produces `applied: true`. `spawn` and `unbind` are
+  local binding operations, not IPC actions.
 * `query outputs`, `query drm` and `stats` use
   link:28_development.adoc#drm-diagnostics[direct-session diagnostics]. Match
   each reply by its request cookie, not the shell serial. A query may complete

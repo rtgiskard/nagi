@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    operation::{FocusTarget, Operation, WindowTarget},
-    protocol::capture::Capture,
-};
+use crate::protocol::capture::Capture;
 use wayland_server::backend::InvalidId;
 
 pub(super) struct Desktop {
@@ -150,18 +147,6 @@ impl Desktop {
             let _ = handle.destroy_object::<Nagi>(&Resource::id(item));
         }
     }
-    fn workspace_active(&self, id: &WorkspaceId, resource: &NagiWorkspaceV1) -> bool {
-        self.workspaces
-            .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource))
-    }
-
-    fn toplevel_active(&self, id: &WindowId, resource: &NagiToplevelV1) -> bool {
-        self.toplevels
-            .get(id)
-            .is_some_and(|item| item.resource.as_ref() == Some(resource))
-    }
-
     fn publish_workspace(
         &mut self,
         display: &DisplayHandle,
@@ -350,17 +335,6 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
         _: &mut DataInit<'_, Self>,
     ) {
         match request {
-            nagi_workspace_v1::Request::Activate => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .filter_map(|sub| sub.stream.desktop())
-                    .any(|sub| sub.workspace_active(id, resource));
-                if active {
-                    state.apply_control(Operation::Focus(FocusTarget::WorkspaceId(*id)));
-                }
-            }
             nagi_workspace_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
                     let Stream::Desktop(desktop) = &mut sub.stream else {
@@ -395,28 +369,6 @@ impl Dispatch<NagiToplevelV1, WindowId> for Nagi {
         _: &mut DataInit<'_, Self>,
     ) {
         match request {
-            nagi_toplevel_v1::Request::Activate => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .filter_map(|sub| sub.stream.desktop())
-                    .any(|sub| sub.toplevel_active(id, resource));
-                if active {
-                    state.apply_control(Operation::Focus(FocusTarget::Window(*id)));
-                }
-            }
-            nagi_toplevel_v1::Request::Close => {
-                let active = state
-                    .nagi_shell
-                    .subscriptions
-                    .iter()
-                    .filter_map(|sub| sub.stream.desktop())
-                    .any(|sub| sub.toplevel_active(id, resource));
-                if active {
-                    state.apply_control(Operation::Close(WindowTarget::Id(*id)));
-                }
-            }
             nagi_toplevel_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {
                     let Stream::Desktop(desktop) = &mut sub.stream else {

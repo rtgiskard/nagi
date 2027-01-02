@@ -277,7 +277,20 @@ fn second_output_can_be_activated_by_workspace_identity() {
             _ => None,
         })
         .unwrap();
-    session.peer.workspaces[ws].activate();
+    let control = session
+        .peer
+        .shell
+        .as_ref()
+        .unwrap()
+        .control(&session.queue.handle(), ());
+    let workspace_id = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Id(index, id) if *index == ws => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    control.focus(1, control::FocusTarget::Workspace, Some(workspace_id));
     let events = session.sync(&mut nagi);
     assert!(events.contains(&Event::OutputFocus(Some("B".into()))));
     assert_eq!(nagi.scene.output(), Some(&b));
@@ -335,7 +348,14 @@ fn activating_a_hidden_workspace_does_not_focus_the_outputs_old_selection() {
     control.output_named(3, "A".into(), control::OutputTransfer::Focus);
     session.sync(&mut nagi);
     assert!(nagi.scene.windows.mark_urgent(old));
-    session.peer.workspaces[workspace].activate();
+    let workspace_id = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Id(index, id) if *index == workspace => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    control.focus(4, control::FocusTarget::Workspace, Some(workspace_id));
     session.sync(&mut nagi);
     assert_eq!(nagi.focused_window(), Some(destination));
     assert!(nagi.scene.windows.status(old).urgent);
@@ -370,6 +390,9 @@ fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
     for (serial, target) in [(1, ""), (2, " A"), (3, "A "), (4, "D\tP"), (5, "DP-1")] {
         control.output_named(serial, target.into(), control::OutputTransfer::Focus);
     }
+    control.focus(7, control::FocusTarget::Output, Some("DP-1".into()));
+    control.focus(8, control::FocusTarget::Output, Some(" A".into()));
+    control.focus(9, control::FocusTarget::Output, Some("DP-2".into()));
     control.output_relative(
         6,
         control::OutputDirection::Right,
@@ -383,6 +406,9 @@ fn output_actions_distinguish_malformed_targets_from_missing_connectors() {
             Event::Result(3, Status::Rejected),
             Event::Result(4, Status::Rejected),
             Event::Result(5, Status::NotFound),
+            Event::Result(7, Status::NotFound),
+            Event::Result(8, Status::Rejected),
+            Event::Result(9, Status::NotFound),
             Event::Result(6, Status::NotApplied),
         ]
     );
@@ -675,15 +701,27 @@ fn shell_workspace_object_survives_reorder() {
         .unwrap()
         .control(&session.queue.handle(), ());
     let current = nagi.scene.layout.active_workspace_id();
-    control.activate_workspace(1, first.0.to_string());
+    control.focus(
+        1,
+        control::FocusTarget::Workspace,
+        Some(first.0.to_string()),
+    );
     assert!(
         session
             .sync(&mut nagi)
             .contains(&Event::Result(1, Status::Applied))
     );
     assert_eq!(nagi.scene.layout.active_workspace_id(), first);
-    control.activate_workspace(2, first.0.to_string());
-    control.activate_workspace(3, current.0.to_string());
+    control.focus(
+        2,
+        control::FocusTarget::Workspace,
+        Some(first.0.to_string()),
+    );
+    control.focus(
+        3,
+        control::FocusTarget::Workspace,
+        Some(current.0.to_string()),
+    );
     let events = session.sync(&mut nagi);
     assert!(events.contains(&Event::Result(2, Status::NotApplied)));
     assert!(events.contains(&Event::Result(3, Status::Applied)));
@@ -713,8 +751,12 @@ fn shell_workspace_object_survives_reorder() {
         "{moved:?}"
     );
     assert!(matches!(moved.last(), Some(Event::Done(_))));
-    control.activate_workspace(4, current.0.to_string());
-    control.activate_workspace(5, "01".into());
+    control.focus(
+        4,
+        control::FocusTarget::Workspace,
+        Some(current.0.to_string()),
+    );
+    control.focus(5, control::FocusTarget::Workspace, Some("01".into()));
     assert_eq!(
         session.sync(&mut nagi),
         [
@@ -948,19 +990,11 @@ fn shell_remap_replaces_removed_proxies_before_destroy() {
     );
     assert!(matches!(remapped.last(), Some(Event::Done(_))));
 
-    // Neither stale requests nor late destructors may target the replacements.
-    session.peer.workspaces[1].activate();
-    assert!(session.sync(&mut nagi).is_empty());
-    session.peer.workspaces[2].activate();
-    assert!(session.sync(&mut nagi).contains(&Event::NoFocus));
-    session.peer.toplevels[0].activate();
-    assert!(session.sync(&mut nagi).is_empty());
+    // Object proxies only observe state and may be destroyed independently.
     session.peer.workspaces[1].destroy();
     session.peer.toplevels[0].destroy();
-    session.peer.toplevels[1].activate();
-    let focused = session.sync(&mut nagi);
-    assert!(focused.contains(&Event::Focus(1)));
-    assert!(focused.contains(&Event::State(2, workspace::State::Hidden)));
+    let retired = session.sync(&mut nagi);
+    assert!(retired.is_empty());
 }
 
 #[test]
@@ -1160,6 +1194,20 @@ fn quit_reports_applied_before_exit() {
 }
 
 #[test]
+fn focus_rejects_identifiers_for_symbolic_targets() {
+    let (mut nagi, mut session) = setup();
+    session.sync(&mut nagi);
+    let queue = session.queue.handle();
+    let shell = session.peer.shell.as_ref().unwrap().clone();
+    let control = shell.control(&queue, ());
+    control.focus(1, control::FocusTarget::Up, Some("1".into()));
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Result(1, Status::Rejected)]
+    );
+}
+
+#[test]
 fn shell_control_reports_each_request_and_ends_with_subscription() {
     use Status::{NotApplied, NotFound, Rejected};
     let (mut nagi, mut session) = setup();
@@ -1167,16 +1215,24 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     let queue = session.queue.handle();
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let control = shell.control(&queue, ());
-    control.close_selected(50);
+    control.close(50, None);
     control.workspace_index(0, 0, Transfer::Focus);
     control.workspace_index(12, 1, Transfer::Focus);
     control.workspace_index(13, u32::MAX, Transfer::Focus);
-    control.activate_toplevel(14, u64::MAX.to_string());
-    control.activate_toplevel(15, "18446744073709551616".into());
-    control.close_toplevel(16, "+1".into());
-    control.close_toplevel(17, "0".into());
-    control.close_toplevel(18, "1".into());
-    control.focus_window(19, control::FocusTarget::Previous);
+    control.focus(
+        14,
+        control::FocusTarget::Toplevel,
+        Some(u64::MAX.to_string()),
+    );
+    control.focus(
+        15,
+        control::FocusTarget::Toplevel,
+        Some("18446744073709551616".into()),
+    );
+    control.close(16, Some("+1".into()));
+    control.close(17, Some("0".into()));
+    control.close(18, Some("1".into()));
+    control.focus(19, control::FocusTarget::Previous, None);
     control.set_mode(20, control::Mode::Maximized, control::State::Toggle);
     control.resize(
         21,
@@ -1268,7 +1324,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
 
     control.destroy();
     let next = shell.control(&queue, ());
-    next.close_selected(42);
+    next.close(42, None);
     shell.stop();
     assert_eq!(
         session.sync(&mut nagi),
@@ -1302,7 +1358,7 @@ fn short_requests_leave_desktop_unsubscribed() {
     let shell = session.peer.shell.clone().unwrap();
     let queue = session.queue.handle();
     let control = shell.control(&queue, ());
-    control.close_selected(9);
+    control.close(9, None);
     let inspection = shell.inspect(shell::InspectionScope::Desktop, &queue, ());
     assert_eq!(
         session.sync(&mut nagi),
@@ -1368,7 +1424,7 @@ fn full_desktop_capacity_still_allows_controls() {
         .control(&session.queue.handle(), ());
     let shell = session.peer.shell.clone().unwrap();
     shell.subscribe_inspection();
-    control.close_selected(31);
+    control.close(31, None);
     assert_eq!(
         session.sync(&mut nagi),
         [
@@ -1491,7 +1547,7 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
         .map(|(id, _)| id)
         .find(|id| Some(*id) != focused)
         .unwrap();
-    control.close_toplevel(69, background.to_string());
+    control.close(69, Some(background.to_string()));
     assert_eq!(
         session.sync(&mut nagi),
         [Event::Result(69, Status::Applied)]
@@ -1517,7 +1573,7 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
         inspect(FocusedWindow, &mut nagi, &mut session).as_slice(),
         [Inspection::Done { .. }]
     ));
-    control.close_selected(72);
+    control.close(72, None);
     assert!(
         session
             .sync(&mut nagi)

@@ -24,21 +24,40 @@ fn control_window_id(identifier: &str) -> Option<WindowId> {
     control_id(identifier).map(WindowId::from_raw)
 }
 
-fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Operation> {
+fn control_focus(
+    target: WEnum<control::FocusTarget>,
+    identifier: Option<String>,
+) -> Option<Operation> {
     use control::FocusTarget::*;
     let target = target.into_result().ok()?;
-    let direction = match target {
-        Up | UpWrap => FocusDirection::Up,
-        Down | DownWrap => FocusDirection::Down,
-        Left => FocusDirection::Left,
-        Right => FocusDirection::Right,
-        Urgent => return Some(Operation::Focus(FocusTarget::Urgent)),
-        Previous => return Some(Operation::Focus(FocusTarget::Previous)),
+    let identifier = identifier.as_deref();
+    let operation = match target {
+        Up | UpWrap if identifier.is_none() => FocusTarget::Direction {
+            direction: FocusDirection::Up,
+            wrap: matches!(target, UpWrap),
+        },
+        Down | DownWrap if identifier.is_none() => FocusTarget::Direction {
+            direction: FocusDirection::Down,
+            wrap: matches!(target, DownWrap),
+        },
+        Left if identifier.is_none() => FocusTarget::Direction {
+            direction: FocusDirection::Left,
+            wrap: false,
+        },
+        Right if identifier.is_none() => FocusTarget::Direction {
+            direction: FocusDirection::Right,
+            wrap: false,
+        },
+        Urgent if identifier.is_none() => FocusTarget::Urgent,
+        Previous if identifier.is_none() => FocusTarget::Previous,
+        Layer if identifier.is_none() => FocusTarget::Layer,
+        Floating if identifier.is_none() => FocusTarget::Floating,
+        Toplevel => FocusTarget::Window(control_window_id(identifier?)?),
+        Workspace => FocusTarget::WorkspaceId(WorkspaceId(control_id(identifier?)?)),
+        Output => FocusTarget::Output(OutputTarget::connector(identifier?)?),
+        _ => return None,
     };
-    Some(Operation::Focus(FocusTarget::Direction {
-        direction,
-        wrap: matches!(target, UpWrap | DownWrap),
-    }))
+    Some(Operation::Focus(operation))
 }
 
 fn desired_state(state: control::State) -> DesiredState {
@@ -167,22 +186,20 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
     ) {
         use control::{Direction, Request};
         let (serial, action) = match request {
-            Request::FocusWindow { serial, target } => (serial, control_focus(target)),
-            Request::ActivateToplevel { serial, identifier } => {
-                let action = control_window_id(&identifier)
-                    .map(|id| Operation::Focus(FocusTarget::Window(id)));
-                (serial, action)
-            }
-            Request::SwitchLayer { serial } => (serial, Some(Operation::Focus(FocusTarget::Layer))),
-            Request::CycleFloating { serial } => {
-                (serial, Some(Operation::Focus(FocusTarget::Floating)))
-            }
-            Request::CloseSelected { serial } => {
-                (serial, Some(Operation::Close(WindowTarget::Selected)))
-            }
-            Request::CloseToplevel { serial, identifier } => (
+            Request::Focus {
                 serial,
-                control_window_id(&identifier).map(|id| Operation::Close(WindowTarget::Id(id))),
+                target,
+                identifier,
+            } => (serial, control_focus(target, identifier)),
+            Request::Close { serial, identifier } => (
+                serial,
+                identifier.map_or(
+                    Some(Operation::Close(WindowTarget::Selected)),
+                    |identifier| {
+                        control_window_id(&identifier)
+                            .map(|id| Operation::Close(WindowTarget::Id(id)))
+                    },
+                ),
             ),
             Request::MoveSelection { serial, direction } => (
                 serial,
@@ -259,11 +276,6 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                         transfer,
                     )
                 }),
-            ),
-            Request::ActivateWorkspace { serial, identifier } => (
-                serial,
-                control_id(&identifier)
-                    .map(|id| Operation::Focus(FocusTarget::WorkspaceId(WorkspaceId(id)))),
             ),
             Request::WorkspaceIndex {
                 serial,

@@ -22,9 +22,10 @@ const SERIAL: u32 = 1;
 fn request(action: Operation) -> Option<Request<'static>> {
     use control::{Direction, TagOperation};
     let serial = SERIAL;
-    let focus = |target| Request::FocusWindow {
+    let focus = |target, identifier| Request::Focus {
         serial,
         target: WEnum::Value(target),
+        identifier,
     };
     let state = |enabled| {
         WEnum::Value(match enabled {
@@ -84,8 +85,8 @@ fn request(action: Operation) -> Option<Request<'static>> {
         }
     };
     Some(match action {
-        Operation::Focus(FocusTarget::Direction { direction, wrap }) => {
-            focus(match (direction, wrap) {
+        Operation::Focus(FocusTarget::Direction { direction, wrap }) => focus(
+            match (direction, wrap) {
                 (FocusDirection::Up, false) => control::FocusTarget::Up,
                 (FocusDirection::Down, false) => control::FocusTarget::Down,
                 (FocusDirection::Up, true) => control::FocusTarget::UpWrap,
@@ -93,30 +94,35 @@ fn request(action: Operation) -> Option<Request<'static>> {
                 (FocusDirection::Left, false) => control::FocusTarget::Left,
                 (FocusDirection::Right, false) => control::FocusTarget::Right,
                 _ => return None,
-            })
+            },
+            None,
+        ),
+        Operation::Focus(FocusTarget::Window(id)) => {
+            focus(control::FocusTarget::Toplevel, Some(id.to_string()))
         }
-        Operation::Focus(FocusTarget::Window(id)) => Request::ActivateToplevel {
-            serial,
-            identifier: id.to_string(),
-        },
-        Operation::Focus(FocusTarget::Previous) => focus(control::FocusTarget::Previous),
-        Operation::Focus(FocusTarget::Urgent) => focus(control::FocusTarget::Urgent),
-        Operation::Focus(FocusTarget::Layer) => Request::SwitchLayer { serial },
-        Operation::Focus(FocusTarget::Floating) => Request::CycleFloating { serial },
-        Operation::Focus(FocusTarget::WorkspaceId(id)) => Request::ActivateWorkspace {
-            serial,
-            identifier: id.0.to_string(),
-        },
+        Operation::Focus(FocusTarget::Previous) => focus(control::FocusTarget::Previous, None),
+        Operation::Focus(FocusTarget::Urgent) => focus(control::FocusTarget::Urgent, None),
+        Operation::Focus(FocusTarget::Layer) => focus(control::FocusTarget::Layer, None),
+        Operation::Focus(FocusTarget::Floating) => focus(control::FocusTarget::Floating, None),
+        Operation::Focus(FocusTarget::WorkspaceId(id)) => {
+            focus(control::FocusTarget::Workspace, Some(id.0.to_string()))
+        }
         Operation::Focus(FocusTarget::Workspace(target)) => {
             workspace(target, control::Transfer::Focus)?
+        }
+        Operation::Focus(FocusTarget::Output(OutputTarget::Connector(name))) => {
+            focus(control::FocusTarget::Output, Some(name.to_string()))
         }
         Operation::Focus(FocusTarget::Output(target)) => {
             output(&target, control::OutputTransfer::Focus)
         }
-        Operation::Close(WindowTarget::Selected) => Request::CloseSelected { serial },
-        Operation::Close(WindowTarget::Id(id)) => Request::CloseToplevel {
+        Operation::Close(WindowTarget::Selected) => Request::Close {
             serial,
-            identifier: id.to_string(),
+            identifier: None,
+        },
+        Operation::Close(WindowTarget::Id(id)) => Request::Close {
+            serial,
+            identifier: Some(id.to_string()),
         },
         Operation::Move(direction) => Request::MoveSelection {
             serial,
@@ -266,6 +272,7 @@ fn result(event: control::Event) -> Option<WEnum<Status>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{layout::WorkspaceId, window::WindowId};
     #[test]
     fn only_the_requested_serial_can_report_an_outcome() {
         let reply = |serial, status| result(control::Event::Result { serial, status });
@@ -293,9 +300,62 @@ mod tests {
         ] {
             assert!(matches!(
                 super::super::parse_action("focus-window", Some(arg), None, wrap).and_then(request),
-                Some(Request::FocusWindow { target: WEnum::Value(target), .. }) if target == expected
+                Some(Request::Focus { target: WEnum::Value(target), identifier: None, .. }) if target == expected
             ));
         }
+    }
+
+    #[test]
+    fn focus_and_close_share_the_semantic_wire_requests() {
+        use control::FocusTarget as Target;
+        let focus = |operation| request(operation).expect("focus request");
+        assert!(matches!(
+            focus(Operation::Focus(FocusTarget::Layer)),
+            Request::Focus {
+                target: WEnum::Value(Target::Layer),
+                identifier: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            focus(Operation::Focus(FocusTarget::Floating)),
+            Request::Focus {
+                target: WEnum::Value(Target::Floating),
+                identifier: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            focus(Operation::Focus(FocusTarget::Window(WindowId::from_raw(42)))),
+            Request::Focus { target: WEnum::Value(Target::Toplevel), identifier: Some(id), .. } if id == "42"
+        ));
+        assert!(matches!(
+            focus(Operation::Focus(FocusTarget::WorkspaceId(WorkspaceId(7)))),
+            Request::Focus { target: WEnum::Value(Target::Workspace), identifier: Some(id), .. } if id == "7"
+        ));
+        assert!(matches!(
+            focus(Operation::Close(WindowTarget::Selected)),
+            Request::Close {
+                identifier: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn named_output_focus_preserves_connector_identity() {
+        let request = request(Operation::Focus(FocusTarget::Output(
+            OutputTarget::connector("DP-1").unwrap(),
+        )))
+        .expect("output focus request");
+        assert!(matches!(
+            request,
+            Request::Focus {
+                target: WEnum::Value(control::FocusTarget::Output),
+                identifier: Some(identifier),
+                ..
+            } if identifier == "DP-1"
+        ));
     }
 
     #[test]
@@ -305,15 +365,15 @@ mod tests {
         }
         assert!(matches!(
             parse("focus-workspace", "id:00017"),
-            Some(Request::ActivateWorkspace { identifier, .. }) if identifier == "17"
+            Some(Request::Focus { target: WEnum::Value(control::FocusTarget::Workspace), identifier: Some(identifier), .. }) if identifier == "17"
         ));
         assert!(matches!(
             parse("focus-window", "00042"),
-            Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
+            Some(Request::Focus { target: WEnum::Value(control::FocusTarget::Toplevel), identifier: Some(identifier), .. }) if identifier == "42"
         ));
         assert!(matches!(
             parse("close-window", "0042"),
-            Some(Request::CloseToplevel { identifier, .. }) if identifier == "42"
+            Some(Request::Close { identifier: Some(identifier), .. }) if identifier == "42"
         ));
         for id in ["", "0", "+1", "-1", "18446744073709551616"] {
             assert!(parse("focus-workspace", &format!("id:{id}")).is_none());
