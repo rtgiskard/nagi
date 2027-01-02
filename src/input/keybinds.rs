@@ -82,6 +82,7 @@ pub(crate) struct Keybinds {
     programs: Vec<Vec<String>>,
     cooldowns: Vec<Cooldown>,
     pub(super) has_wheel: bool,
+    pub(crate) skip_defaults: bool,
 }
 
 impl Keybinds {

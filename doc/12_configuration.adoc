@@ -668,8 +668,15 @@ next eligible launcher waits for a new printable key.
 
 See the link:10_desktop.adoc#window-actions[built-in shortcuts and actions]
 and the link:../resources/config/example.kdl[example bindings] for window
-management, application launchers and media keys. Each entry in `keybinds`
-replaces just one combination. For example, to move overview to Super+O,
+management, application launchers and media keys.
+
+By default, each binding overrides just one combination. Set `defaults #false`
+inside `keybinds` to use only your own bindings. This does not disable mouse
+operations, navigation inside the overview, VT switching or Super+Escape to
+release captured input. Remove the setting or use `defaults #true` to restore
+the built-in shortcuts alongside your bindings.
+
+For example, to move overview to Super+O,
 release Super+V to applications and customize row and column navigation:
 
 [source,kdl]

@@ -16,10 +16,13 @@ pub(super) fn resolve(keys: &Keybinds, mods: &ModifiersState, raw: u32) -> Optio
 }
 
 impl Keybinds {
-    // Install stateful bindings after decoding so overrides (including unbind)
+    // Install defaults after decoding so overrides (including unbind)
     // take precedence and only live chords need a cooldown slot.
     pub(crate) fn with_defaults(mut self) -> Self {
         use keysyms::*;
+        if self.skip_defaults {
+            return self;
+        }
         let logo = ModifiersState {
             logo: true,
             ..Default::default()

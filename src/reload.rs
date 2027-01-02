@@ -113,6 +113,47 @@ mod tests {
     use smithay::backend::input::{InputTime, KeyState, Keycode};
 
     #[test]
+    fn reloading_shortcut_defaults_preserves_explicit_bindings_and_unbinds() {
+        use KeyState::{Pressed, Released};
+        use wayland_client::protocol::wl_seat::WlSeat;
+
+        let (mut server, mut app, _) = Server::new();
+        app.bind::<WlSeat>().get_keyboard(&app.queue.handle(), ());
+        app.editor(&mut server);
+        for (settings, forwarded) in [
+            ("Mod+Left focus-column right; defaults #false", Some(106)),
+            ("defaults #true; Mod+Left unbind", Some(105)),
+            ("defaults #false; Mod+Right focus-column left", Some(105)),
+            ("", None),
+        ] {
+            let config = config::Config::for_test(&format!("keybinds {{ {settings}\n}}"));
+            apply_config(&mut server.nagi, config).unwrap();
+            app.events.keys.clear();
+            // Hold Super while tapping Left and Right. Only unbound keys reach the client.
+            for (code, state) in [
+                (125u32, Pressed),
+                (105, Pressed),
+                (105, Released),
+                (106, Pressed),
+                (106, Released),
+                (125, Released),
+            ] {
+                server.nagi.process_keyboard_event(
+                    Keycode::from(code + 8),
+                    state,
+                    InputTime::now(),
+                );
+            }
+            app.sync(&mut server);
+            if let Some(key) = forwarded {
+                assert_eq!(app.events.keys, [125, key, key, 125], "{settings}");
+            } else {
+                assert_eq!(app.events.keys, [125, 125], "{settings}");
+            }
+        }
+    }
+
+    #[test]
     fn repeat_reload_reaches_only_the_current_input_method_grab() {
         use wayland_client::Proxy;
         let (mut server, _, mut ime) = Server::new();

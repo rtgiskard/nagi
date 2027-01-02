@@ -61,6 +61,10 @@ fn argument(entry: &kdl::KdlEntry) -> miette::Result<&str> {
 
 impl Group for Keybinds {
     fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        if setting.name() == "defaults" {
+            self.skip_defaults = !setting.switch()?;
+            return Ok(());
+        }
         let chord =
             Chord::parse(setting.name()).map_err(|message| error(setting.span(), message))?;
         if self.contains(chord) {
@@ -247,6 +251,9 @@ mod tests {
     #[test]
     fn rejects_ambiguous_chords_and_bad_commands_before_startup() {
         for setting in [
+            "defaults #true; defaults #false",
+            "defaults 0",
+            "defaults #false #true",
             "Mod+h close-window; Super+h unbind",
             "Mod+WheelScrollDown focus-column left cooldown-ms=-1",
             "Mod+WheelScrollUp focus-column left cooldown-ms=65536",

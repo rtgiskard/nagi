@@ -133,11 +133,15 @@ windows {
 }
 
 keybinds {
-    // Keep the built-in navigation, close, overview and floating shortcuts.
-    // See doc/10_desktop.adoc for the full list. Mod is Super.
+    // Set to #false to use only your own bindings. Mod is Super.
+    // defaults #true
+
+    // With defaults enabled, disable a single shortcut instead:
+    // Mod+Q unbind
+
     Mod+T spawn "foot"
-    Mod+N spawn "sh" "-c" "xdg-open \"$HOME\""
     Mod+L spawn "loginctl" "lock-session"
+    Mod+N spawn "sh" "-c" "xdg-open \"$HOME\""
     // Mod+Ctrl+M quit
 
     // Windows and columns
