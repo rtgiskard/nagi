@@ -219,8 +219,8 @@ mod tests {
     fn cooldowns_belong_to_chords_and_do_not_slide_on_suppression() {
         let mut keys = Config::parse(
             "keybinds {
-                Alt+Tab focus-window down wrap=#true cooldown-ms=100 repeat=#true
-                Alt+WheelScrollDown focus-window down cooldown-ms=80 wrap=#true
+                Alt+Tab focus-window next wrap=#true cooldown-ms=100 repeat=#true
+                Alt+WheelScrollDown focus-window next cooldown-ms=80 wrap=#true
             }"
             .into(),
         )
@@ -255,21 +255,27 @@ mod tests {
             "defaults 0",
             "defaults #false #true",
             "Mod+h close-window; Super+h unbind",
-            "Mod+WheelScrollDown focus-column left cooldown-ms=-1",
-            "Mod+WheelScrollUp focus-column left cooldown-ms=65536",
+            "Mod+WheelScrollDown focus-column prev cooldown-ms=-1",
+            "Mod+WheelScrollUp focus-column prev cooldown-ms=65536",
             "Alt+Tab unbind cooldown-ms=1",
             "Alt+Tab unbind repeat=#false",
-            "Mod+WheelScrollDown focus-column left repeat=#true",
-            "Mod+WheelScrollUp focus-column right repeat=#false",
-            "Super+h focus-column left repeat=1",
-            "Super+h focus-column right repeat=#true repeat=#false",
-            "Alt+Tab focus-window down cooldown-ms=80 cooldown-ms=90",
-            "Alt+Tab focus-window cooldown-ms=80 down",
-            "Alt+Tab focus-window down wrap=1",
-            "Alt+Tab focus-window down wrap=#true wrap=#false",
+            "Mod+WheelScrollDown focus-column prev repeat=#true",
+            "Mod+WheelScrollUp focus-column next repeat=#false",
+            "Super+h focus-column prev repeat=1",
+            "Super+h focus-column next repeat=#true repeat=#false",
+            "Alt+Tab focus-window next cooldown-ms=80 cooldown-ms=90",
+            "Alt+Tab focus-window cooldown-ms=80 next",
+            "Alt+Tab focus-window next wrap=1",
+            "Alt+Tab focus-window next wrap=#true wrap=#false",
             "Alt+Tab focus-window urgent wrap=#true",
             "Alt+Tab spawn foo wrap=#true",
-            "Alt+Tab focus-column right wrap=#false",
+            "Alt+Tab move-column next wrap=#false",
+            "Alt+Tab focus-window previous",
+            "Mod+j focus-window down",
+            "Mod+h move-column left",
+            "Mod+k focus-workspace up",
+            "Mod+p move-window-to-workspace down",
+            "Mod+p focus-workspace 1 wrap=#true",
             "Super+Shift+Shift+h close-window",
             "Super+NO_SUCH_KEY close-window",
             "Super+h spawn",
@@ -284,7 +290,7 @@ mod tests {
             "Super+h \"set-window-height 640\"",
             "Super+h set-window-height 0",
             "Super+h set-window-height +64",
-            "Super+h focus-column left right",
+            "Super+h focus-column prev next",
             "Super+Ctrl+h close-window; Ctrl+Super+H unbind",
         ] {
             let text = format!("keybinds {{ {setting}; }}");

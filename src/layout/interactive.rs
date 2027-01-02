@@ -444,7 +444,7 @@ mod tests {
             },
         );
         l.insert_window(second, Limits::default());
-        assert!(l.consume_or_expel(false));
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
         let drag = l.begin_drag(l.resize_corner((0., 0.).into())).unwrap();
         assert!(l.update_drag(&drag, (0., -700.).into()));
         assert!(!l.update_drag(&drag, (0., -750.).into()));

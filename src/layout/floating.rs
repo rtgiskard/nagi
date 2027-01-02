@@ -31,12 +31,21 @@ impl Floating {
         item
     }
 
-    fn clamp_position(&mut self, bounds: Rectangle<f64, Logical>) {
-        let rect = &mut self.rect;
+    fn clamped_position(
+        rect: Rectangle<f64, Logical>,
+        bounds: Rectangle<f64, Logical>,
+    ) -> smithay::utils::Point<f64, Logical> {
         let right = bounds.loc.x + (bounds.size.w - rect.size.w).max(0.);
         let bottom = bounds.loc.y + (bounds.size.h - rect.size.h).max(0.);
-        rect.loc.x = rect.loc.x.clamp(bounds.loc.x, right);
-        rect.loc.y = rect.loc.y.clamp(bounds.loc.y, bottom);
+        (
+            rect.loc.x.clamp(bounds.loc.x, right),
+            rect.loc.y.clamp(bounds.loc.y, bottom),
+        )
+            .into()
+    }
+
+    fn clamp_position(&mut self, bounds: Rectangle<f64, Logical>) {
+        self.rect.loc = Self::clamped_position(self.rect, bounds);
     }
 
     fn resolve_size(&self, available: Size<f64, Logical>) -> Size<f64, Logical> {
@@ -73,20 +82,20 @@ impl Floating {
         self.rect != old
     }
 
-    pub(super) fn move_by(
-        &mut self,
+    pub(super) fn move_target(
+        &self,
         direction: FocusDirection,
         bounds: Rectangle<f64, Logical>,
-    ) -> bool {
-        let old = self.rect.loc;
+    ) -> Option<smithay::utils::Point<f64, Logical>> {
+        let mut rect = self.rect;
         match direction {
-            FocusDirection::Left => self.rect.loc.x -= 48.,
-            FocusDirection::Right => self.rect.loc.x += 48.,
-            FocusDirection::Up => self.rect.loc.y -= 48.,
-            FocusDirection::Down => self.rect.loc.y += 48.,
+            FocusDirection::Left => rect.loc.x -= 48.,
+            FocusDirection::Right => rect.loc.x += 48.,
+            FocusDirection::Up => rect.loc.y -= 48.,
+            FocusDirection::Down => rect.loc.y += 48.,
         }
-        self.clamp_position(bounds);
-        self.rect.loc != old
+        let target = Self::clamped_position(rect, bounds);
+        (target != self.rect.loc).then_some(target)
     }
 
     pub(super) fn resize(
@@ -211,13 +220,17 @@ mod tests {
         f.tile.limits.min = (1100, 0).into();
         f.reflow(output);
         assert_eq!(f.rect.size, (1100., 400.).into());
-        assert!(!f.move_by(FocusDirection::Right, output));
+        assert!(f.move_target(FocusDirection::Right, output).is_none());
         f.tile.limits = Default::default();
         f.reflow(output);
         assert_eq!(f.rect.size, (650., 400.).into());
-        assert!(f.move_by(FocusDirection::Right, output));
+        f.rect.loc = f.move_target(FocusDirection::Right, output).unwrap();
         assert_eq!(f.rect.loc.x, 48.);
         f.resize(Resize::WindowHeight(ResizeChange::Reset), output, &options);
         assert_eq!(f.rect.size.h, 440.);
+        let fractional = Rectangle::from_size((2690. / 1.5, 800.).into());
+        f.rect.size.w = fractional.size.w * 0.35;
+        f.rect.loc.x = fractional.size.w - f.rect.size.w;
+        assert!(f.move_target(FocusDirection::Right, fractional).is_none());
     }
 }

@@ -258,7 +258,7 @@ mod tests {
         for n in 1..=3 {
             layout.insert_window(id(n), Default::default());
         }
-        layout.consume_or_expel(false);
+        layout.consume_or_expel(crate::layout::Step::Prev);
         layout.set_column_display(Some(ColumnDisplay::Tabbed));
         assert!(layout.transfer_output(&b, Some(OutputItem::Selection(Selection::Column))));
         assert_eq!(layout.focused_window(), Some(id(1)));
@@ -294,7 +294,7 @@ mod tests {
         for n in 1..=3 {
             layout.insert_window(id(n), Default::default());
             if n < 3 {
-                layout.switch_workspace(WorkspaceTarget::Down, None);
+                layout.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Next), None);
             }
         }
         let moved = layout.active_workspace_id();
@@ -320,11 +320,17 @@ mod tests {
         let id = WindowId::from_raw;
         // Source is displayed as 1 (above), 2 (active), 3 (below).
         layout.insert_window(id(1), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Down, None));
+        assert!(
+            layout.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Next), None)
+        );
         layout.insert_window(id(2), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Down, None));
+        assert!(
+            layout.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Next), None)
+        );
         layout.insert_window(id(3), Default::default());
-        assert!(layout.switch_workspace(WorkspaceTarget::Up, None));
+        assert!(
+            layout.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Prev), None)
+        );
         assert!(
             layout
                 .workspaces()

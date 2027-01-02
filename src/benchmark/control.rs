@@ -5,7 +5,11 @@ use super::{
     runner::{Measurement, dispatch},
 };
 use crate::{
-    Result, layout::FocusDirection, operation::Operation, protocol::ClientState, state::Nagi,
+    Result,
+    layout::{Selection, Step},
+    operation::Operation,
+    protocol::ClientState,
+    state::Nagi,
 };
 use serde_json::Value;
 use smithay::reexports::calloop::{
@@ -101,7 +105,7 @@ pub(super) fn run(
     let connection = wayland_client::Connection::from_socket(socket.try_clone()?)?;
     let (requests, source) = channel::channel();
     let (ack, completed) = mpsc::channel();
-    let mut direction = FocusDirection::Left;
+    let mut direction = Step::Prev;
     let token = events
         .handle()
         .insert_source(source, move |event, _, state| {
@@ -145,26 +149,25 @@ pub(super) fn run(
 
 // Adjacent columns can both fit. Advance to the next viewport change, reversing
 // at the workspace edge, using the same focus actions as keys and IPC.
-fn scroll(state: &mut Nagi, direction: &mut FocusDirection) -> bool {
+fn scroll(state: &mut Nagi, direction: &mut Step) -> bool {
     let start = state.scene.layout.view_x();
     for _ in 0..2 {
         while state
-            .execute_operation(&Operation::Focus(
-                crate::operation::FocusTarget::Direction {
-                    direction: *direction,
-                    wrap: false,
-                },
-            ))
+            .execute_operation(&Operation::Focus(crate::operation::FocusTarget::Member {
+                selection: Selection::Column,
+                step: *direction,
+                wrap: false,
+            }))
             .applied()
         {
             if state.scene.layout.view_x() != start {
                 return true;
             }
         }
-        *direction = if *direction == FocusDirection::Left {
-            FocusDirection::Right
+        *direction = if *direction == Step::Prev {
+            Step::Next
         } else {
-            FocusDirection::Left
+            Step::Prev
         };
     }
     false

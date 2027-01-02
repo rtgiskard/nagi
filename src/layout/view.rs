@@ -83,17 +83,22 @@ impl LayoutState {
         }
     }
 
-    pub(crate) fn expand_column(&mut self) -> bool {
+    #[cfg(test)]
+    fn expand_column(&mut self) -> bool {
+        self.expansion()
+            .is_some_and(|plan| self.apply_expansion(plan))
+    }
+
+    pub(super) fn expansion(&self) -> Option<(Resize, Option<f64>)> {
         let index = self.active_column();
         let cols = &self.workspace().columns;
-        let Some(active) = cols.get(index) else {
-            return false;
-        };
+        let active = cols.get(index)?;
         if active.full_width || active.occupied_width >= self.area().width {
-            return false;
+            return None;
         }
+        let full = (Resize::FullWidth(crate::operation::DesiredState::On), None);
         if self.centered(self.workspace()) {
-            return self.resize_focused(Resize::FullWidth(crate::operation::DesiredState::On));
+            return Some(full);
         }
 
         // Only fully visible neighbors reserve space. Use the destination,
@@ -105,10 +110,10 @@ impl LayoutState {
         let last =
             cols[start..end].partition_point(|c| c.x + c.occupied_width <= right + 1e-7) + start;
         if !(start..last).contains(&index) {
-            return false;
+            return None;
         }
         if last == start + 1 {
-            return self.resize_focused(Resize::FullWidth(crate::operation::DesiredState::On));
+            return Some(full);
         }
         let used = cols[last - 1].x + cols[last - 1].occupied_width - cols[start].x;
         let target = area
@@ -117,14 +122,20 @@ impl LayoutState {
         if target <= f64::from(active.requested_width)
             || area.grid.extent(target) <= active.occupied_width
         {
-            return false;
+            return None;
         }
         let x = active.x - cols[start].x + self.area().left;
-        if !self.resize_focused(Resize::width_px(target as i32)) {
+        Some((Resize::width_px(target as i32), Some(x)))
+    }
+
+    pub(super) fn apply_expansion(&mut self, (resize, anchor): (Resize, Option<f64>)) -> bool {
+        if !self.resize_focused(resize) {
             return false;
         }
-        self.workspace_mut().screen_x = x;
-        self.fit_active();
+        if let Some(x) = anchor {
+            self.workspace_mut().screen_x = x;
+            self.fit_active();
+        }
         true
     }
 }
@@ -132,7 +143,7 @@ impl LayoutState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{layout::FocusDirection, window::WindowId};
+    use crate::window::WindowId;
 
     fn pair(mode: CenterFocusedColumn) -> LayoutState {
         let mut l = LayoutState::centered_fixture();
@@ -148,9 +159,17 @@ mod tests {
     fn focus_only_scrolls_when_needed_and_preserves_the_anchor_on_close() {
         let mut l = pair(CenterFocusedColumn::Never);
         assert_eq!(l.view_x(), -24.);
-        l.focus_direction(FocusDirection::Left, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Prev,
+            false,
+        );
         assert_eq!(l.view_x(), -24.);
-        l.focus_direction(FocusDirection::Right, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Next,
+            false,
+        );
         assert!(l.center_column());
         let id = WindowId::from_raw(2);
         let x = l.geometry(id).unwrap().loc.x - l.view_x();
@@ -166,9 +185,17 @@ mod tests {
             (80., 30.).into(),
             (1080., 730.).into(),
         ));
-        l.focus_direction(FocusDirection::Left, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Prev,
+            false,
+        );
         assert_eq!(l.view_x(), -104.);
-        l.focus_direction(FocusDirection::Right, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Next,
+            false,
+        );
         assert_eq!(l.view_x(), -104.);
         l.resize_focused(Resize::width_px(300));
         assert!(l.expand_column());
@@ -184,9 +211,17 @@ mod tests {
         let mut l = pair(CenterFocusedColumn::OnOverflow);
         assert_eq!(l.view_x(), -24.);
         l.resize_focused(Resize::width_px(600));
-        l.focus_direction(FocusDirection::Left, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Prev,
+            false,
+        );
         assert_eq!(l.view_x(), -316.);
-        l.focus_direction(FocusDirection::Right, false);
+        l.focus_member(
+            crate::layout::Selection::Column,
+            crate::layout::Step::Next,
+            false,
+        );
         assert_eq!(l.view_x(), 284.);
         l.resize_focused(Resize::width_px(1500));
         assert_eq!(l.view_x(), 584.);

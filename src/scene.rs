@@ -2033,7 +2033,6 @@ mod tests {
     }
     #[test]
     fn swapping_columns_keeps_screen_anchors_until_the_next_sample() {
-        use crate::layout::FocusDirection;
         let mut scene = Scene::default();
         scene.set_output(&output("DP-1"));
         let id = WindowId::from_raw(2);
@@ -2044,12 +2043,20 @@ mod tests {
             |s: &Scene| s.layout.geometry(id).unwrap().loc.x - s.view_x() + s.displacement(id).x;
         let original = x(&scene);
         let before = scene.before_reflow();
-        assert!(scene.layout.move_focused(FocusDirection::Left));
+        assert!(
+            scene
+                .layout
+                .move_focused(crate::layout::Selection::Column, crate::layout::Step::Prev)
+        );
         scene.after_reflow(before);
         assert_eq!(x(&scene), original);
         // Rejecting another move at the edge must not snap the first animation.
         let pending = scene.before_reflow();
-        assert!(!scene.layout.move_focused(FocusDirection::Left));
+        assert!(
+            !scene
+                .layout
+                .move_focused(crate::layout::Selection::Column, crate::layout::Step::Prev)
+        );
         scene.cancel_reflow(pending);
         assert_eq!(x(&scene), original);
         scene.advance(Instant::now() + Duration::from_secs(1));

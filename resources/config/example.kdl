@@ -134,40 +134,72 @@ windows {
 }
 
 keybinds {
-    // Set to #false to use only your own bindings. Mod is Super.
-    // defaults #true
-
-    // With defaults enabled, disable a single shortcut instead:
-    // Mod+Q unbind
+    defaults #true
 
     Mod+T spawn "foot"
     Mod+L spawn "loginctl" "lock-session"
     Mod+N spawn "sh" "-c" "xdg-open \"$HOME\""
-    // Mod+Ctrl+M quit
 
-    // Windows and columns
+    // Window: select and reorder rows or tabs within the current column.
+    Alt+Tab focus-window next wrap=#true repeat=#true cooldown-ms=100
+    Alt+Shift+Tab focus-window prev wrap=#true repeat=#true cooldown-ms=100
+    Mod+grave focus-window last
+    Mod+U focus-window urgent
+    Mod+Shift+Up move-window prev repeat=#true cooldown-ms=100
+    Mod+Shift+Down move-window next repeat=#true cooldown-ms=100
     Mod+F set-maximized toggle
     Mod+Shift+F set-fullscreen toggle
+    Mod+Shift+S set-window-height next
+    Mod+H tag toggle "transparent"
+    Mod+Q close-window
+
+    // Floating windows: physical directions, independent of tile order.
+    Mod+Space set-floating toggle
+    Mod+Tab focus-layer toggle
+    Mod+Alt+Tab focus-floating next
+    Mod+Alt+Left move-floating left repeat=#true
+    Mod+Alt+Right move-floating right repeat=#true
+    Mod+Alt+Up move-floating up repeat=#true
+    Mod+Alt+Down move-floating down repeat=#true
+
+    // Column
+    Mod+Left focus-column prev repeat=#true cooldown-ms=80
+    Mod+Right focus-column next repeat=#true cooldown-ms=80
+    Mod+Shift+Left move-column prev repeat=#true cooldown-ms=100
+    Mod+Shift+Right move-column next repeat=#true cooldown-ms=100
+    Mod+Ctrl+Left consume-or-expel prev repeat=#true cooldown-ms=100
+    Mod+Ctrl+Right consume-or-expel next repeat=#true cooldown-ms=100
     Mod+C center-column
     Mod+G set-column-display toggle
     Mod+S set-column-width next
-    Mod+Shift+S set-window-height next
-    Mod+H tag toggle "transparent"
+    Mod+E expand-column
+    Mod+Shift+E set-column-full-width toggle
 
-    // Move columns, windows and workspaces
-    Mod+Shift+Left move-column left repeat=#true cooldown-ms=100
-    Mod+Shift+Right move-column right repeat=#true cooldown-ms=100
-    Mod+Ctrl+Left consume-or-expel left repeat=#true cooldown-ms=100
-    Mod+Ctrl+Right consume-or-expel right repeat=#true cooldown-ms=100
-    Mod+Shift+Up move-window-to-workspace up repeat=#true cooldown-ms=240
-    Mod+Shift+Down move-window-to-workspace down repeat=#true cooldown-ms=240
-    Mod+Ctrl+Up move-workspace up repeat=#true cooldown-ms=100
-    Mod+Ctrl+Down move-workspace down repeat=#true cooldown-ms=100
+    // Workspace: reorder the workspace or transfer a selection to another one.
+    Mod+V set-overview toggle
+    Mod+Up focus-workspace prev repeat=#true cooldown-ms=120
+    Mod+Down focus-workspace next repeat=#true cooldown-ms=120
+    Mod+Ctrl+Up move-workspace prev repeat=#true cooldown-ms=100
+    Mod+Ctrl+Down move-workspace next repeat=#true cooldown-ms=100
+    Mod+Shift+Page_Up move-window-to-workspace prev repeat=#true cooldown-ms=240
+    Mod+Shift+Page_Down move-window-to-workspace next repeat=#true cooldown-ms=240
+    Mod+Ctrl+Page_Up move-column-to-workspace prev
+    Mod+Ctrl+Page_Down move-column-to-workspace next
+    Mod+1 focus-workspace 1
+    Mod+Shift+1 move-window-to-workspace 1
 
-    // Optional: cycle floating windows instead of toggling layers.
-    // Mod+Tab focus-floating next
+    // Output
+    Mod+Alt+Page_Up focus-output previous
+    Mod+Alt+Page_Down focus-output next
+    Mod+Alt+Shift+Page_Up move-window-to-output previous
+    Mod+Alt+Shift+Page_Down move-window-to-output next
+    Mod+Alt+Ctrl+Page_Up move-column-to-output previous
+    Mod+Alt+Ctrl+Page_Down move-column-to-output next
+    Mod+Alt+Ctrl+Shift+Page_Up move-workspace-to-output previous
+    Mod+Alt+Ctrl+Shift+Page_Down move-workspace-to-output next
 
-    // Volume and playback (WirePlumber and playerctl)
+    // Session and media. Use `Mod+Q unbind` instead of close-window to pass it through.
+    // Mod+Ctrl+M quit
     XF86AudioRaiseVolume spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "7%+"
     XF86AudioLowerVolume spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "7%-"
     XF86AudioMute spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"

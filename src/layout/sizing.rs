@@ -100,6 +100,21 @@ impl Width {
 }
 
 impl LayoutState {
+    pub(crate) fn accepts_resize(&self, change: Resize) -> bool {
+        if self.floating_active() {
+            return !matches!(change, Resize::FullWidth(_));
+        }
+        let ws = self.workspace();
+        let Some(col) = ws.columns.get(ws.focused_column) else {
+            return false;
+        };
+        match change {
+            Resize::FullWidth(enable) => enable.enabled() != Some(col.full_width),
+            Resize::WindowHeight(_) => col.display != super::ColumnDisplay::Tabbed,
+            Resize::ColumnWidth(_) => true,
+        }
+    }
+
     pub(crate) fn resize_focused(&mut self, change: Resize) -> bool {
         let (stack, options) = self.stack_and_options();
         let index = stack.workspace.focused_column;
@@ -336,7 +351,7 @@ impl Column {
             && self.set_height(area, Some(Width::Fixed(height)))
     }
 
-    fn arrange_heights(&mut self, area: Area) {
+    pub(super) fn arrange_heights(&mut self, area: Area) {
         // Configure each tab for the same space. Changing selection then needs
         // no size negotiation, and the normal stack keeps its sizing intent.
         if self.display == super::ColumnDisplay::Tabbed {
@@ -476,7 +491,7 @@ mod tests {
         for n in 1..=count {
             layout.insert_window(WindowId::from_raw(n), Limits::default());
             if n > 1 {
-                assert!(layout.consume_or_expel(false));
+                assert!(layout.consume_or_expel(crate::layout::Step::Prev));
             }
         }
         layout

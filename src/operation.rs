@@ -2,8 +2,8 @@ use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
     layout::{
-        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
-        WorkspaceTarget,
+        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, Step,
+        WorkspaceId, WorkspaceTarget,
     },
     state::Nagi,
     window::{Mode, TagAction, WindowId},
@@ -11,12 +11,14 @@ use crate::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FocusTarget {
-    Direction {
-        direction: FocusDirection,
+    Member {
+        selection: Selection,
+        step: Step,
         wrap: bool,
     },
     Window(WindowId),
-    Previous,
+    Last,
+    WorkspaceWrap(Step),
     Urgent,
     Workspace(WorkspaceTarget),
     WorkspaceId(WorkspaceId),
@@ -125,25 +127,24 @@ pub(crate) enum WindowMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ColumnOperation {
     SetDisplay(Option<ColumnDisplay>),
-    ConsumeOrExpel { right: bool },
-    Center,
+    ConsumeOrExpel(Step),
     Expand,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Operation {
     Focus(FocusTarget),
-    Move(FocusDirection),
+    Move(Selection, Step),
+    MoveFloating(FocusDirection),
     Transfer(Transfer),
-    ReorderWorkspace {
-        down: bool,
-    },
+    ReorderWorkspace(Step),
     SetWindowMode {
         mode: WindowMode,
         state: DesiredState,
     },
     Resize(Resize),
     Column(ColumnOperation),
+    CenterColumn,
     Tag(TagAction),
     Close(WindowTarget),
     SetOverview(DesiredState),
@@ -177,7 +178,15 @@ impl Operation {
         wrap: Option<bool>,
     ) -> Option<Self> {
         use FocusDirection::*;
-        if wrap.is_some() && !matches!((name, arg), ("focus-window", Some("up" | "down"))) {
+        let step = match arg {
+            Some("prev") => Some(Step::Prev),
+            Some("next") => Some(Step::Next),
+            _ => None,
+        };
+        if wrap.is_some()
+            && (step.is_none()
+                || !matches!(name, "focus-window" | "focus-column" | "focus-workspace"))
+        {
             return None;
         }
         if name == "tag" {
@@ -190,7 +199,7 @@ impl Operation {
             return Some(match name {
                 "close-window" => Self::Close(WindowTarget::Selected),
                 "quit" => Self::Quit,
-                "center-column" => Self::Column(ColumnOperation::Center),
+                "center-column" => Self::CenterColumn,
                 "expand-column" => Self::Column(ColumnOperation::Expand),
                 _ => return None,
             });
@@ -235,10 +244,12 @@ impl Operation {
                 Self::output(OutputTarget::parse(arg)?, object)
             }
             "focus-workspace" | "move-window-to-workspace" | "move-column-to-workspace" => {
-                let target = match arg {
-                    "up" => WorkspaceTarget::Up,
-                    "down" => WorkspaceTarget::Down,
-                    _ if !arg.starts_with('+') => WorkspaceTarget::Index(arg.parse().ok()?),
+                let target = match step {
+                    Some(step) if wrap == Some(true) => {
+                        return Some(Self::Focus(FocusTarget::WorkspaceWrap(step)));
+                    }
+                    Some(step) => WorkspaceTarget::Relative(step),
+                    None if !arg.starts_with('+') => WorkspaceTarget::Index(arg.parse().ok()?),
                     _ => return None,
                 };
                 if name == "focus-workspace" {
@@ -254,42 +265,26 @@ impl Operation {
                     })
                 }
             }
-            "focus-column" | "move-column" | "consume-or-expel" => {
-                let direction = match arg {
-                    "left" => Left,
-                    "right" => Right,
-                    _ => return None,
-                };
-                match name {
-                    "focus-column" => Self::Focus(FocusTarget::Direction {
-                        direction,
-                        wrap: false,
-                    }),
-                    "move-column" => Self::Move(direction),
-                    _ => Self::Column(ColumnOperation::ConsumeOrExpel {
-                        right: direction == Right,
-                    }),
-                }
-            }
-            "focus-window" => match arg {
-                "up" | "down" => Self::Focus(FocusTarget::Direction {
-                    direction: if arg == "up" { Up } else { Down },
-                    wrap: wrap.unwrap_or(false),
-                }),
-                "urgent" => Self::Focus(FocusTarget::Urgent),
-                "previous" => Self::Focus(FocusTarget::Previous),
-                _ => return None,
-            },
-            "move-workspace" => Self::ReorderWorkspace {
-                down: match arg {
-                    "up" => false,
-                    "down" => true,
-                    _ => return None,
+            "focus-window" if arg == "urgent" => Self::Focus(FocusTarget::Urgent),
+            "focus-window" if arg == "last" => Self::Focus(FocusTarget::Last),
+            "focus-window" | "focus-column" => Self::Focus(FocusTarget::Member {
+                selection: if name == "focus-window" {
+                    Selection::Window
+                } else {
+                    Selection::Column
                 },
-            },
-            "move-window" => Self::Move(match arg {
+                step: step?,
+                wrap: wrap.unwrap_or(false),
+            }),
+            "consume-or-expel" => Self::Column(ColumnOperation::ConsumeOrExpel(step?)),
+            "move-workspace" => Self::ReorderWorkspace(step?),
+            "move-window" => Self::Move(Selection::Window, step?),
+            "move-column" => Self::Move(Selection::Column, step?),
+            "move-floating" => Self::MoveFloating(match arg {
                 "up" => Up,
                 "down" => Down,
+                "left" => Left,
+                "right" => Right,
                 _ => return None,
             }),
             "set-column-width" => return size(arg, Resize::ColumnWidth),
@@ -320,9 +315,7 @@ fn size(arg: &str, axis: fn(ResizeChange) -> Resize) -> Option<Operation> {
 
 impl Nagi {
     fn resize_selection(&mut self, change: Resize) -> bool {
-        if self.scene.covering().is_some()
-            || (matches!(change, Resize::FullWidth(_)) && self.scene.layout.floating_active())
-        {
+        if self.scene.covering().is_some() || !self.scene.layout.accepts_resize(change) {
             return false;
         }
         let before = self.scene.before_reflow();
@@ -399,13 +392,10 @@ impl Nagi {
         target: WorkspaceTarget,
         selection: Option<Selection>,
     ) -> Outcome {
-        if matches!(target, WorkspaceTarget::Index(index) if index.get() == self.scene.layout.active_workspace_view().index)
-        {
-            return Outcome::Unchanged;
-        }
         if self.scene.exclusive_layer().is_none()
+            && let Some(apply) = self.scene.layout.plan_workspace(target, selection)
             && self.navigate_workspace(SERIAL_COUNTER.next_serial(), selection, |layout| {
-                layout.navigate_workspace(target, selection)
+                Some(apply(layout))
             })
         {
             return Outcome::Applied;
@@ -416,11 +406,7 @@ impl Nagi {
     // An index just past the last occupied slot may create a new workspace.
     fn workspace_failure(&self, target: WorkspaceTarget) -> Outcome {
         if let WorkspaceTarget::Index(index) = target
-            && !self
-                .scene
-                .layout
-                .workspaces()
-                .any(|ws| ws.index == index.get())
+            && index.get() > self.scene.layout.workspace_count()
         {
             Outcome::NotFound
         } else {
@@ -450,62 +436,38 @@ impl Nagi {
                 .windows
                 .oldest_urgent()
                 .is_some_and(|id| self.focus_window_by_id(id)),
-            Focus::Previous => self
+            Focus::Last => self
                 .scene
                 .windows
                 .previous_window(self.focused_window())
                 .is_some_and(|id| self.focus_window_by_id(id)),
-            Focus::Direction { direction, wrap } => self
-                .change_focus(SERIAL_COUNTER.next_serial(), |layout| {
-                    layout.focus_direction(direction, wrap).is_some()
-                }),
+            Focus::Member {
+                selection,
+                step,
+                wrap,
+            } => self.change_focus(SERIAL_COUNTER.next_serial(), |layout| {
+                layout.focus_member(selection, step, wrap).is_some()
+            }),
+            Focus::WorkspaceWrap(step) => {
+                // Cycle the published workspaces without creating another empty tail.
+                let layout = &self.scene.layout;
+                let current = layout.active_workspace_index();
+                let count = layout.workspace_count();
+                let Some(index) = step.adjacent(current, count, true) else {
+                    return Outcome::Unchanged;
+                };
+                return self.operate_workspace(
+                    WorkspaceTarget::Index((index + 1).try_into().unwrap()),
+                    None,
+                );
+            }
             Focus::Output(ref output) => return self.operate_output(output, None),
             Focus::WorkspaceId(id) => return self.activate_workspace(id),
             Focus::Workspace(target) => return self.operate_workspace(target, None),
         })
     }
 
-    fn edit_column(&mut self, column: ColumnOperation) -> bool {
-        use ColumnOperation as Column;
-        match column {
-            Column::SetDisplay(display) => {
-                if !self.scene.layout.set_column_display(display) {
-                    return false;
-                }
-                self.cancel_window_drag();
-                self.resize_layout(Some(self.scene.layout.active_column()));
-            }
-            Column::ConsumeOrExpel { right } => {
-                let layout = &mut self.scene.layout;
-                let split = layout.active_rows() > 1;
-                if !layout.consume_or_expel(right) {
-                    return false;
-                }
-                let current = layout.active_column();
-                self.resize_layout(Some(current));
-                if split {
-                    self.resize_layout(Some(if right { current - 1 } else { current + 1 }));
-                }
-            }
-            Column::Center => {
-                let view = self.scene.layout.view_x();
-                if !self.scene.layout.center_column() {
-                    return false;
-                }
-                self.scene.scroll_from(view);
-            }
-            Column::Expand => {
-                if !self.scene.layout.expand_column() {
-                    return false;
-                }
-                self.resize_layout(Some(self.scene.layout.active_column()));
-            }
-        }
-        true
-    }
-
     pub(crate) fn execute_operation(&mut self, action: &Operation) -> Outcome {
-        use ColumnOperation as Column;
         use Outcome::*;
         if !matches!(action, Operation::ReloadConfig)
             && (self.stopping || self.session_lock_active())
@@ -528,45 +490,70 @@ impl Nagi {
             }
         }
         let before = match *action {
-            Operation::Move(direction) => {
-                self.cancel_window_drag();
-                if self.scene.covering().is_some() {
+            Operation::Move(selection, step) => {
+                if self.scene.layout.floating_active() || self.scene.covering().is_some() {
                     return Unchanged;
                 }
+                let Some(target) = self.scene.layout.move_target(selection, step) else {
+                    return Unchanged;
+                };
+                let tabs = matches!(target, crate::layout::MoveTarget::Window { tabs: true, .. });
+                if tabs {
+                    self.scene.layout.apply_move(target);
+                    self.cancel_window_drag();
+                    self.desktop_changed();
+                    return Applied;
+                }
                 let before = self.scene.before_reflow();
-                if self.scene.layout.floating_active() {
-                    if !self.scene.layout.move_float(direction) {
-                        self.scene.cancel_reflow(before);
-                        return Unchanged;
-                    }
-                } else {
-                    if !self.scene.layout.move_focused(direction) {
-                        self.scene.cancel_reflow(before);
-                        return Unchanged;
-                    }
-                    if matches!(direction, FocusDirection::Up | FocusDirection::Down) {
-                        self.resize_layout(Some(self.scene.layout.active_column()));
-                    }
+                self.scene.layout.apply_move(target);
+                self.cancel_window_drag();
+                if matches!(target, crate::layout::MoveTarget::Window { .. }) {
+                    self.resize_layout(Some(self.scene.layout.active_column()));
                 }
                 before
             }
-            Operation::Column(column) => {
-                if !matches!(column, Column::SetDisplay(_)) {
-                    self.cancel_window_drag();
+            Operation::MoveFloating(direction) => {
+                if !self.scene.layout.floating_active() || self.scene.covering().is_some() {
+                    return Unchanged;
                 }
+                let Some(target) = self.scene.layout.float_move_target(direction) else {
+                    return Unchanged;
+                };
+                let before = self.scene.before_reflow();
+                self.scene.layout.move_float(target);
+                self.cancel_window_drag();
+                before
+            }
+            Operation::Column(column) => {
                 if self.scene.covering().is_some() || self.scene.layout.floating_active() {
                     return Unchanged;
                 }
-                let before = if matches!(column, Column::Center) {
-                    None
-                } else {
-                    self.scene.before_reflow()
+                let Some(edit) = self.scene.layout.column_edit(column) else {
+                    return Unchanged;
                 };
-                if !self.edit_column(column) {
+                let before = self.scene.before_reflow();
+                let Some((current, other)) = self.scene.layout.apply_column_edit(edit) else {
                     self.scene.cancel_reflow(before);
                     return Unchanged;
+                };
+                self.cancel_window_drag();
+                self.resize_layout(Some(current));
+                if let Some(other) = other {
+                    self.resize_layout(Some(other));
                 }
                 before
+            }
+            Operation::CenterColumn => {
+                if self.scene.covering().is_some() || self.scene.layout.floating_active() {
+                    return Unchanged;
+                }
+                let view = self.scene.layout.view_x();
+                if !self.scene.layout.center_column() {
+                    return Unchanged;
+                }
+                self.cancel_window_drag();
+                self.scene.scroll_from(view);
+                None
             }
             Operation::SetWindowMode { mode, state } => {
                 let Some(id) = self.scene.layout.focused_window() else {
@@ -661,8 +648,8 @@ impl Nagi {
             Operation::Transfer(Transfer::Workspace { ref output }) => {
                 return self.operate_output(output, Some(OutputItem::Workspace));
             }
-            Operation::ReorderWorkspace { down } => {
-                if !self.scene.layout.move_workspace(down) {
+            Operation::ReorderWorkspace(step) => {
+                if !self.scene.layout.move_workspace(step) {
                     return Unchanged;
                 }
                 self.desktop_changed();
@@ -681,6 +668,8 @@ impl Nagi {
 #[cfg(test)]
 mod tests {
     use super::Operation;
+    use crate::protocol::test_support::Server;
+    use smithay::backend::input::{ButtonState, InputTime, KeyState, Keycode};
 
     #[test]
     fn size_limits_distinguish_absolute_values_and_signed_deltas() {
@@ -695,6 +684,105 @@ mod tests {
             }
             assert!(!accepts("-2147483648"));
         }
+    }
+
+    #[test]
+    fn workspace_wrap_cycles_existing_slots_without_creating_another() {
+        let (mut server, mut app, _) = Server::new();
+        app.editor(&mut server);
+        let state = &mut server.nagi;
+        state.scene.layout.empty_above_first = true;
+        let focus = |state: &mut crate::Nagi, step| {
+            let op = Operation::parse("focus-workspace", Some(step), None, Some(true)).unwrap();
+            assert!(state.execute_operation(&op).applied());
+        };
+        let first = state.scene.layout.workspaces().next().unwrap().id;
+        let last = state.scene.layout.workspaces().last().unwrap().id;
+        assert_ne!(first, last);
+        focus(state, "next");
+        assert_eq!(state.scene.layout.active_workspace_id(), first);
+        focus(state, "prev");
+        assert_eq!(state.scene.layout.active_workspace_id(), last);
+    }
+
+    #[test]
+    fn ordered_moves_do_not_nudge_a_float_or_reorder_tiles_behind_it() {
+        let (mut server, mut app, _) = Server::new();
+        for _ in 0..3 {
+            app.editor(&mut server);
+        }
+        let state = &mut server.nagi;
+        let run = |state: &mut crate::Nagi, name, arg| {
+            state
+                .execute_operation(&Operation::parse(name, Some(arg), None, None).unwrap())
+                .applied()
+        };
+        assert!(!run(state, "move-floating", "left"));
+        assert!(run(state, "set-floating", "on"));
+        let floating = state.scene.layout.focused_window().unwrap();
+        let tiled_before: Vec<_> = state.scene.layout.stack().ids().collect();
+        let floating_before = state.scene.layout.geometry(floating).unwrap();
+        assert!(!run(state, "move-window", "prev"));
+        assert!(!run(state, "move-column", "prev"));
+        assert!(
+            state
+                .scene
+                .layout
+                .stack()
+                .ids()
+                .eq(tiled_before.iter().copied())
+        );
+        assert_eq!(state.scene.layout.geometry(floating), Some(floating_before));
+        assert!(run(state, "move-floating", "right") || run(state, "move-floating", "left"));
+        let floating_after = state.scene.layout.geometry(floating).unwrap();
+        assert_ne!(floating_after.loc.x, floating_before.loc.x);
+        assert!(
+            state
+                .scene
+                .layout
+                .stack()
+                .ids()
+                .eq(tiled_before.iter().copied())
+        );
+    }
+
+    #[test]
+    fn rejected_move_preserves_active_window_drag() {
+        let (mut server, mut app, _) = Server::new();
+        app.editor(&mut server);
+        let state = &mut server.nagi;
+        let now = InputTime::now();
+        let root = state.keyboard_root_surface().unwrap();
+        let point = state
+            .scene
+            .surface_mapping(&root)
+            .unwrap()
+            .global((90., 32.).into());
+        state.pointer_absolute(now, point);
+        state.process_keyboard_event(Keycode::from(133u32), KeyState::Pressed, now);
+        state.pointer_button(0x111, ButtonState::Pressed, now);
+        assert!(state.resizing());
+
+        for (command, arg) in [
+            ("move-window", "prev"),
+            ("move-column", "prev"),
+            ("consume-or-expel", "prev"),
+            ("move-floating", "left"),
+            ("set-column-display", "normal"),
+        ] {
+            let action = Operation::parse(command, Some(arg), None, None).unwrap();
+            assert!(!state.execute_operation(&action).applied());
+            assert!(state.resizing(), "{command} cancelled the grab");
+        }
+        let width = state.scene.layout.active_width();
+        state.pointer_absolute(now, (point.x + 20., point.y).into());
+        assert_ne!(state.scene.layout.active_width(), width);
+        let action = Operation::parse("set-column-display", Some("tabbed"), None, None).unwrap();
+        assert!(state.execute_operation(&action).applied());
+        assert!(!state.resizing());
+
+        state.pointer_button(0x111, ButtonState::Released, now);
+        state.process_keyboard_event(Keycode::from(133u32), KeyState::Released, now);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use super::nagi_control_v1::{self as control, NagiControlV1, Status};
 use crate::{
     layout::{
-        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
-        WorkspaceTarget,
+        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, Step,
+        WorkspaceId, WorkspaceTarget,
     },
     operation::{
         ColumnOperation, DesiredState, Destination, FocusTarget, Operation, Outcome, OutputTarget,
@@ -31,31 +31,30 @@ fn control_focus(
     use control::FocusTarget::*;
     let target = target.into_result().ok()?;
     let identifier = identifier.as_deref();
+    let member = |selection, step, wrap| FocusTarget::Member {
+        selection,
+        step,
+        wrap,
+    };
     let operation = match target {
-        Up | UpWrap if identifier.is_none() => FocusTarget::Direction {
-            direction: FocusDirection::Up,
-            wrap: matches!(target, UpWrap),
-        },
-        Down | DownWrap if identifier.is_none() => FocusTarget::Direction {
-            direction: FocusDirection::Down,
-            wrap: matches!(target, DownWrap),
-        },
-        Left if identifier.is_none() => FocusTarget::Direction {
-            direction: FocusDirection::Left,
-            wrap: false,
-        },
-        Right if identifier.is_none() => FocusTarget::Direction {
-            direction: FocusDirection::Right,
-            wrap: false,
-        },
-        Urgent if identifier.is_none() => FocusTarget::Urgent,
-        Previous if identifier.is_none() => FocusTarget::Previous,
-        Layer if identifier.is_none() => FocusTarget::Layer,
-        Floating if identifier.is_none() => FocusTarget::Floating,
         Toplevel => FocusTarget::Window(control_window_id(identifier?)?),
         Workspace => FocusTarget::WorkspaceId(WorkspaceId(control_id(identifier?)?)),
         Output => FocusTarget::Output(OutputTarget::connector(identifier?)?),
-        _ => return None,
+        _ if identifier.is_some() => return None,
+        WindowPrev => member(Selection::Window, Step::Prev, false),
+        WindowPrevWrap => member(Selection::Window, Step::Prev, true),
+        WindowNext => member(Selection::Window, Step::Next, false),
+        WindowNextWrap => member(Selection::Window, Step::Next, true),
+        ColumnPrev => member(Selection::Column, Step::Prev, false),
+        ColumnPrevWrap => member(Selection::Column, Step::Prev, true),
+        ColumnNext => member(Selection::Column, Step::Next, false),
+        ColumnNextWrap => member(Selection::Column, Step::Next, true),
+        WorkspacePrevWrap => FocusTarget::WorkspaceWrap(Step::Prev),
+        WorkspaceNextWrap => FocusTarget::WorkspaceWrap(Step::Next),
+        Urgent => FocusTarget::Urgent,
+        Last => FocusTarget::Last,
+        Layer => FocusTarget::Layer,
+        Floating => FocusTarget::Floating,
     };
     Some(Operation::Focus(operation))
 }
@@ -190,6 +189,12 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
         _: &mut DataInit<'_, Self>,
     ) {
         use control::{Direction, Request};
+        let step_of = |step: WEnum<control::Step>| {
+            step.into_result().ok().map(|s| match s {
+                control::Step::Prev => Step::Prev,
+                control::Step::Next => Step::Next,
+            })
+        };
         let (serial, action) = match request {
             Request::Focus {
                 serial,
@@ -206,10 +211,30 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                     },
                 ),
             ),
-            Request::MoveSelection { serial, direction } => (
+            Request::MoveSelection {
+                serial,
+                selection,
+                step,
+            } => (
+                serial,
+                selection
+                    .into_result()
+                    .ok()
+                    .zip(step_of(step))
+                    .map(|(selection, step)| {
+                        Operation::Move(
+                            match selection {
+                                control::Selection::Window => Selection::Window,
+                                control::Selection::Column => Selection::Column,
+                            },
+                            step,
+                        )
+                    }),
+            ),
+            Request::MoveFloating { serial, direction } => (
                 serial,
                 direction.into_result().ok().map(|direction| {
-                    Operation::Move(match direction {
+                    Operation::MoveFloating(match direction {
                         Direction::Up => FocusDirection::Up,
                         Direction::Down => FocusDirection::Down,
                         Direction::Left => FocusDirection::Left,
@@ -217,17 +242,11 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                     })
                 }),
             ),
-            Request::ConsumeOrExpel { serial, direction } => (
+            Request::ConsumeOrExpel { serial, step } => (
                 serial,
-                direction.into_result().ok().map(|d| {
-                    Operation::Column(ColumnOperation::ConsumeOrExpel {
-                        right: d == control::HorizontalDirection::Right,
-                    })
-                }),
+                step_of(step).map(|step| Operation::Column(ColumnOperation::ConsumeOrExpel(step))),
             ),
-            Request::CenterColumn { serial } => {
-                (serial, Some(Operation::Column(ColumnOperation::Center)))
-            }
+            Request::CenterColumn { serial } => (serial, Some(Operation::CenterColumn)),
             Request::ExpandColumn { serial } => {
                 (serial, Some(Operation::Column(ColumnOperation::Expand)))
             }
@@ -257,30 +276,17 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                 operation,
                 name,
             } => (serial, control_tag(operation, name)),
-            Request::MoveWorkspace { serial, direction } => (
-                serial,
-                direction
-                    .into_result()
-                    .ok()
-                    .map(|d| Operation::ReorderWorkspace {
-                        down: d == control::VerticalDirection::Down,
-                    }),
-            ),
+            Request::MoveWorkspace { serial, step } => {
+                (serial, step_of(step).map(Operation::ReorderWorkspace))
+            }
             Request::WorkspaceRelative {
                 serial,
-                direction,
+                step,
                 transfer,
             } => (
                 serial,
-                direction.into_result().ok().and_then(|d| {
-                    control_workspace(
-                        match d {
-                            control::VerticalDirection::Up => WorkspaceTarget::Up,
-                            control::VerticalDirection::Down => WorkspaceTarget::Down,
-                        },
-                        transfer,
-                    )
-                }),
+                step_of(step)
+                    .and_then(|step| control_workspace(WorkspaceTarget::Relative(step), transfer)),
             ),
             Request::WorkspaceIndex {
                 serial,

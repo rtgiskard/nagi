@@ -363,7 +363,7 @@ mod tests {
         let mut l = pair();
         let id = WindowId::from_raw;
         let top = l.workspace().id;
-        assert!(l.switch_workspace(WorkspaceTarget::Down, None));
+        assert!(l.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Next), None));
         l.insert_window(id(3), Limits::default());
         l.set_viewport((1440., 900.).into());
         let preview = |l: &LayoutState| {
@@ -395,9 +395,9 @@ mod tests {
         let mut l = pair();
         let id = WindowId::from_raw;
         let top = l.workspace().id;
-        assert!(l.consume_or_expel(false));
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
         assert!(l.switch_workspace(
-            WorkspaceTarget::Down,
+            WorkspaceTarget::Relative(crate::layout::Step::Next),
             Some(crate::layout::Selection::Window)
         ));
         let front = |l: &LayoutState| {
@@ -446,7 +446,7 @@ mod tests {
         let mut l = pair();
         let id = WindowId::from_raw;
         let top = l.workspace().id;
-        assert!(l.switch_workspace(WorkspaceTarget::Down, None));
+        assert!(l.switch_workspace(WorkspaceTarget::Relative(crate::layout::Step::Next), None));
         l.insert_window(id(3), Limits::default());
         let bottom = l.workspace().id;
         let gap = DropTarget::Between(top, bottom);

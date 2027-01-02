@@ -1197,7 +1197,7 @@ mod tests {
     #[test]
     fn metadata_rules_update_hidden_windows_without_reapplying_opening_size() {
         use crate::{
-            layout::{Resize, WorkspaceTarget},
+            layout::{Resize, Step, WorkspaceTarget},
             protocol::test_support::Server,
         };
         use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -1235,7 +1235,7 @@ mod tests {
                 .nagi
                 .scene
                 .layout
-                .switch_workspace(WorkspaceTarget::Down, None)
+                .switch_workspace(WorkspaceTarget::Relative(Step::Next), None)
         );
         top.set_title("normal".into());
         peer.sync(&mut server);
@@ -1248,7 +1248,7 @@ mod tests {
                 .nagi
                 .scene
                 .layout
-                .switch_workspace(WorkspaceTarget::Up, None)
+                .switch_workspace(WorkspaceTarget::Relative(Step::Prev), None)
         );
         top.set_title("wide".into());
         peer.sync(&mut server);

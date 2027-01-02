@@ -121,9 +121,9 @@ mod tests {
         app.bind::<WlSeat>().get_keyboard(&app.queue.handle(), ());
         app.editor(&mut server);
         for (settings, forwarded) in [
-            ("Mod+Left focus-column right; defaults #false", Some(106)),
+            ("Mod+Left focus-column next; defaults #false", Some(106)),
             ("defaults #true; Mod+Left unbind", Some(105)),
-            ("defaults #false; Mod+Right focus-column left", Some(105)),
+            ("defaults #false; Mod+Right focus-column prev", Some(105)),
             ("", None),
         ] {
             let config = config::Config::for_test(&format!("keybinds {{ {settings}\n}}"));
@@ -285,7 +285,7 @@ mod tests {
         assert_ne!(first, second);
         server.nagi.scene.layout.toggle_floating();
         assert!(server.nagi.scene.layout.switch_workspace(
-            crate::layout::WorkspaceTarget::Down,
+            crate::layout::WorkspaceTarget::Relative(crate::layout::Step::Next),
             Some(Selection::Window)
         ));
 

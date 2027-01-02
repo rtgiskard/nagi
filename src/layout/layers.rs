@@ -96,13 +96,18 @@ impl LayoutState {
         self.reflow_after_removal(index, empty)
     }
 
-    pub(crate) fn move_float(&mut self, direction: FocusDirection) -> bool {
-        let work_area = self.work_area();
-        self.workspace_mut()
+    pub(crate) fn float_move_target(
+        &self,
+        direction: FocusDirection,
+    ) -> Option<smithay::utils::Point<f64, Logical>> {
+        self.workspace()
             .floating
-            .last_mut()
-            .unwrap()
-            .move_by(direction, work_area)
+            .last()?
+            .move_target(direction, self.work_area())
+    }
+
+    pub(crate) fn move_float(&mut self, target: smithay::utils::Point<f64, Logical>) {
+        self.workspace_mut().floating.last_mut().unwrap().rect.loc = target;
     }
 
     pub(crate) fn resize_float(&mut self, change: Resize) -> bool {
@@ -120,10 +125,8 @@ impl LayoutState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{
-        Selection,
-        WorkspaceTarget::{Down, Up},
-    };
+    use crate::layout::Step::{Next, Prev};
+    use crate::layout::{Selection, WorkspaceTarget::Relative};
 
     #[test]
     fn detach_reflows_siblings_and_floating_focus_survives_workspace_changes() {
@@ -133,23 +136,23 @@ mod tests {
         for i in 1..=2 {
             l.insert_window(id(i), Limits::default());
         }
-        l.consume_or_expel(false);
+        l.consume_or_expel(crate::layout::Step::Prev);
         l.toggle_floating();
         assert_eq!(l.focused_window(), Some(id(2)));
         assert_eq!(l.geometry(id(1)).unwrap().size.h, 752.);
-        assert!(l.move_float(FocusDirection::Left));
+        l.move_float(l.float_move_target(FocusDirection::Left).unwrap());
         let rect = l.geometry(id(2)).unwrap();
         assert!(l.switch_layer());
         assert_eq!(l.focused_window(), Some(id(1)));
         assert!(l.focus_window(id(2)));
-        assert!(!l.switch_workspace(Down, Some(Selection::Column)));
-        assert!(l.switch_workspace(Down, Some(Selection::Window)));
+        assert!(!l.switch_workspace(Relative(Next), Some(Selection::Column)));
+        assert!(l.switch_workspace(Relative(Next), Some(Selection::Window)));
         assert_eq!(l.geometry(id(2)), Some(rect));
         let source = l.active_workspace_id();
-        assert!(l.switch_workspace(Down, Some(Selection::Window)));
+        assert!(l.switch_workspace(Relative(Next), Some(Selection::Window)));
         assert_ne!(l.active_workspace_id(), source);
         assert_eq!(l.geometry(id(2)), Some(rect));
-        assert!(l.switch_workspace(Up, None));
+        assert!(l.switch_workspace(Relative(Prev), None));
         assert_eq!(l.focused_window(), Some(id(1)));
         l.update_limits(
             id(2),
@@ -158,7 +161,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(l.switch_workspace(Down, None));
+        assert!(l.switch_workspace(Relative(Next), None));
         assert_eq!(l.geometry(id(2)).unwrap().size.w, 700.);
         l.toggle_floating();
         assert!(!l.floating_active());
@@ -171,7 +174,7 @@ mod tests {
         let mut l = LayoutState::default();
         l.set_viewport((1200., 800.).into());
         l.insert_window(id(1), Limits::default());
-        l.switch_workspace(Down, None);
+        l.switch_workspace(Relative(Next), None);
         l.insert_window(id(2), Limits::default());
         l.insert_floating(id(3), Limits::default(), (320., 240.).into(), id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
@@ -183,7 +186,7 @@ mod tests {
         l.bind_output(crate::output::OutputId("DP-2".into()));
         assert!(l.is_floating(id(3)));
         l.bind_output(first);
-        l.switch_workspace(Up, None);
+        l.switch_workspace(Relative(Prev), None);
         assert_eq!(l.focused_window(), Some(id(3)));
         assert_eq!(l.geometry(id(3)).unwrap().loc, (440., 280.).into());
         l.remove_window(id(3));
@@ -212,8 +215,8 @@ mod tests {
         l.switch_layer();
         l.remove_window(id(1));
         assert_eq!(l.focused_window(), Some(id(2)));
-        l.switch_workspace(Down, None);
+        l.switch_workspace(Relative(Next), None);
         l.remove_window(id(2));
-        assert!(!l.switch_workspace(Up, None));
+        assert!(!l.switch_workspace(Relative(Prev), None));
     }
 }

@@ -669,7 +669,7 @@ fn shell_workspace_object_survives_reorder() {
         if i == 1 {
             assert!(
                 nagi.execute_operation(&Operation::Focus(FocusTarget::Workspace(
-                    WorkspaceTarget::Down
+                    WorkspaceTarget::Relative(crate::layout::Step::Next)
                 )))
                 .applied()
             );
@@ -681,7 +681,7 @@ fn shell_workspace_object_survives_reorder() {
         assert!(session.sync(&mut nagi).contains(&Event::Enter(i, i)));
     }
     assert!(
-        nagi.execute_operation(&Operation::ReorderWorkspace { down: false })
+        nagi.execute_operation(&Operation::ReorderWorkspace(crate::layout::Step::Prev))
             .applied()
     );
     let reordered = session.sync(&mut nagi);
@@ -730,7 +730,9 @@ fn shell_workspace_object_survives_reorder() {
     assert!(
         nagi.execute_operation(&Operation::Transfer(Transfer::Selection {
             selection: crate::layout::Selection::Window,
-            destination: Destination::Workspace(WorkspaceTarget::Down)
+            destination: Destination::Workspace(WorkspaceTarget::Relative(
+                crate::layout::Step::Next
+            ))
         }))
         .applied()
     );
@@ -1200,7 +1202,7 @@ fn focus_rejects_identifiers_for_symbolic_targets() {
     let queue = session.queue.handle();
     let shell = session.peer.shell.as_ref().unwrap().clone();
     let control = shell.control(&queue, ());
-    control.focus(1, control::FocusTarget::Up, Some("1".into()));
+    control.focus(1, control::FocusTarget::WindowPrev, Some("1".into()));
     assert_eq!(
         session.sync(&mut nagi),
         [Event::Result(1, Status::Rejected)]
@@ -1232,7 +1234,7 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     control.close(16, Some("+1".into()));
     control.close(17, Some("0".into()));
     control.close(18, Some("1".into()));
-    control.focus(19, control::FocusTarget::Previous, None);
+    control.focus(19, control::FocusTarget::Last, None);
     control.set_mode(20, control::Mode::Maximized, control::State::Toggle);
     control.resize(
         21,
@@ -1262,30 +1264,31 @@ fn shell_control_reports_each_request_and_ends_with_subscription() {
     control
         .send_request(control::Request::WorkspaceRelative {
             serial: 29,
-            direction: WEnum::Unknown(99),
+            step: WEnum::Unknown(99),
             transfer: WEnum::Value(Transfer::Window),
         })
         .unwrap();
     control.workspace_index(30, 0, Transfer::Column);
-    control.workspace_relative(31, control::VerticalDirection::Down, Transfer::Window);
+    control.workspace_relative(31, control::Step::Next, Transfer::Window);
     control
         .send_request(control::Request::ConsumeOrExpel {
             serial: 32,
-            direction: WEnum::Unknown(99),
+            step: WEnum::Unknown(99),
         })
         .unwrap();
     control
         .send_request(control::Request::MoveWorkspace {
             serial: 33,
-            direction: WEnum::Unknown(99),
+            step: WEnum::Unknown(99),
         })
         .unwrap();
-    control.move_selection(34, control::Direction::Up);
+    control.move_selection(34, control::Selection::Window, control::Step::Prev);
     control.set_column_display(35, control::ColumnDisplay::Tabbed);
     control
         .send_request(control::Request::MoveSelection {
             serial: 36,
-            direction: WEnum::Unknown(99),
+            selection: WEnum::Value(control::Selection::Column),
+            step: WEnum::Unknown(99),
         })
         .unwrap();
     assert_eq!(

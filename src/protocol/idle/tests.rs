@@ -114,7 +114,7 @@ fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
     assert!(replies.lock().unwrap().is_empty());
     // Last drawn frame still contains the editor. Membership follows the
     // workspace immediately, including when we switch back without drawing.
-    for direction in ["down", "up"] {
+    for direction in ["next", "prev"] {
         let state = &mut server.nagi;
         assert!(
             state
@@ -133,7 +133,7 @@ fn visible_inhibitors_block_timeout_until_the_last_owner_leaves() {
         state.refresh_idle_inhibition();
         server.dispatch_zero();
         app.sync(&mut server);
-        if direction == "down" {
+        if direction == "next" {
             assert!(matches!(&replies.lock().unwrap()[..], [Event::Idled]));
             server.nagi.idle_activity();
             app.sync(&mut server);

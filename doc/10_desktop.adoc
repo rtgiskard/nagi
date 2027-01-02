@@ -194,9 +194,9 @@ report `applied: false`.
 [cols="2,3,4",options="header"]
 |===
 |Binding |Action |Effect
-|Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
-|Super+Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
-|Alt+Tab |`focus-window down --wrap` |Select the next row, wrapping to the top.
+|Super+Left / Right |`focus-column prev`, `focus-column next` |Restore the adjacent column's selection.
+|Super+Up / Down |`focus-workspace prev`, `focus-workspace next` |Switch workspaces.
+|Alt+Tab |`focus-window next --wrap` |Select the next row, wrapping to the top.
 |Super+Q |`close-window` |Request close.
 |Super+V |`set-overview toggle` |Open or close the <<overview,overview>>.
 |Super+Space |`set-floating toggle` |Detach the selected window or return it to a new column.
@@ -285,8 +285,8 @@ By default, dialogs with a mapped parent float on the parent's workspace,
 and fixed-height windows also open floating. See
 link:12_configuration.adoc#window-opening[opening rules] for overrides.
 Floating windows stay above the scrolling strip. Click to raise one, or use
-`focus-floating next`. With a floating window selected, `move-column left` or
-`move-column right` moves it by 48 logical pixels. The width and height controls resize it relative
+`focus-floating next`. With a floating window selected, `move-floating left`, `move-floating right`,
+`move-floating up` or `move-floating down` moves it by 48 logical pixels. The width and height controls resize it relative
 to the usable area. Move it between workspaces as a window, not as a column.
 
 For floating, fullscreen, maximization and full column width, use `on` or
@@ -307,36 +307,43 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 [cols="2,3",options="header"]
 |===
 |Action |Effect
-|`focus-window up`, `focus-window down` |Select the adjacent row without wrapping.
-|`focus-window up --wrap` |Select the previous row, wrapping to the bottom. In KDL use `wrap=#true` instead of `--wrap`.
-|`focus-floating next` |Focus the floating layer or cycle through its windows.
-|`move-window up`, `move-window down` |Swap the selected row with its neighbor, or move a floating window vertically by up to 48 logical pixels.
+|`focus-window prev`, `focus-window next` |Select the adjacent row without wrapping.
+|`focus-column prev`, `focus-column next` |Restore the neighboring column’s selection.
+|`focus-workspace prev`, `focus-workspace next` |Switch to the neighboring workspace.
+|`move-window prev`, `move-window next` |Swap the selected row with its neighbor.
+|`move-floating left`, `move-floating right`, `move-floating up`, `move-floating down` |Move a floating window by up to 48 logical pixels.
 |`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
 |`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
-|`move-column left`, `move-column right` |Move the entire column.
-|`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column or split the selected row into its own column.
-|`move-workspace up`, `move-workspace down` |Swap the active workspace with an occupied neighbor.
+|`move-column prev`, `move-column next` |Move the entire column.
+|`consume-or-expel prev`, `consume-or-expel next` |Join the adjacent column or split the selected row into its own column.
+|`move-workspace prev`, `move-workspace next` |Swap the active workspace with an occupied neighbor.
 |`set-column-width SIZE`, `set-window-height SIZE` |Use a size, a signed change or a preset (`next` or `previous`). Use `reset` for automatic row height.
 |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
 |`expand-column` |Fill space left by fully visible columns.
 |`center-column` |Center the current column without resizing it.
 |`set-maximized toggle`, `set-fullscreen toggle` |Toggle maximization or fullscreen for the selected window.
 |`tag clear` |Remove all its labels.
-|`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces and outputs.
+|`focus-window last` |Switch back to the most recently focused window, even across workspaces and outputs.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
-|`move-window-to-workspace INDEX` |Move the selected row or floating window and follow it.
-|`move-column-to-workspace INDEX` |Move the entire column and follow it.
+|`move-window-to-workspace prev\|next\|INDEX` |Move the selected row or floating window and follow it.
+|`move-column-to-workspace prev\|next\|INDEX` |Move the entire column and follow it.
 |===
+
+Only sequential focus accepts `--wrap` (`wrap=#true` in KDL). At an edge,
+focus continues from the opposite end of the column, strip or published
+workspace list. Wrapped navigation never creates an empty workspace.
+Moves do not wrap: the selection follows the reordered item. Use
+`move-floating` for physical motion, not `move-window` or `move-column`.
 
 === Tabs and focus history
 
-In a tabbed column, use `focus-window up` or `focus-window down` to select a
+In a tabbed column, use `focus-window prev` or `focus-window next` to select a
 tab, or focus a window by ID. Other columns keep their own selection. Height
 changes are disabled until you return to `normal`, which restores the row
 sizes. Moving a column preserves its display mode.
 
 Only windows that held keyboard focus and are still mapped count toward
-`focus-window previous`. From an empty workspace, it returns to the last
+`focus-window last`. From an empty workspace, it returns to the last
 focused window.
 
 [[window-tags]]
@@ -362,7 +369,7 @@ nagi does not fill gaps. Leaving an empty workspace removes it.
 
 By default, index 1 is always empty. On an
 empty desktop it is the only workspace. When you open a window there, its
-workspace becomes number 2. Use `focus-workspace up` from 2 to return to
+workspace becomes number 2. Use `focus-workspace prev` from 2 to return to
 the empty slot. Reordering skips this slot, but you can move a window or
 column into it to split a workspace or move it ahead of another one.
 

@@ -710,9 +710,9 @@ release Super+V to applications and customize row and column navigation:
 keybinds {
     Super+v unbind
     Super+o set-overview toggle
-    Alt+Tab focus-window down wrap=#true repeat=#true cooldown-ms=100
-    Mod+WheelScrollUp focus-column left cooldown-ms=80
-    Mod+WheelScrollDown focus-column right cooldown-ms=80
+    Alt+Tab focus-window next wrap=#true repeat=#true cooldown-ms=100
+    Mod+WheelScrollUp focus-column prev cooldown-ms=80
+    Mod+WheelScrollDown focus-column next cooldown-ms=80
 }
 ----
 

@@ -613,7 +613,7 @@ mod tests {
                 .execute_operation(
                     &crate::operation::Operation::parse(
                         "focus-workspace",
-                        Some("down"),
+                        Some("next"),
                         None,
                         None
                     )

@@ -207,7 +207,7 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
     frame.capture();
     peer.sync(&mut server);
     let workspace = |arg| Operation::parse("focus-workspace", Some(arg), None, None).unwrap();
-    assert!(server.nagi.execute_operation(&workspace("down")).applied());
+    assert!(server.nagi.execute_operation(&workspace("next")).applied());
     server.settle_motion();
     server.nagi.scene.sync_outputs();
     assert_eq!(
@@ -246,7 +246,7 @@ fn pending_window_copy_paces_a_parked_window_and_rejects_a_stale_target_on_move(
     replacement.attach_buffer(&peer.buffer());
     replacement.capture();
     peer.sync(&mut server);
-    assert!(server.nagi.execute_operation(&workspace("up")).applied());
+    assert!(server.nagi.execute_operation(&workspace("prev")).applied());
     let second = Output::new("DP-2".into(), server.output.physical_properties());
     second.change_current_state(
         server.output.current_mode(),

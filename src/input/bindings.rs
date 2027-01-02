@@ -2,7 +2,7 @@ use smithay::input::keyboard::{ModifiersState, keysyms};
 
 use super::{Binding, BindingAction, Chord, Key, Keybinds};
 use crate::{
-    layout::{FocusDirection, WorkspaceTarget},
+    layout::{Selection, Step, WorkspaceTarget},
     operation::{DesiredState, FocusTarget, Operation, WindowMode, WindowTarget},
 };
 use std::time::Duration;
@@ -31,15 +31,18 @@ impl Keybinds {
             alt: true,
             ..Default::default()
         };
-        let column = |direction| {
-            Operation::Focus(FocusTarget::Direction {
-                direction,
+        let column = |step| {
+            Operation::Focus(FocusTarget::Member {
+                selection: Selection::Column,
+                step,
                 wrap: false,
             })
         };
-        let workspace = |target| Operation::Focus(FocusTarget::Workspace(target));
-        let next_row = Operation::Focus(FocusTarget::Direction {
-            direction: FocusDirection::Down,
+        let workspace =
+            |step| Operation::Focus(FocusTarget::Workspace(WorkspaceTarget::Relative(step)));
+        let next_row = Operation::Focus(FocusTarget::Member {
+            selection: Selection::Window,
+            step: Step::Next,
             wrap: true,
         });
         let floating = Operation::SetWindowMode {
@@ -52,10 +55,10 @@ impl Keybinds {
 
         // Modifier, key, action, optional repeat interval in milliseconds.
         for (mods, key, action, interval) in [
-            (logo, KEY_Left, column(FocusDirection::Left), Some(80)),
-            (logo, KEY_Right, column(FocusDirection::Right), Some(80)),
-            (logo, KEY_Up, workspace(WorkspaceTarget::Up), Some(120)),
-            (logo, KEY_Down, workspace(WorkspaceTarget::Down), Some(120)),
+            (logo, KEY_Left, column(Step::Prev), Some(80)),
+            (logo, KEY_Right, column(Step::Next), Some(80)),
+            (logo, KEY_Up, workspace(Step::Prev), Some(120)),
+            (logo, KEY_Down, workspace(Step::Next), Some(120)),
             (alt, KEY_Tab, next_row, Some(100)),
             (logo, KEY_q, close, None),
             (logo, KEY_space, floating, None),
@@ -97,8 +100,9 @@ mod tests {
             num_lock: true,
             ..Default::default()
         };
-        let focus = Some(Operation::Focus(FocusTarget::Direction {
-            direction: FocusDirection::Left,
+        let focus = Some(Operation::Focus(FocusTarget::Member {
+            selection: Selection::Column,
+            step: Step::Prev,
             wrap: false,
         }));
         assert_eq!(action(&mods, KEY_Left), None);

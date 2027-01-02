@@ -1,7 +1,9 @@
 use super::wayland::Client;
 use crate::{
     Result,
-    layout::{ColumnDisplay, FocusDirection, Resize, ResizeChange, Selection, WorkspaceTarget},
+    layout::{
+        ColumnDisplay, FocusDirection, Resize, ResizeChange, Selection, Step, WorkspaceTarget,
+    },
     operation::{
         ColumnOperation, DesiredState, Destination, FocusTarget, Operation, OutputTarget, Transfer,
         WindowMode, WindowTarget,
@@ -39,6 +41,12 @@ fn request(action: Operation) -> Option<Request<'static>> {
         mode: WEnum::Value(mode),
         state: state(enabled),
     };
+    let wire_step = |step| {
+        WEnum::Value(match step {
+            Step::Prev => control::Step::Prev,
+            Step::Next => control::Step::Next,
+        })
+    };
     let workspace = |target, transfer| {
         let transfer = WEnum::Value(transfer);
         Some(match target {
@@ -47,13 +55,9 @@ fn request(action: Operation) -> Option<Request<'static>> {
                 index: u32::try_from(i.get()).ok()?,
                 transfer,
             },
-            relative => Request::WorkspaceRelative {
+            WorkspaceTarget::Relative(step) => Request::WorkspaceRelative {
                 serial,
-                direction: WEnum::Value(if relative == WorkspaceTarget::Up {
-                    control::VerticalDirection::Up
-                } else {
-                    control::VerticalDirection::Down
-                }),
+                step: wire_step(step),
                 transfer,
             },
         })
@@ -85,22 +89,27 @@ fn request(action: Operation) -> Option<Request<'static>> {
         }
     };
     Some(match action {
-        Operation::Focus(FocusTarget::Direction { direction, wrap }) => focus(
-            match (direction, wrap) {
-                (FocusDirection::Up, false) => control::FocusTarget::Up,
-                (FocusDirection::Down, false) => control::FocusTarget::Down,
-                (FocusDirection::Up, true) => control::FocusTarget::UpWrap,
-                (FocusDirection::Down, true) => control::FocusTarget::DownWrap,
-                (FocusDirection::Left, false) => control::FocusTarget::Left,
-                (FocusDirection::Right, false) => control::FocusTarget::Right,
-                _ => return None,
+        Operation::Focus(FocusTarget::Member {
+            selection,
+            step,
+            wrap,
+        }) => focus(
+            match (selection, step, wrap) {
+                (Selection::Window, Step::Prev, false) => control::FocusTarget::WindowPrev,
+                (Selection::Window, Step::Prev, true) => control::FocusTarget::WindowPrevWrap,
+                (Selection::Window, Step::Next, false) => control::FocusTarget::WindowNext,
+                (Selection::Window, Step::Next, true) => control::FocusTarget::WindowNextWrap,
+                (Selection::Column, Step::Prev, false) => control::FocusTarget::ColumnPrev,
+                (Selection::Column, Step::Prev, true) => control::FocusTarget::ColumnPrevWrap,
+                (Selection::Column, Step::Next, false) => control::FocusTarget::ColumnNext,
+                (Selection::Column, Step::Next, true) => control::FocusTarget::ColumnNextWrap,
             },
             None,
         ),
         Operation::Focus(FocusTarget::Window(id)) => {
             focus(control::FocusTarget::Toplevel, Some(id.to_string()))
         }
-        Operation::Focus(FocusTarget::Previous) => focus(control::FocusTarget::Previous, None),
+        Operation::Focus(FocusTarget::Last) => focus(control::FocusTarget::Last, None),
         Operation::Focus(FocusTarget::Urgent) => focus(control::FocusTarget::Urgent, None),
         Operation::Focus(FocusTarget::Layer) => focus(control::FocusTarget::Layer, None),
         Operation::Focus(FocusTarget::Floating) => focus(control::FocusTarget::Floating, None),
@@ -110,6 +119,13 @@ fn request(action: Operation) -> Option<Request<'static>> {
         Operation::Focus(FocusTarget::Workspace(target)) => {
             workspace(target, control::Transfer::Focus)?
         }
+        Operation::Focus(FocusTarget::WorkspaceWrap(step)) => focus(
+            match step {
+                Step::Prev => control::FocusTarget::WorkspacePrevWrap,
+                Step::Next => control::FocusTarget::WorkspaceNextWrap,
+            },
+            None,
+        ),
         Operation::Focus(FocusTarget::Output(OutputTarget::Connector(name))) => {
             focus(control::FocusTarget::Output, Some(name.to_string()))
         }
@@ -124,7 +140,15 @@ fn request(action: Operation) -> Option<Request<'static>> {
             serial,
             identifier: Some(id.to_string()),
         },
-        Operation::Move(direction) => Request::MoveSelection {
+        Operation::Move(selection, step) => Request::MoveSelection {
+            serial,
+            selection: WEnum::Value(match selection {
+                Selection::Window => control::Selection::Window,
+                Selection::Column => control::Selection::Column,
+            }),
+            step: wire_step(step),
+        },
+        Operation::MoveFloating(direction) => Request::MoveFloating {
             serial,
             direction: WEnum::Value(match direction {
                 FocusDirection::Up => Direction::Up,
@@ -133,15 +157,11 @@ fn request(action: Operation) -> Option<Request<'static>> {
                 FocusDirection::Right => Direction::Right,
             }),
         },
-        Operation::Column(ColumnOperation::ConsumeOrExpel { right }) => Request::ConsumeOrExpel {
+        Operation::Column(ColumnOperation::ConsumeOrExpel(step)) => Request::ConsumeOrExpel {
             serial,
-            direction: WEnum::Value(if right {
-                control::HorizontalDirection::Right
-            } else {
-                control::HorizontalDirection::Left
-            }),
+            step: wire_step(step),
         },
-        Operation::Column(ColumnOperation::Center) => Request::CenterColumn { serial },
+        Operation::CenterColumn => Request::CenterColumn { serial },
         Operation::Column(ColumnOperation::Expand) => Request::ExpandColumn { serial },
         Operation::Column(ColumnOperation::SetDisplay(display)) => Request::SetColumnDisplay {
             serial,
@@ -201,13 +221,9 @@ fn request(action: Operation) -> Option<Request<'static>> {
             Selection::Window => workspace(target, control::Transfer::Window)?,
             Selection::Column => workspace(target, control::Transfer::Column)?,
         },
-        Operation::ReorderWorkspace { down } => Request::MoveWorkspace {
+        Operation::ReorderWorkspace(step) => Request::MoveWorkspace {
             serial,
-            direction: WEnum::Value(if down {
-                control::VerticalDirection::Down
-            } else {
-                control::VerticalDirection::Up
-            }),
+            step: wire_step(step),
         },
         Operation::Transfer(Transfer::Selection {
             selection,
@@ -291,12 +307,12 @@ mod tests {
     fn symbolic_focus_targets_keep_their_cli_meaning() {
         use control::FocusTarget as Target;
         for (arg, wrap, expected) in [
-            ("up", None, Target::Up),
-            ("down", None, Target::Down),
-            ("up", Some(true), Target::UpWrap),
-            ("down", Some(true), Target::DownWrap),
+            ("prev", None, Target::WindowPrev),
+            ("next", None, Target::WindowNext),
+            ("prev", Some(true), Target::WindowPrevWrap),
+            ("next", Some(true), Target::WindowNextWrap),
             ("urgent", None, Target::Urgent),
-            ("previous", None, Target::Previous),
+            ("last", None, Target::Last),
         ] {
             assert!(matches!(
                 super::super::parse_action("focus-window", Some(arg), None, wrap).and_then(request),
@@ -395,20 +411,20 @@ mod tests {
 
     #[test]
     fn workspace_requests_preserve_target_and_transfer() {
-        use control::{Transfer, VerticalDirection};
+        use control::Transfer;
         let mapped = |name, arg| request(Operation::parse(name, Some(arg), None, None).unwrap());
         assert!(matches!(
-            mapped("focus-workspace", "down"),
+            mapped("focus-workspace", "next"),
             Some(Request::WorkspaceRelative {
-                direction: WEnum::Value(VerticalDirection::Down),
+                step: WEnum::Value(control::Step::Next),
                 transfer: WEnum::Value(Transfer::Focus),
                 ..
             })
         ));
         assert!(matches!(
-            mapped("move-window-to-workspace", "up"),
+            mapped("move-window-to-workspace", "prev"),
             Some(Request::WorkspaceRelative {
-                direction: WEnum::Value(VerticalDirection::Up),
+                step: WEnum::Value(control::Step::Prev),
                 transfer: WEnum::Value(Transfer::Window),
                 ..
             })
@@ -427,9 +443,9 @@ mod tests {
     #[test]
     fn workspace_reordering_is_not_a_workspace_transfer() {
         assert!(matches!(
-            request(Operation::parse("move-workspace", Some("down"), None, None).unwrap()),
+            request(Operation::parse("move-workspace", Some("next"), None, None).unwrap()),
             Some(Request::MoveWorkspace {
-                direction: WEnum::Value(control::VerticalDirection::Down),
+                step: WEnum::Value(control::Step::Next),
                 ..
             })
         ));

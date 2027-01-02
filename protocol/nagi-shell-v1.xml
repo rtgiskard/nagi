@@ -220,19 +220,23 @@
       <entry name="not_found" value="3" summary="explicit target does not exist"/>
     </enum>
     <enum name="focus_target">
-      <entry name="up" value="0"/>
-      <entry name="down" value="1"/>
-      <entry name="left" value="2"/>
-      <entry name="right" value="3"/>
-      <entry name="up_wrap" value="4"/>
-      <entry name="down_wrap" value="5"/>
-      <entry name="urgent" value="6"/>
-      <entry name="previous" value="7"/>
-      <entry name="layer" value="8"/>
-      <entry name="floating" value="9"/>
-      <entry name="toplevel" value="10"/>
-      <entry name="workspace" value="11"/>
-      <entry name="output" value="12"/>
+      <entry name="window_prev" value="0"/>
+      <entry name="window_next" value="1"/>
+      <entry name="window_prev_wrap" value="2"/>
+      <entry name="window_next_wrap" value="3"/>
+      <entry name="column_prev" value="4"/>
+      <entry name="column_next" value="5"/>
+      <entry name="column_prev_wrap" value="6"/>
+      <entry name="column_next_wrap" value="7"/>
+      <entry name="workspace_prev_wrap" value="8"/>
+      <entry name="workspace_next_wrap" value="9"/>
+      <entry name="urgent" value="10"/>
+      <entry name="last" value="11"/>
+      <entry name="layer" value="12"/>
+      <entry name="floating" value="13"/>
+      <entry name="toplevel" value="14"/>
+      <entry name="workspace" value="15"/>
+      <entry name="output" value="16"/>
     </enum>
     <enum name="direction">
       <entry name="up" value="0"/>
@@ -256,13 +260,13 @@
       <entry name="on" value="1"/>
       <entry name="toggle" value="2"/>
     </enum>
-    <enum name="vertical_direction">
-      <entry name="up" value="0"/>
-      <entry name="down" value="1"/>
+    <enum name="step">
+      <entry name="prev" value="0"/>
+      <entry name="next" value="1"/>
     </enum>
-    <enum name="horizontal_direction">
-      <entry name="left" value="0"/>
-      <entry name="right" value="1"/>
+    <enum name="selection">
+      <entry name="window" value="0"/>
+      <entry name="column" value="1"/>
     </enum>
     <enum name="output_direction">
       <entry name="left" value="0"/>
@@ -325,11 +329,16 @@
     <!-- Window and column layout -->
     <request name="move_selection">
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="direction" summary="up/down moves a window, left/right moves a column"/>
+      <arg name="selection" type="uint" enum="selection"/>
+      <arg name="step" type="uint" enum="step"/>
+    </request>
+    <request name="move_floating">
+      <arg name="serial" type="uint"/>
+      <arg name="direction" type="uint" enum="direction"/>
     </request>
     <request name="consume_or_expel">
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="horizontal_direction"/>
+      <arg name="step" type="uint" enum="step"/>
     </request>
     <request name="center_column">
       <arg name="serial" type="uint"/>
@@ -367,12 +376,12 @@
     <!-- Workspaces and outputs -->
     <request name="move_workspace">
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="vertical_direction"/>
+      <arg name="step" type="uint" enum="step"/>
     </request>
     <request name="workspace_relative">
       <description summary="navigate on the active output"/>
       <arg name="serial" type="uint"/>
-      <arg name="direction" type="uint" enum="vertical_direction"/>
+      <arg name="step" type="uint" enum="step"/>
       <arg name="transfer" type="uint" enum="transfer"/>
     </request>
     <request name="output_relative">

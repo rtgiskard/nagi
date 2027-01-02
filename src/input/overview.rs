@@ -3,7 +3,7 @@ use super::{
     RegistrationToken, TimeoutAction, Timer, keysyms,
 };
 use crate::{
-    layout::{FocusDirection, WorkspaceId, WorkspaceTarget},
+    layout::{FocusDirection, Selection, Step, WorkspaceId, WorkspaceTarget},
     operation::{FocusTarget, Operation},
     window::WindowId,
 };
@@ -111,17 +111,24 @@ impl Nagi {
     }
 
     fn overview_step(&mut self, down: bool) {
-        self.execute_operation(&Operation::Focus(FocusTarget::Workspace(if down {
-            WorkspaceTarget::Down
-        } else {
-            WorkspaceTarget::Up
-        })));
+        let step = if down { Step::Next } else { Step::Prev };
+        self.execute_operation(&Operation::Focus(FocusTarget::Workspace(
+            WorkspaceTarget::Relative(step),
+        )));
     }
 
     fn overview_direction(&mut self, direction: FocusDirection) {
+        use FocusDirection::*;
+        let (selection, step) = match direction {
+            Left => (Selection::Column, Step::Prev),
+            Right => (Selection::Column, Step::Next),
+            Up => (Selection::Window, Step::Prev),
+            Down => (Selection::Window, Step::Next),
+        };
         if !self
-            .execute_operation(&Operation::Focus(FocusTarget::Direction {
-                direction,
+            .execute_operation(&Operation::Focus(FocusTarget::Member {
+                selection,
+                step,
                 wrap: false,
             }))
             .applied()

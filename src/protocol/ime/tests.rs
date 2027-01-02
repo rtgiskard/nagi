@@ -359,14 +359,14 @@ fn workspace_slide_keeps_departing_pixels_but_not_click_targets() {
         .to_f64()
         .to_logical(1.25);
     assert!(scene.hit(point).is_some());
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     let scene = &mut server.nagi.scene;
     assert!(scene.hit(point).is_none());
     assert!(scene.render_candidates_for(&server.output).next().is_some());
     assert!(scene.hit(point).is_none());
-    action(&mut server, "focus-workspace", "up");
+    action(&mut server, "focus-workspace", "prev");
     assert!(server.nagi.scene.hit(point).is_some());
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     root.attach(None, 0, 0);
     root.commit();
     app.sync(&mut server);
@@ -434,7 +434,7 @@ fn parked_unmap_retires_a_press_without_repainting() {
     let pointer = state.seat.get_pointer().unwrap();
     state.pointer_absolute(InputTime::now(), point);
     state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     server.settle_motion();
     let state = &mut server.nagi;
     state.pointer_absolute(InputTime::now(), point + Point::from((1., 0.)));
@@ -468,7 +468,7 @@ fn parked_dialog_only_redraws_the_overview_and_preserves_other_strips() {
     parent.attach(Some(&app.buffer()), 0, 0);
     parent.commit();
     app.sync(&mut server);
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     for _ in 0..4 {
         other.editor(&mut server);
     }
@@ -527,7 +527,7 @@ fn destroying_a_background_role_only_redraws_a_displayed_workspace() {
         root.commit();
         app.sync(&mut server);
         if hidden {
-            action(&mut server, "focus-workspace", "down");
+            action(&mut server, "focus-workspace", "next");
         }
         let output = Output::new("other".into(), server.output.physical_properties());
         output.change_current_state(server.output.current_mode(), None, None, None);
@@ -638,7 +638,7 @@ fn hidden_geometry_and_parented_dialog_use_their_own_stack_during_overview() {
     root.commit();
     app.sync(&mut server);
     let parent = server.nagi.focused_window().unwrap();
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     let other = Output::new("other".into(), server.output.physical_properties());
     other.change_current_state(server.output.current_mode(), None, None, None);
     server.nagi.attach_secondary_output(&other);
@@ -720,7 +720,7 @@ fn reactivating_a_tab_supersedes_a_resize_acked_without_a_commit() {
     let root = app.editor(&mut server);
     let id = server.nagi.focused_window().unwrap();
     other.editor(&mut server);
-    action(&mut server, "consume-or-expel", "left");
+    action(&mut server, "consume-or-expel", "prev");
     action(&mut server, "set-column-display", "tabbed");
     app.sync(&mut server);
     root.commit();
@@ -753,7 +753,7 @@ fn hidden_tab_ack_releases_the_latest_size_but_callbacks_wait_for_visibility() {
     let id = server.nagi.focused_window().unwrap();
     let surface = server.nagi.keyboard_root_surface().unwrap();
     other.editor(&mut server);
-    action(&mut server, "consume-or-expel", "left");
+    action(&mut server, "consume-or-expel", "prev");
     action(&mut server, "set-column-display", "tabbed");
     action(&mut server, "set-column-width", "321");
     action(&mut server, "set-column-width", "456");
@@ -774,7 +774,7 @@ fn hidden_tab_ack_releases_the_latest_size_but_callbacks_wait_for_visibility() {
     app.sync(&mut server);
     assert_eq!(app.events.configured_width, 456);
     assert!(server.nagi.scanout_settled(&server.output));
-    action(&mut server, "focus-workspace", "down");
+    action(&mut server, "focus-workspace", "next");
     server.nagi.scene.sync_outputs();
     assert_eq!(
         server
@@ -980,7 +980,7 @@ fn reconfiguration_preserves_membership_and_last_draw_until_replaced() {
     assert!(
         state
             .execute_operation(
-                &crate::operation::Operation::parse("focus-workspace", Some("down"), None, None)
+                &crate::operation::Operation::parse("focus-workspace", Some("next"), None, None)
                     .unwrap()
             )
             .applied()
@@ -1100,7 +1100,7 @@ fn child_membership_tracks_local_commits_even_before_the_first_draw() {
         server
             .nagi
             .execute_operation(
-                &crate::operation::Operation::parse("focus-workspace", Some("down"), None, None)
+                &crate::operation::Operation::parse("focus-workspace", Some("next"), None, None)
                     .unwrap()
             )
             .applied()

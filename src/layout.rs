@@ -5,6 +5,7 @@ mod interactive;
 pub(crate) use interactive::{Drag, Edges};
 mod layers;
 mod movement;
+pub(crate) use movement::MoveTarget;
 mod outputs;
 pub(crate) use outputs::OutputItem;
 mod overview;
@@ -15,6 +16,7 @@ mod workspaces;
 use floating::Floating;
 use workspaces::Slot;
 pub(crate) use workspaces::{Selection, WorkspaceTarget};
+
 pub(crate) const MAX_PIXELS: i32 = 100_000;
 pub(crate) const MAX_WIDTH_PERCENT: i32 = 1_000;
 pub(crate) const MAX_HEIGHT_PERCENT: i32 = 100;
@@ -41,6 +43,12 @@ pub enum FocusDirection {
     Right,
     Up,
     Down,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    Prev,
+    Next,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -729,28 +737,11 @@ impl LayoutState {
             .map(|col| col.requested_width)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_column_display(&mut self, display: Option<ColumnDisplay>) -> bool {
-        let index = self.active_column();
-        let area = self.area();
-        let Some(column) = self.workspace_mut().columns.get_mut(index) else {
-            return false;
-        };
-        if display == Some(column.display) {
-            return false;
-        }
-        column.display = match column.display {
-            ColumnDisplay::Normal => ColumnDisplay::Tabbed,
-            ColumnDisplay::Tabbed => ColumnDisplay::Normal,
-        };
-        column.arrange(area);
-        true
-    }
-
-    pub fn active_rows(&self) -> usize {
-        self.workspace()
-            .columns
-            .get(self.active_column())
-            .map_or(0, |c| c.tiles.len())
+        self.column_edit(crate::operation::ColumnOperation::SetDisplay(display))
+            .and_then(|edit| self.apply_column_edit(edit))
+            .is_some()
     }
 
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -780,30 +771,24 @@ impl LayoutState {
         }
     }
 
-    pub fn focus_direction(&mut self, direction: FocusDirection, wrap: bool) -> Option<WindowId> {
+    pub fn focus_member(
+        &mut self,
+        selection: Selection,
+        step: Step,
+        wrap: bool,
+    ) -> Option<WindowId> {
         if self.floating_active() {
             return None;
         }
         let index = self.workspace().focused_column;
-        match direction {
-            FocusDirection::Left => self.select_column(index.checked_sub(1)?),
-            FocusDirection::Right => {
-                if index + 1 >= self.workspace().columns.len() {
-                    return None;
-                }
-                self.select_column(index + 1);
+        match selection {
+            Selection::Column => {
+                let next = step.adjacent(index, self.workspace().columns.len(), wrap)?;
+                self.select_column(next);
             }
-            FocusDirection::Up | FocusDirection::Down => {
-                let column = self.workspace_mut().columns.get_mut(index)?;
-                let last = column.tiles.len() - 1;
-                let row = column.focused;
-                column.focused = match direction {
-                    FocusDirection::Up if row > 0 => row - 1,
-                    FocusDirection::Down if row < last => row + 1,
-                    _ if !wrap || last == 0 => return None,
-                    FocusDirection::Up => last,
-                    _ => 0,
-                };
+            Selection::Window => {
+                let col = self.workspace_mut().columns.get_mut(index)?;
+                col.focused = step.adjacent(col.focused, col.tiles.len(), wrap)?;
             }
         }
         self.focused_window()
@@ -915,7 +900,7 @@ impl LayoutState {
 
 #[cfg(test)]
 mod tests {
-    use super::{FocusDirection, LayoutState};
+    use super::LayoutState;
     use crate::{output::OutputId, window::WindowId};
 
     fn layout() -> LayoutState {
@@ -973,7 +958,7 @@ mod tests {
             assert_eq!(l.target_size(id(n)).unwrap().w, 401);
             assert_eq!((b.loc.x * 1.5).round() - (a.loc.x * 1.5).round(), 602. + 3.);
         }
-        assert!(l.consume_or_expel(false));
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
         let a = l.geometry(id(2)).unwrap();
         let b = l.geometry(id(3)).unwrap();
         assert_eq!((b.loc.y * 1.5).round() - (a.loc.y * 1.5).round(), 599. + 3.);
@@ -988,7 +973,7 @@ mod tests {
         for n in 1..=4 {
             l.insert_window(id(n), Default::default());
             if n > 1 {
-                assert!(l.consume_or_expel(false));
+                assert!(l.consume_or_expel(crate::layout::Step::Prev));
             }
         }
         // 802 logical pixels: four requests for 199 would overflow by 2 pixels.
@@ -1023,7 +1008,7 @@ mod tests {
             };
             l.insert_window(id(n), limits);
             if n > 1 {
-                assert!(l.consume_or_expel(false));
+                assert!(l.consume_or_expel(crate::layout::Step::Prev));
             }
         }
         let first = l.geometry(id(1)).unwrap();
@@ -1078,7 +1063,7 @@ mod tests {
         assert_eq!(target.loc, (301., 34.25).into());
         assert_eq!(target.size, (499., 800.).into());
         l.insert_window(id(2), Default::default());
-        l.consume_or_expel(false);
+        l.consume_or_expel(crate::layout::Step::Prev);
         l.resize_focused(super::Resize::FullWidth(crate::operation::DesiredState::On));
         let target = l.focused_view().unwrap().target.unwrap();
         assert_eq!(target.loc, (50.5, 435.25).into());
@@ -1106,7 +1091,7 @@ mod tests {
         let a = l.geometry(WindowId::from_raw(1)).unwrap();
         let b = l.geometry(WindowId::from_raw(2)).unwrap();
         assert_eq!(a.loc.x + a.size.w, b.loc.x);
-        assert!(l.consume_or_expel(false));
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
         let a = l.geometry(WindowId::from_raw(1)).unwrap();
         let b = l.geometry(WindowId::from_raw(2)).unwrap();
         assert_eq!(a.loc.y + a.size.h, b.loc.y);
@@ -1185,16 +1170,31 @@ mod tests {
     fn directional_focus_preserves_column_or_row_semantics() {
         let mut layout = layout();
         assert_eq!(
-            layout.focus_direction(FocusDirection::Left, false),
+            layout.focus_member(
+                crate::layout::Selection::Column,
+                crate::layout::Step::Prev,
+                false
+            ),
             Some(WindowId::from_raw(2))
         );
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(2)));
         assert_eq!(
-            layout.focus_direction(FocusDirection::Left, false),
+            layout.focus_member(
+                crate::layout::Selection::Column,
+                crate::layout::Step::Prev,
+                false
+            ),
             Some(WindowId::from_raw(1))
         );
         assert_eq!(layout.focused_window(), Some(WindowId::from_raw(1)));
-        assert_eq!(layout.focus_direction(FocusDirection::Up, false), None);
+        assert_eq!(
+            layout.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Prev,
+                false
+            ),
+            None
+        );
     }
 
     #[test]
@@ -1202,7 +1202,7 @@ mod tests {
         use super::{ColumnDisplay::*, Resize};
         let mut l = layout();
         let id = WindowId::from_raw;
-        assert!(l.consume_or_expel(false));
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
         assert!(l.resize_focused(Resize::height_px(180)));
         let old = l.geometry(id(3));
         assert!(l.set_column_display(Some(Tabbed)));
@@ -1239,7 +1239,7 @@ mod tests {
         for n in 1..=3 {
             l.insert_window(id(n), Default::default());
             if n > 1 {
-                assert!(l.consume_or_expel(false));
+                assert!(l.consume_or_expel(crate::layout::Step::Prev));
             }
         }
         l.focus_window(id(2));
@@ -1265,16 +1265,50 @@ mod tests {
 
     #[test]
     fn wrapping_stays_in_the_selected_stack() {
-        use FocusDirection::{Down, Up};
         let mut l = layout();
         let id = WindowId::from_raw;
-        assert_eq!(l.focus_direction(Down, true), None);
-        assert!(l.consume_or_expel(false));
-        assert_eq!(l.focus_direction(Down, false), None);
-        assert_eq!(l.focus_direction(Down, true), Some(id(2)));
-        assert_eq!(l.focus_direction(Up, true), Some(id(3)));
+        assert_eq!(
+            l.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Next,
+                true
+            ),
+            None
+        );
+        assert!(l.consume_or_expel(crate::layout::Step::Prev));
+        assert_eq!(
+            l.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Next,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            l.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Next,
+                true
+            ),
+            Some(id(2))
+        );
+        assert_eq!(
+            l.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Prev,
+                true
+            ),
+            Some(id(3))
+        );
         l.toggle_floating();
-        assert_eq!(l.focus_direction(Up, true), None);
+        assert_eq!(
+            l.focus_member(
+                crate::layout::Selection::Window,
+                crate::layout::Step::Prev,
+                true
+            ),
+            None
+        );
         assert_eq!(l.focused_window(), Some(id(3)));
     }
 
@@ -1284,7 +1318,13 @@ mod tests {
         let last = WindowId::from_raw(3);
         let original = layout.geometry(last).unwrap();
         let center = original.loc.x - layout.view_x();
-        let left = layout.focus_direction(FocusDirection::Left, false).unwrap();
+        let left = layout
+            .focus_member(
+                crate::layout::Selection::Column,
+                crate::layout::Step::Prev,
+                false,
+            )
+            .unwrap();
         assert_eq!(layout.geometry(last), Some(original));
         assert_eq!(
             layout.stack().placements_in_columns(0, 3).next().unwrap().0,
@@ -1311,7 +1351,14 @@ mod tests {
         let id = WindowId::from_raw(1);
         assert!(!layout.focus_window(id));
         assert_eq!(layout.focused_window(), None);
-        assert_eq!(layout.focus_direction(FocusDirection::Right, false), None);
+        assert_eq!(
+            layout.focus_member(
+                crate::layout::Selection::Column,
+                crate::layout::Step::Next,
+                false
+            ),
+            None
+        );
         layout.insert_window(id, Default::default());
         assert_eq!(layout.focused_window(), Some(id));
         assert_eq!(

@@ -174,13 +174,16 @@ an action on timeout: it may already have taken effect.
 
 === Choosing a control request
 
-* `focus` is the single focus semantic request. Its target selects direction,
+* `focus` selects a window or column by `prev` or `next` (optionally wrapping),
+  a wrapping workspace step,
   urgency, focus history, layer, floating, toplevel, workspace or output;
   toplevel, workspace and output targets carry an identifier. `close` uses a
   nullable decimal toplevel ID: null targets the current selection, while an
   ID targets that specific window. Focus and selection are distinct, so the
   selected window need not own keyboard focus.
-* `move_selection` moves a window vertically or a column horizontally.
+* `move_selection` takes a window or column and a `prev` or `next` step.
+  `consume_or_expel` uses the same step. Only `move_floating` uses a physical
+  direction for window motion.
   `set_column_display`, `set_mode`, `resize` and `tag` change the selection
   without requiring a window ID.
 * The identity-bearing `workspace` focus target takes a workspace ID, not an
@@ -188,7 +191,7 @@ an action on timeout: it may already have taken effect.
   if it is no longer in the catalog. Use a positive decimal identifier without
   a sign or leading zeros for workspace and toplevel targets.
 * `move_workspace` reorders the current workspace. `workspace_relative` targets
-  `up` or `down`; `workspace_index` targets a one-based position on the active output. Choose `focus` to switch,
+  `prev` or `next`; `workspace_index` targets a one-based position on the active output. Choose `focus` to switch,
   or `window` or `column` to move the selection there.
 * `output_named` targets a connector (case-insensitive); `output_relative` accepts `left`, `right`, `up`, `down`, `next`
   or `previous`. Both accept the same transfers as workspace requests and can also

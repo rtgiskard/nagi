@@ -24,34 +24,34 @@ const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg quit [--json]
 
 Actions:
-  focus-window                                    up|down [--wrap] or ID|previous|urgent
-  focus-column                                    left|right
+  focus-window                                    prev|next [--wrap] or ID|last|urgent
+  focus-column                                    prev|next [--wrap]
   focus-layer toggle | focus-floating next
   close-window [ID]
-  move-window                                     up|down
-  move-column | consume-or-expel                   left|right
+  move-window | move-column | consume-or-expel     prev|next
+  move-floating                                   left|right|up|down
   center-column | expand-column
   set-column-display                              normal|tabbed|toggle
   set-floating | set-fullscreen | set-maximized | set-column-full-width  on|off|toggle
   set-column-width | set-window-height            SIZE|next|previous|reset
   tag add|remove|toggle NAME | tag clear
-  move-workspace                                  up|down
-  focus-workspace                                 up|down|INDEX|id:WORKSPACE_ID
-  move-window-to-workspace | move-column-to-workspace  up|down|INDEX
+  move-workspace                                  prev|next
+  focus-workspace                                 prev|next [--wrap] or INDEX|id:WORKSPACE_ID
+  move-window-to-workspace | move-column-to-workspace  prev|next|INDEX
   focus-output                                    NAME|left|right|up|down|next|previous
   move-window-to-output | move-column-to-output | move-workspace-to-output
                                                   NAME|left|right|up|down|next|previous
   set-overview                                    on|off|toggle
 
 Examples:
-  nagi msg action focus-window down --wrap
+  nagi msg action focus-window next --wrap
   nagi msg action set-floating toggle
   nagi msg action tag add work
   nagi msg query windows --json
 
 Options:
   --json       Print machine-readable JSON
-  --wrap       Wrap focus-window up/down at the edge
+  --wrap       Cycle window, column or workspace focus at the edge
   --           Treat the final argument as a literal, even if it starts with --
 
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
