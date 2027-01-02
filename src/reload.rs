@@ -91,15 +91,17 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
             }
         }
     }
+    if reflow || workspaces {
+        state.desktop_changed();
+    } else if style {
+        state.nagi_shell.catalog_changed();
+    }
     if reflow || style {
-        state.all_layouts_changed();
-    } else {
-        if workspaces {
-            state.desktop_changed();
-        }
-        if overview || (workspaces && state.scene.overview.visible()) {
-            state.redraw_active_placement();
-        }
+        state.scene.invalidate_layout();
+        state.invalidate_pointer();
+        state.request_redraw();
+    } else if overview || (workspaces && state.scene.overview.visible()) {
+        state.redraw_active_placement();
     }
     Ok(())
 }

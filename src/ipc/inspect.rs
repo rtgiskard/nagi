@@ -8,54 +8,56 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::{
-    io::{self, Write},
-    mem,
-};
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+use std::{io::Write, mem};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
-// None selects the complete, continuously refreshed desktop snapshot.
-pub(super) fn run(query: Option<DesktopQuery>, json_out: bool) -> Result<()> {
+pub(super) fn run(query: DesktopQuery, json_out: bool) -> Result<()> {
     let (mut client, mut queue) = Client::connect(Capability::Inspection, Catalog::new(query))?;
-    if query.is_none() {
+    if query == DesktopQuery::Stream {
         // Inspection notifications are independent of snapshot completion. The
         // first notification is bounded by subscribe_inspection's wait; later
         // notifications coalesce while a snapshot is being assembled.
         client.subscribe_inspection(&mut queue)?;
     }
-    let scope = match query {
-        None | Some(DesktopQuery::Windows) => InspectionScope::Desktop,
-        Some(DesktopQuery::Workspaces) => InspectionScope::Workspaces,
-        Some(DesktopQuery::FocusedWindow) => InspectionScope::FocusedWindow,
-    };
     let mut previous = None;
     loop {
-        if query.is_none() {
+        if query == DesktopQuery::Stream {
             client.next_batch(&mut queue)?;
         }
-        client.shell().inspect(scope, &queue.handle(), ());
-        client.wait(&mut queue, |client| client.data.done)?;
-        let value = mem::replace(&mut client.data, Catalog::new(query)).into_value();
-        if query.is_some() {
+        let value = snapshot(&mut client, &mut queue)?;
+        if query != DesktopQuery::Stream {
             return super::print_response(&value, json_out);
         }
         if previous.as_ref() == Some(&value) {
             continue;
         }
-        if json_out {
-            let mut out = io::stdout().lock();
-            if let Err(err) = writeln!(out, "{value}").and_then(|_| out.flush()) {
-                if err.kind() == io::ErrorKind::BrokenPipe {
-                    return Ok(());
-                }
-                return Err(err.into());
+        if !super::output(|out| {
+            if json_out {
+                serde_json::to_writer(&mut *out, &value)?;
+            } else {
+                crate::cli::print_human(out, &value)?;
             }
-        } else {
-            crate::cli::print_human(&value);
-            println!();
+            writeln!(out)
+        })? {
+            return Ok(());
         }
         previous = Some(value);
     }
+}
+
+fn snapshot(
+    client: &mut Client<Catalog>,
+    queue: &mut EventQueue<Client<Catalog>>,
+) -> Result<Value> {
+    let query = client.data.query;
+    let scope = match query {
+        DesktopQuery::Stream | DesktopQuery::Windows => InspectionScope::Desktop,
+        DesktopQuery::Workspaces => InspectionScope::Workspaces,
+        DesktopQuery::FocusedWindow => InspectionScope::FocusedWindow,
+    };
+    client.shell().inspect(scope, &queue.handle(), ());
+    client.wait(queue, |client| client.data.done)?;
+    Ok(mem::replace(&mut client.data, Catalog::new(query)).into_value())
 }
 
 impl Dispatch<NagiInspectV1, ()> for Client<Catalog> {
@@ -85,7 +87,9 @@ struct Workspace {
 }
 
 struct Catalog {
-    query: Option<DesktopQuery>,
+    query: DesktopQuery,
+    active_output: Option<String>,
+    primary_output: Option<String>,
     workspace: Option<Workspace>,
     windows: Vec<Value>,
     workspaces: Vec<Value>,
@@ -93,9 +97,11 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn new(query: Option<DesktopQuery>) -> Self {
+    fn new(query: DesktopQuery) -> Self {
         Self {
             query,
+            active_output: None,
+            primary_output: None,
             workspace: None,
             windows: Vec::new(),
             workspaces: Vec::new(),
@@ -105,6 +111,13 @@ impl Catalog {
 
     fn event(&mut self, event: Event) -> Result<(), &'static str> {
         match event {
+            Event::OutputContext {
+                active_output,
+                primary_output,
+            } => {
+                self.active_output = active_output;
+                self.primary_output = primary_output;
+            }
             Event::Workspace {
                 index,
                 output,
@@ -132,8 +145,8 @@ impl Catalog {
                 let flags = State::from_bits_retain(flags.into());
                 let focused = flags.contains(State::Focused);
                 workspace.include_window = match self.query {
-                    Some(DesktopQuery::Workspaces) => false,
-                    Some(DesktopQuery::FocusedWindow) => focused,
+                    DesktopQuery::Workspaces => false,
+                    DesktopQuery::FocusedWindow => focused,
                     _ => true,
                 };
                 if workspace.include_window {
@@ -162,7 +175,7 @@ impl Catalog {
                 window_count,
             } => {
                 let workspace = self.workspace.take().ok_or("selection outside workspace")?;
-                if matches!(self.query, None | Some(DesktopQuery::Workspaces)) {
+                if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Workspaces) {
                     let selected = selected_window_id
                         .map(|id| id.parse::<u64>())
                         .transpose()
@@ -198,12 +211,16 @@ impl Catalog {
 
     fn into_value(mut self) -> Value {
         let mut result = json!({});
-        if matches!(self.query, None | Some(DesktopQuery::Windows)) {
+        if self.query != DesktopQuery::FocusedWindow {
+            result["active_output"] = self.active_output.into();
+            result["primary_output"] = self.primary_output.into();
+        }
+        if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Windows) {
             result["windows"] = Value::Array(self.windows);
-        } else if self.query == Some(DesktopQuery::FocusedWindow) {
+        } else if self.query == DesktopQuery::FocusedWindow {
             result["focused_window"] = self.windows.pop().unwrap_or(Value::Null);
         }
-        if matches!(self.query, None | Some(DesktopQuery::Workspaces)) {
+        if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Workspaces) {
             result["workspaces"] = Value::Array(self.workspaces);
         }
         result
@@ -382,8 +399,86 @@ mod tests {
         }
     }
 
-    fn snapshot(query: Option<DesktopQuery>) -> Value {
+    wayland_client::delegate_noop!(Client<Catalog>: ignore crate::protocol::nagi_shell::client::nagi_control_v1::NagiControlV1);
+    wayland_client::delegate_noop!(Client<Catalog>: ignore crate::protocol::nagi_shell::client::nagi_overview_v1::NagiOverviewV1);
+
+    #[test]
+    fn watch_distinguishes_two_empty_outputs_without_window_focus() {
+        use crate::protocol::{ClientState, test_support::Server};
+        use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
+        use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
+        let (mut server, _app, _ime) = Server::new();
+        let second =
+            smithay::output::Output::new("other".into(), server.output.physical_properties());
+        second.change_current_state(server.output.current_mode(), None, None, None);
+        server.nagi.attach_secondary_output(&second);
+        let (socket, peer) = UnixStream::pair().unwrap();
+        server
+            .display
+            .handle()
+            .insert_client(
+                socket.try_clone().unwrap(),
+                Arc::new(ClientState::default()),
+            )
+            .unwrap();
+        let client = std::thread::spawn(move || {
+            let (mut client, mut queue) = Client::bind(
+                Connection::from_socket(peer).unwrap(),
+                Capability::Inspection,
+                Catalog::new(DesktopQuery::Stream),
+            )
+            .unwrap();
+            client.subscribe_inspection(&mut queue).unwrap();
+            client.next_batch(&mut queue).unwrap();
+            let first = super::snapshot(&mut client, &mut queue).unwrap();
+            assert_eq!(first["active_output"], "nested");
+            let workspaces = first["workspaces"].as_array().unwrap();
+            assert_eq!(
+                workspaces.iter().filter(|ws| ws["active"] == true).count(),
+                2
+            );
+            let id = workspaces
+                .iter()
+                .find(|ws| ws["output"] == "other")
+                .unwrap()["id"]
+                .to_string();
+            let overview = client.shell().overview(&queue.handle(), ());
+            queue.roundtrip(&mut client).unwrap();
+            assert!(!client.take_inspection_change());
+            overview.destroy();
+            let control = client.shell().control(&queue.handle(), ());
+            control.activate_workspace(1, id);
+            client.next_batch(&mut queue).unwrap();
+            let next = super::snapshot(&mut client, &mut queue).unwrap();
+            assert_eq!(next["active_output"], "other");
+            assert_eq!(next["primary_output"], "nested");
+            assert_eq!(next["windows"], json!([]));
+            assert_eq!(first["workspaces"], next["workspaces"]);
+        });
+        let timeout = Duration::from_secs(5).try_into().unwrap();
+        loop {
+            let mut fds = [PollFd::new(&socket, PollFlags::IN)];
+            assert_ne!(poll(&mut fds, Some(&timeout)).unwrap(), 0, "client stalled");
+            if fds[0].revents().contains(PollFlags::HUP) {
+                break;
+            }
+            server.display.dispatch_clients(&mut server.nagi).unwrap();
+            server.nagi.publish_shell();
+            server.display.flush_clients().unwrap();
+        }
+        client.join().unwrap();
+    }
+
+    fn snapshot(query: DesktopQuery) -> Value {
         let mut catalog = Catalog::new(query);
+        if query != DesktopQuery::FocusedWindow {
+            catalog
+                .event(Event::OutputContext {
+                    active_output: Some("DP-1".into()),
+                    primary_output: Some("DP-2".into()),
+                })
+                .unwrap();
+        }
         catalog.event(workspace(1, Some("DP-1"))).unwrap();
         catalog.event(selection(None, 0)).unwrap();
         catalog.event(workspace(2, Some("DP-1"))).unwrap();
@@ -400,7 +495,7 @@ mod tests {
     #[test]
     fn focused_projection_keeps_catalog_types_and_all_appearance_roles() {
         assert_eq!(
-            snapshot(Some(DesktopQuery::FocusedWindow)),
+            snapshot(DesktopQuery::FocusedWindow),
             json!({"focused_window": {
                 "id": u64::MAX, "workspace":2, "workspace_id": 98, "output": "DP-1", "app_id": "term", "title": "notes",
                 "column": 2, "row": 3, "column_display": "tabbed", "tags": ["z", "two words"],
@@ -421,7 +516,7 @@ mod tests {
 
     #[test]
     fn stream_combines_ordered_projections_and_preserves_explicit_nulls() {
-        let stream = snapshot(None);
+        let stream = snapshot(DesktopQuery::Stream);
         let workspaces = json!([
             {"id":99,"index":1, "active":false, "output":"DP-1", "selected_window_id":null, "window_count":0},
             {"id":98,"index":2, "active":true, "output":"DP-1", "selected_window_id":u64::MAX, "window_count":2},
@@ -448,18 +543,18 @@ mod tests {
         assert_eq!(windows[2]["workspace_id"], 97);
         assert_eq!(windows[2]["fullscreen"], true);
         assert_eq!(
-            snapshot(Some(DesktopQuery::Windows)),
-            json!({"windows": windows})
+            snapshot(DesktopQuery::Windows),
+            json!({"active_output":"DP-1","primary_output":"DP-2","windows": windows})
         );
         assert_eq!(
-            snapshot(Some(DesktopQuery::Workspaces)),
-            json!({"workspaces": workspaces})
+            snapshot(DesktopQuery::Workspaces),
+            json!({"active_output":"DP-1","primary_output":"DP-2","workspaces": workspaces})
         );
     }
 
     #[test]
     fn selection_does_not_imply_focus() {
-        let mut catalog = Catalog::new(Some(DesktopQuery::FocusedWindow));
+        let mut catalog = Catalog::new(DesktopQuery::FocusedWindow);
         catalog.event(workspace(2, None)).unwrap();
         window(&mut catalog, 42, State::Floating);
         catalog.event(selection(Some(42), 1)).unwrap();
@@ -469,12 +564,20 @@ mod tests {
 
     #[test]
     fn detached_workspace_and_its_windows_report_null_output() {
-        let mut catalog = Catalog::new(None);
+        let mut catalog = Catalog::new(DesktopQuery::Stream);
+        catalog
+            .event(Event::OutputContext {
+                active_output: None,
+                primary_output: None,
+            })
+            .unwrap();
         catalog.event(workspace(1, None)).unwrap();
         window(&mut catalog, 7, State::Focused);
         catalog.event(selection(Some(7), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
         let value = catalog.into_value();
+        assert_eq!(value.get("active_output"), Some(&Value::Null));
+        assert_eq!(value.get("primary_output"), Some(&Value::Null));
         assert_eq!(value["windows"][0].get("output"), Some(&Value::Null));
         assert_eq!(value["workspaces"][0].get("output"), Some(&Value::Null));
     }
@@ -482,7 +585,7 @@ mod tests {
     #[test]
     fn failed_or_removed_inspection_rejects_preceding_complete_groups() {
         for event in [Event::Failed, Event::Removed] {
-            let mut catalog = Catalog::new(None);
+            let mut catalog = Catalog::new(DesktopQuery::Stream);
             catalog.event(workspace(1, None)).unwrap();
             catalog.event(selection(None, 0)).unwrap();
             assert!(catalog.event(event).is_err());

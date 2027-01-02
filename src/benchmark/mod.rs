@@ -245,7 +245,7 @@ impl Settings {
         if self.json {
             println!("{result}");
         } else {
-            cli::print_human(&result);
+            cli::print_human(&mut std::io::stdout().lock(), &result)?;
         }
         Ok(())
     }

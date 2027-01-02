@@ -74,6 +74,7 @@ struct Peer {
     toplevels: Vec<NagiToplevelV1>,
     foreign_ids: Vec<String>,
     shell_foreign_ids: Vec<String>,
+    closes: Vec<xdg_toplevel::XdgToplevel>,
     delay_destroy: bool,
     events: Vec<Event>,
     inspection: Vec<Inspection>,
@@ -91,7 +92,20 @@ delegate_noop!(Peer: ignore wl_shm::WlShm);
 delegate_noop!(Peer: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Peer: ignore wl_buffer::WlBuffer);
 delegate_noop!(Peer: ignore XdgWmBase);
-delegate_noop!(Peer: ignore xdg_toplevel::XdgToplevel);
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Peer {
+    fn event(
+        peer: &mut Self,
+        top: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, xdg_toplevel::Event::Close) {
+            peer.closes.push(top.clone());
+        }
+    }
+}
 
 impl Dispatch<ExtForeignToplevelListV1, ()> for Peer {
     event_created_child!(Peer, ExtForeignToplevelListV1, [
@@ -654,6 +668,26 @@ fn shell_workspace_object_survives_reorder() {
             .any(|e| matches!(e, Event::Workspace(_) | Event::Removed(_)))
     );
 
+    let control = session
+        .peer
+        .shell
+        .as_ref()
+        .unwrap()
+        .control(&session.queue.handle(), ());
+    let current = nagi.scene.layout.active_workspace_id();
+    control.activate_workspace(1, first.0.to_string());
+    assert!(
+        session
+            .sync(&mut nagi)
+            .contains(&Event::Result(1, Status::Applied))
+    );
+    assert_eq!(nagi.scene.layout.active_workspace_id(), first);
+    control.activate_workspace(2, first.0.to_string());
+    control.activate_workspace(3, current.0.to_string());
+    let events = session.sync(&mut nagi);
+    assert!(events.contains(&Event::Result(2, Status::NotApplied)));
+    assert!(events.contains(&Event::Result(3, Status::Applied)));
+
     // Moving the only window out retires its source in the same batch.
     assert!(
         nagi.execute_operation(&Operation::Transfer(Transfer::Selection {
@@ -679,6 +713,16 @@ fn shell_workspace_object_survives_reorder() {
         "{moved:?}"
     );
     assert!(matches!(moved.last(), Some(Event::Done(_))));
+    control.activate_workspace(4, current.0.to_string());
+    control.activate_workspace(5, "01".into());
+    assert_eq!(
+        session.sync(&mut nagi),
+        [
+            Event::Result(4, Status::NotFound),
+            Event::Result(5, Status::Rejected)
+        ]
+    );
+    control.destroy();
     session.peer.shell.as_ref().unwrap().stop();
     let stopped = session.sync(&mut nagi);
     assert!(matches!(
@@ -991,6 +1035,10 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     assert!(session.sync(&mut nagi).is_empty());
     let empty = std::mem::take(&mut session.peer.inspection);
     let [
+        OutputContext {
+            active_output: None,
+            primary_output: None,
+        },
         Workspace {
             identifier,
             index: 1,
@@ -1026,6 +1074,10 @@ fn shell_inspection_is_a_complete_independent_snapshot() {
     session.sync(&mut nagi);
     let rows = session.peer.inspection.as_slice();
     let [
+        OutputContext {
+            active_output: None,
+            primary_output: None,
+        },
         Workspace {
             identifier: workspace,
             index: 1,
@@ -1378,6 +1430,7 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
         obj.destroy();
         std::mem::take(&mut session.peer.inspection)
     };
+    let (_, _, unmapped) = xdg_window(&mut nagi, &mut session);
     let full = inspect(Desktop, &mut nagi, &mut session);
     assert_eq!(
         full.iter()
@@ -1385,6 +1438,9 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
             .count(),
         2
     );
+    unmapped.set_title("not mapped".into());
+    unmapped.set_app_id("hidden".into());
+    assert!(session.sync(&mut nagi).is_empty());
     windows[0].2.set_title("first".into());
     assert_eq!(session.sync(&mut nagi), [Event::InspectionChanged]);
     windows[0].2.set_title("second".into());
@@ -1393,6 +1449,7 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
     assert!(matches!(
         workspaces.as_slice(),
         [
+            Inspection::OutputContext { .. },
             Inspection::Workspace { .. },
             Inspection::Selection {
                 window_count: 2,
@@ -1426,6 +1483,34 @@ fn inspection_watch_coalesces_and_projects_keyboard_focus() {
             .any(|row| matches!(row,Inspection::Title{title:Some(title)} if title=="latest"))
     );
     let control = shell.control(&queue, ());
+    let focused = nagi.focused_window();
+    let background = nagi
+        .scene
+        .layout
+        .window_members()
+        .map(|(id, _)| id)
+        .find(|id| Some(*id) != focused)
+        .unwrap();
+    control.close_toplevel(69, background.to_string());
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Result(69, Status::Applied)]
+    );
+    assert_eq!(
+        session.peer.closes.as_slice(),
+        std::slice::from_ref(&windows[0].2)
+    );
+    assert_eq!(nagi.focused_window(), focused);
+    control.tag(70, control::TagOperation::Add, Some("sample".into()));
+    assert_eq!(
+        session.sync(&mut nagi),
+        [Event::Result(70, Status::Applied), Event::InspectionChanged]
+    );
+    assert!(
+        inspect(Desktop, &mut nagi, &mut session)
+            .iter()
+            .any(|e| matches!(e,Inspection::Tag{name} if name=="sample"))
+    );
     control.set_overview(71, control::State::On);
     assert!(session.sync(&mut nagi).contains(&Event::InspectionChanged));
     assert!(matches!(

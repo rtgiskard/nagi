@@ -13,13 +13,12 @@ pub(super) fn publish(
     serial: u32,
     scope: InspectionScope,
 ) {
-    let mut remaining = MAX_ROWS;
+    let layout = &nagi.scene.layout;
     if scope == InspectionScope::FocusedWindow {
-        let layout = &nagi.scene.layout;
+        let ws = layout.active_workspace_view();
         if let Some(id) = nagi.focused_window()
-            && let Some(entry) = layout.focused_view().filter(|w| w.id == id)
+            && let Some(entry) = ws.selected_view().filter(|w| w.id == id)
         {
-            let ws = layout.workspaces().find(|ws| ws.active).unwrap();
             inspection.workspace(
                 ws.id.0.to_string(),
                 ws.index as u32,
@@ -32,6 +31,11 @@ pub(super) fn publish(
         inspection.done(serial);
         return;
     }
+    inspection.output_context(
+        layout.active_output().map(|id| id.0.to_string()),
+        nagi.scene.primary_output_id().map(|id| id.0.to_string()),
+    );
+    let mut remaining = MAX_ROWS;
     let result = super::each_workspace(&nagi.scene, |ws, output| {
         let count = ws.len();
         let rows = if scope == InspectionScope::Desktop {

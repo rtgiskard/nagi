@@ -2,9 +2,12 @@ use super::*;
 use wayland_client::WEnum::Value as Known;
 
 fn output(reply: &mut Reply, link: LinkStatus) {
+    monitor(reply, link, "DP-1", -10000000, 20, Transform::Flipped90);
+}
+fn monitor(reply: &mut Reply, link: LinkStatus, name: &str, x: i32, y: i32, transform: Transform) {
     reply
         .event(Event::Output {
-            name: "DP-1".into(),
+            name: name.into(),
             identity: None,
             connector_id: 61,
             crtc: 72,
@@ -20,10 +23,10 @@ fn output(reply: &mut Reply, link: LinkStatus) {
             refresh_mhz: 59940,
             width_mm: 500,
             height_mm: 300,
-            x: -10000000,
-            y: 20,
+            x,
+            y,
             scale_120: 151,
-            transform: Known(Transform::Flipped90),
+            transform: Known(transform),
         })
         .unwrap();
 }
@@ -57,7 +60,14 @@ fn outputs_preserve_scale_rotation_and_distinct_null_modes() {
             refresh_mhz: 0,
         })
         .unwrap();
-    output(&mut reply, LinkStatus::Unknown);
+    monitor(
+        &mut reply,
+        LinkStatus::Unknown,
+        "DP-2",
+        0,
+        0,
+        Transform::Normal,
+    );
     reply.event(Event::Done { cookie: COOKIE }).unwrap();
     let scale = 151. / 120.;
     let outputs = &reply.value["outputs"];
@@ -68,12 +78,41 @@ fn outputs_preserve_scale_rotation_and_distinct_null_modes() {
             "mode_fallback": true, "vrr_requested": false, "link_status": "bad",
             "requested_mode": {"size": [3840, 2160], "refresh_mhz": null},
             "size": [2560,1440], "refresh_mhz": 59940, "physical_mm": [500,300],
-            "position": [-10000000,20], "transform": "Flipped90", "scale": scale,
+            "position": [-10000000,20], "transform": "flipped-90", "scale": scale,
             "logical_size": [1440. / scale, 2560. / scale],
         })
     );
     assert_eq!(outputs[1].get("link_status"), Some(&Value::Null));
     assert_eq!(outputs[1].get("requested_mode"), Some(&Value::Null));
+}
+
+#[test]
+fn outputs_follow_layout_order_and_use_config_transform_names() {
+    let mut reply = Reply::new(Query::Outputs);
+    for (name, x, y, t) in [
+        ("D", 1, -3, Transform::_90),
+        ("C", 0, 3, Transform::Flipped180),
+        ("B", 0, 3, Transform::_270),
+        ("A", 0, -1, Transform::Normal),
+    ] {
+        monitor(&mut reply, LinkStatus::Good, name, x, y, t);
+    }
+    reply.event(Event::Done { cookie: COOKIE }).unwrap();
+    let outputs = reply.value["outputs"].as_array().unwrap();
+    assert!(
+        outputs
+            .iter()
+            .map(|o| (
+                o["name"].as_str().unwrap(),
+                o["transform"].as_str().unwrap()
+            ))
+            .eq([
+                ("A", "normal"),
+                ("B", "270"),
+                ("C", "flipped-180"),
+                ("D", "90")
+            ])
+    );
 }
 
 #[test]

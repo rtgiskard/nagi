@@ -1,22 +1,25 @@
 use super::nagi_control_v1::{self as control, NagiControlV1, Status};
 use crate::{
     layout::{
-        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceTarget,
+        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
+        WorkspaceTarget,
     },
     operation::{
         ColumnOperation, DesiredState, Destination, FocusTarget, Operation, Outcome, OutputTarget,
-        Transfer, WindowMode, WindowTarget,
+        Transfer, WindowMode, WindowTarget, parse_positive_id,
     },
     state::Nagi,
     window::{Mode, TagAction, WindowId},
 };
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, WEnum};
 
+fn control_id(identifier: &str) -> Option<u64> {
+    let id = parse_positive_id(identifier)?;
+    (id.to_string() == identifier).then_some(id)
+}
+
 fn control_window_id(identifier: &str) -> Option<WindowId> {
-    if identifier.starts_with(['+', '0']) {
-        return None;
-    }
-    identifier.parse::<u64>().ok().map(WindowId::from_raw)
+    control_id(identifier).map(WindowId::from_raw)
 }
 
 fn control_focus(target: WEnum<control::FocusTarget>) -> Option<Operation> {
@@ -132,7 +135,7 @@ fn control_output(
 }
 
 impl Nagi {
-    pub(super) fn control_blocked(&self) -> bool {
+    fn control_blocked(&self) -> bool {
         self.stopping
             || self.session_lock_active()
             || self
@@ -258,6 +261,11 @@ impl Dispatch<NagiControlV1, ()> for Nagi {
                         transfer,
                     )
                 }),
+            ),
+            Request::ActivateWorkspace { serial, identifier } => (
+                serial,
+                control_id(&identifier)
+                    .map(|id| Operation::Focus(FocusTarget::WorkspaceId(WorkspaceId(id)))),
             ),
             Request::WorkspaceIndex {
                 serial,

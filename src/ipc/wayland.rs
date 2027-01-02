@@ -46,14 +46,22 @@ fn connection() -> Result<Connection> {
 pub(super) struct Client<T> {
     shell: Option<NagiShellV1>,
     capabilities: Capability,
-    changed: bool,
+    initial_done: bool,
+    inspection_changed: bool,
     pub(super) error: Option<&'static str>,
     pub(super) data: T,
 }
 
 impl<T: 'static> Client<T> {
     pub(super) fn connect(capability: Capability, data: T) -> Result<(Self, EventQueue<Self>)> {
-        let conn = connection()?;
+        Self::bind(connection()?, capability, data)
+    }
+
+    pub(super) fn bind(
+        conn: Connection,
+        capability: Capability,
+        data: T,
+    ) -> Result<(Self, EventQueue<Self>)> {
         let mut queue = conn.new_event_queue();
         let handle = queue.handle();
         conn.display().get_registry(&handle, ());
@@ -61,11 +69,12 @@ impl<T: 'static> Client<T> {
         let mut client = Self {
             shell: None,
             capabilities: Capability::empty(),
-            changed: false,
+            initial_done: false,
+            inspection_changed: false,
             error: None,
             data,
         };
-        client.wait(&mut queue, |client| client.changed)?;
+        client.wait(&mut queue, |client| client.initial_done)?;
 
         if !client.capabilities.contains(capability) {
             if capability == Capability::Diagnostics {
@@ -126,20 +135,22 @@ impl<T: 'static> Client<T> {
     }
 
     pub(super) fn subscribe_inspection(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
-        self.changed = false;
         self.shell().subscribe_inspection();
         // The initial notification is deliberately bounded, just like all
         // protocol requests. A failed subscription reports an error without a
         // completion barrier and is therefore handled by check().
-        self.wait(queue, |client| client.changed)
+        self.wait(queue, |client| client.inspection_changed)
+    }
+
+    pub(super) fn take_inspection_change(&mut self) -> bool {
+        std::mem::take(&mut self.inspection_changed)
     }
 
     pub(super) fn next_batch(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
-        while !self.changed {
+        while !self.take_inspection_change() {
             queue.blocking_dispatch(self)?;
             self.check()?;
         }
-        self.changed = false;
         Ok(())
     }
 
@@ -205,7 +216,8 @@ impl<T: 'static> Dispatch<NagiShellV1, ()> for Client<T> {
             shell::Event::Capabilities { flags } => {
                 client.capabilities = Capability::from_bits_retain(flags.into());
             }
-            shell::Event::Done { .. } | shell::Event::InspectionChanged => client.changed = true,
+            shell::Event::Done { .. } => client.initial_done = true,
+            shell::Event::InspectionChanged => client.inspection_changed = true,
             shell::Event::SubscriptionFailed => {
                 client.error = Some("stream subscription limit reached")
             }

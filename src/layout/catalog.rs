@@ -62,23 +62,20 @@ impl LayoutState {
             })
     }
 
-    pub(crate) fn focused_view(&self) -> Option<WindowView> {
-        let ws = &self.workspace();
-        let column = ws.focused_column;
-        let view = WorkspaceView {
-            id: ws.id,
+    pub(crate) fn active_workspace_view(&self) -> WorkspaceView<'_> {
+        WorkspaceView {
+            id: self.workspace().id,
             index: self.workspace_index(),
             active: true,
-            workspace: ws,
+            workspace: self.workspace(),
             layout: self,
             stack: self.stack(),
-        };
-        if ws.floating_active {
-            let item = ws.floating.last()?;
-            Some(view.floating(item))
-        } else {
-            Some(view.tiled(column, ws.columns.get(column)?.focused))
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused_view(&self) -> Option<WindowView> {
+        self.active_workspace_view().selected_view()
     }
 }
 
@@ -95,6 +92,16 @@ impl Workspace {
 impl WorkspaceView<'_> {
     pub(crate) fn selected(&self) -> Option<WindowId> {
         self.workspace.selection()
+    }
+
+    pub(crate) fn selected_view(&self) -> Option<WindowView> {
+        let ws = self.workspace;
+        if ws.floating_active {
+            Some(self.floating(ws.floating.last()?))
+        } else {
+            let column = ws.focused_column;
+            Some(self.tiled(column, ws.columns.get(column)?.focused))
+        }
     }
 
     pub(crate) fn len(&self) -> usize {

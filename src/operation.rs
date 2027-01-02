@@ -2,7 +2,8 @@ use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
     layout::{
-        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceTarget,
+        ColumnDisplay, FocusDirection, OutputItem, Resize, ResizeChange, Selection, WorkspaceId,
+        WorkspaceTarget,
     },
     state::Nagi,
     window::{Mode, TagAction, WindowId},
@@ -18,6 +19,7 @@ pub(crate) enum FocusTarget {
     Previous,
     Urgent,
     Workspace(WorkspaceTarget),
+    WorkspaceId(WorkspaceId),
     Output(OutputTarget),
     Layer,
     Floating,
@@ -149,6 +151,13 @@ pub enum Operation {
     Quit,
 }
 
+pub(crate) fn parse_positive_id(value: &str) -> Option<u64> {
+    (!value.starts_with('+'))
+        .then(|| value.parse().ok())
+        .flatten()
+        .filter(|&id| id != 0)
+}
+
 impl Operation {
     pub(crate) fn output(target: OutputTarget, object: Option<OutputItem>) -> Self {
         match object {
@@ -269,11 +278,10 @@ impl Operation {
                 }),
                 "urgent" => Self::Focus(FocusTarget::Urgent),
                 "previous" => Self::Focus(FocusTarget::Previous),
-                _ if !arg.starts_with('+') => {
-                    let id = arg.parse().ok().filter(|&id| id != 0)?;
+                _ => {
+                    let id = parse_positive_id(arg)?;
                     Self::Focus(FocusTarget::Window(WindowId::from_raw(id)))
                 }
-                _ => return None,
             },
             "move-workspace" => Self::ReorderWorkspace {
                 down: match arg {
@@ -357,31 +365,36 @@ impl Nagi {
         }
     }
 
-    pub(crate) fn activate_workspace(&mut self, id: crate::layout::WorkspaceId) {
+    fn activate_workspace(&mut self, id: WorkspaceId) -> Outcome {
         let layout = &self.scene.layout;
-        let local = layout.workspaces().find(|w| w.id == id).map(|w| w.index);
-        if let Some(index) = local {
-            self.execute_operation(&Operation::Focus(FocusTarget::Workspace(
-                WorkspaceTarget::Index(index.try_into().unwrap()),
-            )));
-        } else {
-            let target = self.scene.output_ids().find_map(|target| {
-                let ws = layout.workspaces_for(target).find(|ws| ws.id == id)?;
-                Some((target.clone(), ws.index, ws.active))
-            });
-            match target {
-                Some((output, _, true)) => {
-                    self.navigate_output(&output, None);
-                }
-                Some((output, index, false)) => {
-                    let target = WorkspaceTarget::Index(index.try_into().unwrap());
-                    self.focus_other_output(&output, |layout| {
-                        layout.switch_workspace(target, None)
-                    });
-                }
-                None => {}
-            }
+        if layout.active_workspace_id() == id {
+            return Outcome::Unchanged;
         }
+        let local = layout
+            .workspaces()
+            .find(|ws| ws.id == id)
+            .map(|ws| ws.index);
+        if let Some(index) = local {
+            let target = WorkspaceTarget::Index(index.try_into().unwrap());
+            return self.operate_workspace(target, None);
+        }
+        let target = self
+            .scene
+            .output_ids()
+            .filter(|output| Some(*output) != layout.active_output())
+            .find_map(|output| {
+                let ws = layout.workspaces_for(output).find(|ws| ws.id == id)?;
+                Some((output.clone(), ws.index, ws.active))
+            });
+        let Some((output, index, active)) = target else {
+            return Outcome::NotFound;
+        };
+        Outcome::changed(if active {
+            self.navigate_output(&output, None)
+        } else {
+            let target = WorkspaceTarget::Index(index.try_into().unwrap());
+            self.focus_other_output(&output, |layout| layout.switch_workspace(target, None))
+        })
     }
 
     fn operate_workspace(
@@ -389,6 +402,10 @@ impl Nagi {
         target: WorkspaceTarget,
         selection: Option<Selection>,
     ) -> Outcome {
+        if matches!(target, WorkspaceTarget::Index(index) if index.get() == self.scene.layout.active_workspace_view().index)
+        {
+            return Outcome::Unchanged;
+        }
         if self.scene.exclusive_layer().is_none()
             && self.navigate_workspace(SERIAL_COUNTER.next_serial(), selection, |layout| {
                 layout.navigate_workspace(target, selection)
@@ -446,6 +463,7 @@ impl Nagi {
                     layout.focus_direction(direction, wrap).is_some()
                 }),
             Focus::Output(ref output) => return self.operate_output(output, None),
+            Focus::WorkspaceId(id) => return self.activate_workspace(id),
             Focus::Workspace(target) => return self.operate_workspace(target, None),
         })
     }

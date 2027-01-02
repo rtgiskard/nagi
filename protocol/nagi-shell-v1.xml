@@ -43,7 +43,7 @@
       <arg name="identifier" type="string"/>
     </event>
     <event name="output_focus">
-      <arg name="identifier" type="string" allow-null="true" summary="output owning keyboard focus"/>
+      <arg name="identifier" type="string" allow-null="true" summary="active output for seat operations, even without a focused window"/>
     </event>
     <event name="workspace">
       <arg name="workspace" type="new_id" interface="nagi_workspace_v1"/>
@@ -110,7 +110,8 @@
       <description summary="observe snapshot invalidation without desktop objects">
         Sends inspection_changed immediately on success and when a snapshot may
         be stale. Changes coalesce until the next inspect request on this root.
-        This stream is independent of the desktop done barrier.
+        Any scope acknowledges the notification, but only refreshes that scope.
+        Treat other cached scopes as stale. This stream is independent of done.
       </description>
     </request>
     <event name="inspection_changed"/>
@@ -425,6 +426,14 @@
       <arg name="connector" type="string"/>
       <arg name="transfer" type="uint" enum="output_transfer"/>
     </request>
+    <request name="activate_workspace">
+      <description summary="activate a workspace by session ID on its current output">
+        The identifier is a positive decimal without a sign or leading zero.
+        A workspace absent from the current catalog returns not_found.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="identifier" type="string" summary="decimal identifier from nagi_workspace_v1.id"/>
+    </request>
   </interface>
 
   <interface name="nagi_inspect_v1" version="2">
@@ -533,6 +542,14 @@
       <description summary="the root subscription has stopped"/>
     </event>
     <request name="destroy" type="destructor"/>
+    <event name="output_context">
+      <description summary="sent before workspace groups for desktop and workspaces scopes">
+        The active connector is the seat's default target. Each output has its
+        own active workspace. Both connector names are null when detached.
+      </description>
+      <arg name="active_output" type="string" allow-null="true"/>
+      <arg name="primary_output" type="string" allow-null="true"/>
+    </event>
   </interface>
 
   <interface name="nagi_diagnostics_v1" version="2">

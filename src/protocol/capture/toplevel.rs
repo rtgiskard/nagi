@@ -94,7 +94,7 @@ pub(super) fn resolve(
     (size.w > 0 && size.h > 0).then_some((output.clone(), Some(id), size))
 }
 
-fn metadata(surface: &ToplevelSurface, publish: impl FnOnce(&str, &str)) {
+fn metadata<T>(surface: &ToplevelSurface, read: impl FnOnce(&str, &str) -> T) -> T {
     with_states(surface.wl_surface(), |states| {
         let role = states
             .data_map
@@ -102,20 +102,21 @@ fn metadata(surface: &ToplevelSurface, publish: impl FnOnce(&str, &str)) {
             .unwrap()
             .lock()
             .unwrap();
-        publish(
+        read(
             role.title.as_deref().unwrap_or_default(),
             role.app_id.as_deref().unwrap_or_default(),
-        );
-    });
+        )
+    })
 }
 
 impl Capture {
     pub(crate) fn window_mapped(&mut self, id: WindowId, surface: &ToplevelSurface) {
-        metadata(surface, |title, app_id| {
-            let handle = self.toplevels.list.new_toplevel::<Nagi>(title, app_id);
-            handle.user_data().insert_if_missing(|| id);
-            self.toplevels.handles.insert(id, handle);
+        let (title, app_id) = metadata(surface, |title, app_id| {
+            (title.to_owned(), app_id.to_owned())
         });
+        let handle = self.toplevels.list.new_toplevel::<Nagi>(title, app_id);
+        handle.user_data().insert_if_missing(|| id);
+        self.toplevels.handles.insert(id, handle);
     }
 
     pub(in crate::protocol) fn foreign_identifier(&self, id: WindowId) -> String {

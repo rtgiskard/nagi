@@ -139,7 +139,6 @@ impl Shell {
                 stream => stream.invalidate(),
             };
         }
-        // An unmapped window will publish current metadata on its first map.
         if known {
             self.pending = match self.pending {
                 Pending::Idle | Pending::Drag | Pending::Sample(None) => Pending::Sample(Some(id)),
@@ -156,11 +155,24 @@ impl Shell {
             }
         }
     }
+
+    // Geometry and appearance have no desktop child properties. Keep the
+    // batch barrier without replacing pending metadata or membership work.
+    pub(crate) fn catalog_changed(&mut self) {
+        self.schedule_sample(Pending::Sample(None));
+    }
+
     pub(crate) fn drag_changed(&mut self) {
+        self.schedule_sample(Pending::Drag);
+    }
+
+    fn schedule_sample(&mut self, sample: Pending) {
+        let mut invalidated = false;
         for sub in &mut self.subscriptions {
-            if sub.stream.invalidate() && self.pending == Pending::Idle {
-                self.pending = Pending::Drag;
-            }
+            invalidated |= sub.stream.invalidate();
+        }
+        if invalidated && matches!(self.pending, Pending::Idle | Pending::Drag) {
+            self.pending = sample;
         }
     }
     pub(crate) fn flush_drag(&mut self) {
@@ -311,11 +323,7 @@ impl Nagi {
             return;
         }
         let pending = std::mem::take(&mut self.nagi_shell.pending);
-        let focused = self
-            .nagi_shell
-            .subscriptions
-            .iter()
-            .any(|s| matches!(s.stream, Stream::Desktop(_)))
+        let focused = matches!(pending, Pending::Desktop)
             .then(|| self.focused_window())
             .flatten();
         let overview_state = if self.scene.overview.open() {

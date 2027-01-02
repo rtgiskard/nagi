@@ -88,6 +88,15 @@ fn join(hi: u32, lo: u32) -> u64 {
     (u64::from(hi) << 32) | u64::from(lo)
 }
 
+fn output_order(output: &Value) -> (i64, i64, &str) {
+    let position = &output["position"];
+    (
+        position[0].as_i64().unwrap(),
+        position[1].as_i64().unwrap(),
+        output["name"].as_str().unwrap(),
+    )
+}
+
 impl Reply {
     fn new(query: Query) -> Self {
         let value = match query {
@@ -184,12 +193,21 @@ impl Reply {
                 let output = self.output.as_mut().ok_or("geometry outside output")?;
                 let scale = f64::from(scale_120) / 120.;
                 let transform = known(transform)?;
-                let (w, h) = match transform {
-                    Transform::_90
-                    | Transform::_270
-                    | Transform::Flipped90
-                    | Transform::Flipped270 => (height, width),
-                    _ => (width, height),
+                let (name, rotated) = match transform {
+                    Transform::Normal => ("normal", false),
+                    Transform::_90 => ("90", true),
+                    Transform::_180 => ("180", false),
+                    Transform::_270 => ("270", true),
+                    Transform::Flipped => ("flipped", false),
+                    Transform::Flipped90 => ("flipped-90", true),
+                    Transform::Flipped180 => ("flipped-180", false),
+                    Transform::Flipped270 => ("flipped-270", true),
+                    _ => return Err("unknown output transform"),
+                };
+                let (w, h) = if rotated {
+                    (height, width)
+                } else {
+                    (width, height)
                 };
                 output["size"] = json!([width, height]);
                 output["refresh_mhz"] = refresh_mhz.into();
@@ -197,7 +215,7 @@ impl Reply {
                 output["logical_size"] = json!([f64::from(w) / scale, f64::from(h) / scale]);
                 output["position"] = json!([x, y]);
                 output["scale"] = scale.into();
-                output["transform"] = format!("{transform:?}").into();
+                output["transform"] = name.into();
             }
             Event::RequestedMode {
                 width,
@@ -317,8 +335,13 @@ impl Reply {
                     Query::Stats { .. } if self.value.get("output_at_end").is_none() => {
                         return Err("missing measured output");
                     }
-                    _ => self.done = true,
+                    Query::Outputs => self.value["outputs"]
+                        .as_array_mut()
+                        .unwrap()
+                        .sort_unstable_by(|a, b| output_order(a).cmp(&output_order(b))),
+                    _ => {}
                 }
+                self.done = true;
             }
             Event::Failed {
                 cookie: COOKIE,

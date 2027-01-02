@@ -197,9 +197,13 @@ impl Nagi {
         let Some(id) = self.scene.windows.id_for_surface(surface.wl_surface()) else {
             return;
         };
+        // Mapping publishes the latest role metadata and resolves opening rules.
+        if !self.scene.windows.mapped(id) {
+            return;
+        }
         self.nagi_shell.metadata_changed(id);
         self.capture.window_metadata(id, surface);
-        if affects_style && self.scene.windows.mapped(id) {
+        if affects_style {
             self.refresh_window_style(id);
         }
     }

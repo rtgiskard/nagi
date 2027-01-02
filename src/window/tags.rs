@@ -97,7 +97,7 @@ impl Nagi {
             return false;
         }
         self.refresh_window_style(id);
-        self.desktop_changed();
+        self.nagi_shell.catalog_changed();
         true
     }
 }

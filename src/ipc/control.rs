@@ -103,6 +103,10 @@ fn request(action: Operation) -> Option<Request<'static>> {
         Operation::Focus(FocusTarget::Urgent) => focus(control::FocusTarget::Urgent),
         Operation::Focus(FocusTarget::Layer) => Request::SwitchLayer { serial },
         Operation::Focus(FocusTarget::Floating) => Request::CycleFloating { serial },
+        Operation::Focus(FocusTarget::WorkspaceId(id)) => Request::ActivateWorkspace {
+            serial,
+            identifier: id.0.to_string(),
+        },
         Operation::Focus(FocusTarget::Workspace(target)) => {
             workspace(target, control::Transfer::Focus)?
         }
@@ -289,6 +293,27 @@ mod tests {
             request(Operation::parse("focus-window", Some("00042"), None, None).unwrap()),
             Some(Request::ActivateToplevel { identifier, .. }) if identifier == "42"
         ));
+    }
+
+    #[test]
+    fn session_ids_are_explicit_and_not_binding_arguments() {
+        fn parse(name: &str, arg: &str) -> Option<Request<'static>> {
+            super::super::parse_action(name, Some(arg), None, None).and_then(request)
+        }
+        assert!(matches!(
+            parse("focus-workspace", "id:00017"),
+            Some(Request::ActivateWorkspace { identifier, .. }) if identifier == "17"
+        ));
+        assert!(matches!(
+            parse("close-window", "0042"),
+            Some(Request::CloseToplevel { identifier, .. }) if identifier == "42"
+        ));
+        for id in ["", "0", "+1", "-1", "18446744073709551616"] {
+            assert!(parse("focus-workspace", &format!("id:{id}")).is_none());
+            assert!(parse("close-window", id).is_none());
+        }
+        assert!(Operation::parse("focus-workspace", Some("id:17"), None, None).is_none());
+        assert!(Operation::parse("close-window", Some("42"), None, None).is_none());
     }
 
     #[test]

@@ -3,9 +3,18 @@ mod diagnostics;
 mod inspect;
 mod wayland;
 
-use crate::{Result, cli, operation::Operation};
+use crate::{
+    Result, cli,
+    layout::WorkspaceId,
+    operation::{FocusTarget, Operation, WindowTarget, parse_positive_id},
+    window::WindowId,
+};
 use serde_json::json;
-use std::{env, ffi::OsStr};
+use std::{
+    env,
+    ffi::OsStr,
+    io::{self, Write},
+};
 
 const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
@@ -18,7 +27,7 @@ Actions:
   focus-window                                    up|down [--wrap] or ID|previous|urgent
   focus-column                                    left|right
   focus-layer toggle | focus-floating next
-  close-window
+  close-window [ID]
   move-window                                     up|down
   move-column | consume-or-expel                   left|right
   center-column | expand-column
@@ -27,7 +36,8 @@ Actions:
   set-column-width | set-window-height            SIZE|next|previous|reset
   tag add|remove|toggle NAME | tag clear
   move-workspace                                  up|down
-  focus-workspace | move-window-to-workspace | move-column-to-workspace  up|down|INDEX
+  focus-workspace                                 up|down|INDEX|id:WORKSPACE_ID
+  move-window-to-workspace | move-column-to-workspace  up|down|INDEX
   focus-output                                    NAME|left|right|up|down|next|previous
   move-window-to-output | move-column-to-output | move-workspace-to-output
                                                   NAME|left|right|up|down|next|previous
@@ -46,6 +56,7 @@ Options:
 
 SIZE: logical pixels or percentage; a leading + or - makes a relative change.
 ID: positive decimal window ID from query windows.
+WORKSPACE_ID: positive decimal session ID from query workspaces.
 INDEX: one-based 32-bit workspace number from query workspaces or the next empty workspace.
 DRM only: query drm, query outputs and stats.
 TIME is an integer with ms or s suffix, up to 60s. Default: 0s warmup, 5s measurement.";
@@ -56,8 +67,21 @@ fn invalid() -> Box<dyn std::error::Error> {
     cli::usage(INVALID)
 }
 
+fn json_only(args: impl Iterator<Item = std::ffi::OsString>) -> Result<bool> {
+    let mut seen = false;
+    for arg in args {
+        if arg == "--json" && !seen {
+            seen = true;
+        } else {
+            return Err(invalid());
+        }
+    }
+    Ok(seen)
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DesktopQuery {
+    Stream,
     Windows,
     Workspaces,
     FocusedWindow,
@@ -72,20 +96,45 @@ fn parse_query(name: &str) -> Option<DesktopQuery> {
     }
 }
 
+// Session identities are meaningful to running clients, not persistent bindings.
+fn parse_action(
+    name: &str,
+    arg: Option<&str>,
+    second: Option<&str>,
+    wrap: Option<bool>,
+) -> Option<Operation> {
+    let id = parse_positive_id;
+    if let (Some(arg), None, None) = (arg, second, wrap) {
+        match name {
+            "close-window" => {
+                return Some(Operation::Close(WindowTarget::Id(WindowId::from_raw(id(
+                    arg,
+                )?))));
+            }
+            "focus-workspace" => {
+                if let Some(raw) = arg.strip_prefix("id:") {
+                    return Some(Operation::Focus(FocusTarget::WorkspaceId(WorkspaceId(id(
+                        raw,
+                    )?))));
+                }
+            }
+            _ => {}
+        }
+    }
+    if name == "quit" {
+        return None;
+    }
+    Operation::parse(name, arg, second, wrap)
+}
+
 pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
     let command = args.next().ok_or_else(invalid)?;
     let mut json_out = false;
     match command.to_str() {
-        Some("-h" | "--help") => {
-            println!("{HELP}");
-            Ok(())
-        }
+        Some("-h" | "--help") => output(|out| writeln!(out, "{HELP}")).map(drop),
         Some("action") => {
             let name = args.next().ok_or_else(invalid)?;
             let name = name.to_str().ok_or_else(invalid)?;
-            if name == "quit" {
-                return Err(invalid());
-            }
             let mut values = [None, None];
             let mut count = 0;
             let mut wrap = None;
@@ -113,7 +162,7 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
                     Some(option.into_string().map_err(|_| invalid())?);
                 count += 1;
             }
-            let action = Operation::parse(name, values[0].as_deref(), values[1].as_deref(), wrap)
+            let action = parse_action(name, values[0].as_deref(), values[1].as_deref(), wrap)
                 .ok_or_else(invalid)?;
             print_control(action, json_out)
         }
@@ -131,29 +180,19 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
             print_control(action, json_out)
         }
         Some("event-stream") => {
-            for arg in args {
-                if json_out || arg != "--json" {
-                    return Err(invalid());
-                }
-                json_out = true;
-            }
-            inspect::run(None, json_out)
+            json_out = json_only(args)?;
+            inspect::run(DesktopQuery::Stream, json_out)
         }
         Some("query") => {
             let name = args
                 .next()
                 .and_then(|v| v.into_string().ok())
                 .ok_or_else(invalid)?;
-            for arg in args {
-                if json_out || arg != "--json" {
-                    return Err(invalid());
-                }
-                json_out = true;
-            }
+            json_out = json_only(args)?;
             match name.as_str() {
                 "drm" => diagnostics::run(diagnostics::Query::Drm, json_out),
                 "outputs" => diagnostics::run(diagnostics::Query::Outputs, json_out),
-                _ => inspect::run(Some(parse_query(&name).ok_or_else(invalid)?), json_out),
+                _ => inspect::run(parse_query(&name).ok_or_else(invalid)?, json_out),
             }
         }
         Some("stats") => {
@@ -212,13 +251,26 @@ fn print_control(action: Operation, json_out: bool) -> Result<()> {
     print_response(&value, json_out)
 }
 
-pub(super) fn print_response(value: &serde_json::Value, json_out: bool) -> Result<()> {
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(value)?)
-    } else {
-        crate::cli::print_human(value)
+// Only a closed stdout is normal termination; never swallow transport errors.
+fn output(write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>) -> Result<bool> {
+    let mut out = io::stdout().lock();
+    match write(&mut out).and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(err) => Err(err.into()),
     }
-    Ok(())
+}
+
+fn print_response(value: &serde_json::Value, json_out: bool) -> Result<()> {
+    output(|out| {
+        if json_out {
+            serde_json::to_writer_pretty(&mut *out, value)?;
+            writeln!(out)
+        } else {
+            cli::print_human(out, value)
+        }
+    })
+    .map(drop)
 }
 
 #[cfg(test)]

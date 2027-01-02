@@ -328,9 +328,6 @@ impl Desktop {
                 .focus(focus.and_then(|id| self.toplevels[&id].resource.as_ref()));
             self.focus = focus;
         }
-        // A pending publication is also a valid empty batch. This keeps the
-        // shell done barrier aligned with catalog-only redraw samples used by
-        // the inspection-backed event stream.
         self.initial = false;
         Ok(())
     }
@@ -360,10 +357,9 @@ impl Dispatch<NagiWorkspaceV1, WorkspaceId> for Nagi {
                     .iter()
                     .filter_map(|sub| sub.stream.desktop())
                     .any(|sub| sub.workspace_active(id, resource));
-                if !active || state.control_blocked() {
-                    return;
+                if active {
+                    state.apply_control(Operation::Focus(FocusTarget::WorkspaceId(*id)));
                 }
-                state.activate_workspace(*id);
             }
             nagi_workspace_v1::Request::Destroy => {
                 for sub in &mut state.nagi_shell.subscriptions {

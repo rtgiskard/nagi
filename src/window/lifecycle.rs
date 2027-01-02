@@ -483,7 +483,7 @@ impl Nagi {
             }
         } else {
             if old.visual.size != geometry.visual.size {
-                self.desktop_changed();
+                self.nagi_shell.catalog_changed();
             }
             if background.is_none() && self.scene.overview.visible() {
                 // Hidden rows can still be visible in the preview.
@@ -564,7 +564,7 @@ impl Nagi {
             {
                 self.nagi_shell.drag_changed();
             } else {
-                self.desktop_changed();
+                self.nagi_shell.catalog_changed();
             }
         }
         output
@@ -606,13 +606,6 @@ impl Nagi {
         }
         self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
         self.desktop_changed();
-        self.invalidate_pointer();
-        self.request_redraw();
-    }
-
-    pub(crate) fn all_layouts_changed(&mut self) {
-        self.desktop_changed();
-        self.scene.invalidate_layout();
         self.invalidate_pointer();
         self.request_redraw();
     }
