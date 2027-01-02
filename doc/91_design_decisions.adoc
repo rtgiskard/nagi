@@ -176,6 +176,20 @@ resume at that size without drawing intermediate sizes or receiving periodic
 callbacks while hidden. Unmapping ends the wait; a late response must not
 authorize a new mapping.
 
+==== Opening presentation
+
+Opening is a scene presentation effect, not a layout or client-geometry
+change. The layout target and input projection become final immediately. The
+window's surface tree, popups and compositor decorations may be rendered into
+one short-lived offscreen aggregate and transformed around the visual window
+center. The aggregate is cacheable while its ordered inputs, geometry and
+surface commits remain unchanged; live rendering resumes when the transition
+ends or the window is unmapped. Because the offscreen pass cannot observe
+final output occlusion per child surface, it must not promote aggregate child
+states as individual presentation feedback. This intentionally defers child
+presentation until live rendering resumes rather than reporting hidden
+content as presented.
+
 ==== One scene, two consumers
 
 The scene is a view over the layout and window registry, not another window
@@ -414,11 +428,12 @@ Implementation terms such as shader names, framebuffer formats, texture pool
 sizes, and render-pass order do not belong in the user configuration. The
 configuration expresses intent; the renderer chooses a valid implementation.
 
-At startup, the parsed `Config` is split at the session boundary. `Nagi`
-retains environment, keybinds and cursor settings, the scene takes layout and
-window rules, and the backend receives only input-device, output and direct
-presentation settings. Session startup and Xwayland policy remain session
-inputs. No backend retains a partially consumed desktop `Config`.
+At startup, the parsed `Config` is split at the session boundary. The
+compositor state retains environment, keybinds and cursor settings; the scene
+takes layout and window rules, and the backend receives only input-device,
+output and direct presentation settings. Session startup and Xwayland policy
+remain session inputs. No backend retains a partially consumed desktop
+`Config`.
 
 Window appearance policy groups border, focus-ring and shadow state by the
 decoration that owns it. A rule keeps optional overrides for each group, so

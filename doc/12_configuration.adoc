@@ -557,10 +557,14 @@ transitions use `animation-duration-ms`
 `ease-out`, or `ease-in-out`). The default critically damped `spring` settles
 without overshoot; workspace changes settle slightly faster (372 ms by
 default). Window movements use 80% of the configured duration. New windows
-fade in over at most 150 ms and focus decorations change over at most 100 ms.
-Set the duration to `0` to snap immediately.
-These settings affect presentation only; layout targets and focus state change
-immediately.
+appear as a whole-window transition over at most 150 ms: their surface tree,
+popups and compositor decorations are rendered together, then scaled from
+0.5 to 1.0 around the visual window center while fading in. Focus decorations
+change over at most 100 ms. Set the duration to `0` to snap immediately.
+These settings affect presentation only; layout targets, focus state and input
+positions change immediately. Opening presentation feedback is deferred until
+the live surface tree resumes, so occluded child surfaces are never reported
+as presented by the offscreen aggregate.
 
 == Input
 
