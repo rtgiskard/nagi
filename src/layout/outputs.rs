@@ -112,8 +112,11 @@ impl LayoutState {
         id: &OutputId,
         viewport: Size<f64, Logical>,
         area: Rectangle<f64, Logical>,
+        scale: f64,
     ) -> bool {
-        self.with_output(id, |layout| layout.set_output_geometry(viewport, area))
+        self.with_output(id, |layout| {
+            layout.set_output_geometry(viewport, area, scale)
+        })
     }
 
     pub(crate) fn remove_output(&mut self, id: &OutputId, fallback: Option<&OutputId>) {
@@ -216,6 +219,36 @@ mod tests {
         layout.bind_output(a.clone());
         layout.set_viewport((1200., 800.).into());
         (layout, a, b)
+    }
+
+    #[test]
+    fn workspace_transfer_realigns_spacing_without_changing_fixed_requests() {
+        let (mut layout, a, b) = pair();
+        let size = (1200., 800.).into();
+        let bounds = Rectangle::from_size(size);
+        layout.set_geometry_for(&b, size, bounds, 1.25);
+        let mut options = layout.options.clone();
+        options.gaps = 2;
+        options.default_column_width = Some(crate::layout::Width::Fixed(401.));
+        layout.reload_options(options);
+        let id = WindowId::from_raw;
+        for n in 1..=2 {
+            layout.insert_window(id(n), Default::default());
+        }
+        for (output, scale, width, gap) in [(b, 1.25, 501., 3.), (a, 1., 401., 2.)] {
+            assert!(layout.transfer_output(&output, Some(OutputItem::Workspace)));
+            layout.bind_output(output);
+            let first = layout.geometry(id(1)).unwrap();
+            let second = layout.geometry(id(2)).unwrap();
+            assert_eq!((first.size.w * scale).round(), width);
+            assert_eq!(((second.loc.x - first.loc.x) * scale).round(), width + gap);
+            assert_eq!(layout.target_size(id(1)).unwrap().w, 401);
+            assert!(
+                layout
+                    .sizes(None)
+                    .all(|(_, size, _)| size.unwrap().w == 401)
+            );
+        }
     }
 
     #[test]

@@ -74,7 +74,6 @@ impl LayoutState {
     // The caller already has the selected id. Only a surviving stack needs
     // reconfiguration in addition to the window changing layers.
     pub(crate) fn toggle_floating(&mut self) -> Option<usize> {
-        let area = self.area();
         let work_area = self.work_area();
         let ws = self.workspace_mut();
         if ws.floating_active {
@@ -90,7 +89,7 @@ impl LayoutState {
         let index = ws.focused_column;
         let column = ws.columns.get(index)?;
         let row = column.focused;
-        let size = column.rect(row, area).size;
+        let size = column.requested_size(&column.tiles[row]).to_f64();
         let (mut tile, empty) = ws.take_row(index, row);
         tile.weight = 1.;
         ws.raise_float(Floating::new(tile, size, work_area));

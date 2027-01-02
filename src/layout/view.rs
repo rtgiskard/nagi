@@ -7,9 +7,9 @@ impl Workspace {
         let Some(col) = self.columns.get(self.focused_column) else {
             return false;
         };
-        let x = (area.left + (area.width - col.resolved) / 2.).clamp(
+        let x = (area.left + (area.width - col.occupied_width) / 2.).clamp(
             bounds.loc.x,
-            bounds.loc.x + (bounds.size.w - col.resolved).max(0.),
+            bounds.loc.x + (bounds.size.w - col.occupied_width).max(0.),
         );
         if self.screen_x == x {
             return false;
@@ -23,12 +23,12 @@ impl Workspace {
             self.screen_x = 0.;
             return;
         };
-        if centered || col.resolved >= area.width {
+        if centered || col.occupied_width >= area.width {
             self.center(area, bounds);
         } else {
             self.screen_x = self
                 .screen_x
-                .clamp(area.left, area.left + (area.width - col.resolved));
+                .clamp(area.left, area.left + (area.width - col.occupied_width));
         }
     }
 }
@@ -67,7 +67,9 @@ impl LayoutState {
         } else {
             index + 1
         };
-        let pair = columns[index].resolved + self.area().gap + columns[neighbor].resolved;
+        let area = self.area();
+        let pair =
+            columns[index].occupied_width + area.column_gap + columns[neighbor].occupied_width;
         let screen_x = columns[index].x - self.view_x();
         let ws = self.workspace_mut();
         ws.screen_x = screen_x;
@@ -87,7 +89,7 @@ impl LayoutState {
         let Some(active) = cols.get(index) else {
             return false;
         };
-        if active.full_width || active.resolved >= self.area().width {
+        if active.full_width || active.occupied_width >= self.area().width {
             return false;
         }
         if self.centered(self.workspace()) {
@@ -96,19 +98,25 @@ impl LayoutState {
 
         // Only fully visible neighbors reserve space. Use the destination,
         // not an intermediate sample from a focus animation.
-        let left = self.view_x() + self.area().left;
-        let right = left + self.area().width;
+        let area = self.area();
+        let left = self.view_x() + area.left;
+        let right = left + area.width;
         let (start, end) = self.stack().horizontal_column_range(left - 1e-7, right);
-        let last = cols[start..end].partition_point(|c| c.x + c.resolved <= right + 1e-7) + start;
+        let last =
+            cols[start..end].partition_point(|c| c.x + c.occupied_width <= right + 1e-7) + start;
         if !(start..last).contains(&index) {
             return false;
         }
         if last == start + 1 {
             return self.resize_focused(Resize::FullWidth(crate::operation::DesiredState::On));
         }
-        let used = cols[last - 1].x + cols[last - 1].resolved - cols[start].x;
-        let target = (active.resolved + self.area().width - used).floor();
-        if target <= active.resolved {
+        let used = cols[last - 1].x + cols[last - 1].occupied_width - cols[start].x;
+        let target = area
+            .grid
+            .fitting_request(active.occupied_width + area.width - used);
+        if target <= f64::from(active.requested_width)
+            || area.grid.extent(target) <= active.occupied_width
+        {
             return false;
         }
         let x = active.x - cols[start].x + self.area().left;
@@ -182,6 +190,24 @@ mod tests {
         assert_eq!(l.view_x(), 284.);
         l.resize_focused(Resize::width_px(1500));
         assert_eq!(l.view_x(), 584.);
+    }
+
+    #[test]
+    fn expansion_uses_the_last_available_physical_pixel() {
+        let mut l = LayoutState::default();
+        l.options.center_focused_column = CenterFocusedColumn::Never;
+        let size = (1536., 800.).into();
+        l.set_output_geometry(size, Rectangle::from_size(size), 1.25);
+        let id = WindowId::from_raw;
+        for (n, width) in [(1, 312.), (2, 1200.)] {
+            l.options.default_column_width = Some(crate::layout::Width::Fixed(width));
+            l.insert_window(id(n), Default::default());
+        }
+        assert!(l.expand_column());
+        assert_eq!(l.target_size(id(2)).unwrap().w, 1201);
+        let rect = l.focused_view().unwrap().target.unwrap();
+        assert_eq!(((rect.loc.x + rect.size.w) * 1.25).round(), 1920. - 13.);
+        assert!(!l.expand_column());
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Width {
     }
 
     fn resolve(self, area: Area) -> f64 {
-        self.pixels(area.width, area.gap)
+        self.pixels(area.width, area.column_gap)
     }
 
     fn pixels(self, length: f64, gap: f64) -> f64 {
@@ -85,13 +85,46 @@ impl Width {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PixelGrid {
+    scale: f64,
+}
+
+impl Default for PixelGrid {
+    fn default() -> Self {
+        Self { scale: 1. }
+    }
+}
+
+impl PixelGrid {
+    fn align(self, length: f64) -> f64 {
+        (length * self.scale).round() / self.scale
+    }
+
+    // The next integer configure can skip a pixel. Keep the largest request
+    // whose rounded extent fits, leaving any unusable remainder at the edge.
+    fn fitting_request(self, room: f64) -> f64 {
+        let pixels = (room * self.scale).round();
+        ((pixels + 0.5) / self.scale).ceil() - 1.
+    }
+
+    fn extent(self, length: f64) -> f64 {
+        if length == 0. {
+            0.
+        } else {
+            (length * self.scale).round().max(1.) / self.scale
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Area {
+    grid: PixelGrid,
     width: f64,
     height: f64,
     left: f64,
     top: f64,
-    gap: f64,
+    column_gap: f64,
     row_gap: f64,
 }
 
@@ -99,8 +132,9 @@ impl Area {
     fn new(
         work_area: Rectangle<f64, Logical>,
         options: &crate::config::layout::LayoutConfig,
+        grid: PixelGrid,
     ) -> Self {
-        let gap = f64::from(options.gaps);
+        let gap = grid.extent(options.gaps.into());
         let struts = &options.struts;
         // On small outputs shrink opposite margins together, keeping at least
         // half the span for tiles and preserving asymmetric reservations.
@@ -118,11 +152,12 @@ impl Area {
         let (left, width) = inset(work_area.size.w, struts.left, struts.right);
         let (top, height) = inset(work_area.size.h, struts.top, struts.bottom);
         Self {
+            grid,
             width,
             height,
             left: work_area.loc.x + left,
             top: work_area.loc.y + top,
-            gap: gap.min(work_area.size.w / 4.),
+            column_gap: gap.min(work_area.size.w / 4.),
             row_gap: gap,
         }
     }
@@ -135,7 +170,8 @@ struct Tile {
     mapped_width: i32,
     weight: f64,
     y: f64,
-    height: f64,
+    requested_height: i32,
+    occupied_height: f64,
 }
 
 impl Tile {
@@ -150,7 +186,8 @@ impl Tile {
             mapped_width,
             weight: 1.,
             y: 0.,
-            height: 0.,
+            requested_height: 0,
+            occupied_height: 0.,
         }
     }
 }
@@ -184,7 +221,8 @@ struct Column {
     full_width: bool,
     manual_height: Option<(WindowId, Width)>,
     x: f64,
-    resolved: f64,
+    requested_width: i32,
+    occupied_width: f64,
 }
 
 // Relative pixel changes start from the integer size requested from the client.
@@ -194,6 +232,10 @@ fn request_width(width: f64) -> i32 {
 
 fn request_height(height: f64) -> i32 {
     height.round().max(1.) as i32
+}
+
+fn float_request(size: Size<f64, Logical>) -> Size<i32, Logical> {
+    (request_width(size.w), request_height(size.h)).into()
 }
 
 fn bounded(value: f64, min: i32, max: i32) -> f64 {
@@ -206,6 +248,12 @@ fn bounded(value: f64, min: i32, max: i32) -> f64 {
 }
 
 impl Column {
+    // A pixel-aligned extent may round down to a different logical size. Never
+    // derive a configure or a relative resize from the occupied rectangle.
+    fn requested_size(&self, tile: &Tile) -> Size<i32, Logical> {
+        (self.requested_width, tile.requested_height).into()
+    }
+
     fn single(tile: Tile, width: Width, full_width: bool, display: ColumnDisplay) -> Self {
         Self {
             display,
@@ -215,7 +263,8 @@ impl Column {
             full_width,
             manual_height: None,
             x: 0.,
-            resolved: 0.,
+            requested_width: 0,
+            occupied_width: 0.,
         }
     }
 
@@ -231,12 +280,13 @@ impl Column {
         // A stack of minimum heights can exceed the display. Keep its selected
         // row visible without redistributing sizes or issuing new configures.
         let selected = &self.tiles[self.focused];
-        let shift = (selected.y - area.top + selected.height - area.height.round())
+        let bottom = selected.y - area.top + selected.occupied_height;
+        let shift = (bottom - area.grid.align(area.height))
             .max(0.)
             .min(selected.y - area.top);
         Rectangle::new(
             (self.x, t.y - shift).into(),
-            (self.resolved, t.height).into(),
+            (self.occupied_width, t.occupied_height).into(),
         )
     }
 }
@@ -279,7 +329,7 @@ impl Workspace {
         for col in &mut self.columns {
             col.arrange(area);
         }
-        self.position_from(0, area.gap);
+        self.position_from(0, area.column_gap);
         self.fit(area, work_area, centered);
     }
 
@@ -288,11 +338,11 @@ impl Workspace {
             0.
         } else {
             let prev = &self.columns[first - 1];
-            prev.x + prev.resolved + gap
+            prev.x + prev.occupied_width + gap
         };
         for col in &mut self.columns[first..] {
             col.x = x;
-            x += col.resolved + gap;
+            x += col.occupied_width + gap;
         }
     }
 
@@ -359,6 +409,18 @@ impl WorkspaceStack {
 
     pub(crate) fn view_x(&self) -> f64 {
         self.workspace.view_x()
+    }
+
+    // Snap the shared screen anchor before subtracting it from a column's
+    // logical position. Reconstructing it later can move a half-pixel tie.
+    pub(crate) fn projected_view_x(&self, scroll: f64) -> f64 {
+        let ws = &self.workspace;
+        let Some(column) = ws.columns.get(ws.focused_column) else {
+            return scroll;
+        };
+        let scale = self.area.grid.scale;
+        let screen = crate::output::pixel_position(ws.screen_x - scroll, scale);
+        column.x - screen / scale
     }
 
     pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
@@ -487,7 +549,7 @@ impl LayoutState {
 
     #[cfg(test)]
     pub fn set_viewport(&mut self, viewport: Size<f64, Logical>) {
-        self.set_output_geometry(viewport, Rectangle::from_size(viewport));
+        self.set_output_geometry(viewport, Rectangle::from_size(viewport), 1.);
     }
 
     /// Only changes to the tiling area or view alignment affect existing stacks.
@@ -508,7 +570,7 @@ impl LayoutState {
             center_always || (center_single && workspace.columns.len() == 1)
         };
         for stack in std::iter::once(&mut self.default_stack).chain(self.stacks.values_mut()) {
-            stack.area = Area::new(stack.work_area, &self.options);
+            stack.area = Area::new(stack.work_area, &self.options, stack.area.grid);
             for workspace in stack.above.iter_mut().chain(&mut stack.below) {
                 workspace.deferred = Some(Default::default());
             }
@@ -522,23 +584,14 @@ impl LayoutState {
         &mut self,
         viewport: Size<f64, Logical>,
         area: Rectangle<f64, Logical>,
+        scale: f64,
     ) -> bool {
         let changed = self.viewport() != viewport;
         self.stack_mut().viewport = viewport;
-        self.set_work_area(area) || changed
-    }
-
-    pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
-        self.stack().work_area
-    }
-
-    /// The usable output rectangle before tiling margins. Fullscreen still
-    /// covers the entire viewport.
-    pub fn set_work_area(&mut self, area: Rectangle<f64, Logical>) -> bool {
-        if area == self.work_area() {
-            return false;
+        if area == self.work_area() && scale == self.area().grid.scale {
+            return changed;
         }
-        let computed_area = Area::new(area, &self.options);
+        let computed_area = Area::new(area, &self.options, PixelGrid { scale });
         let stack = self.stack_mut();
         stack.work_area = area;
         stack.area = computed_area;
@@ -547,6 +600,15 @@ impl LayoutState {
         }
         self.reflow_workspace();
         true
+    }
+
+    pub(crate) fn work_area(&self) -> Rectangle<f64, Logical> {
+        self.stack().work_area
+    }
+
+    #[cfg(test)]
+    pub fn set_work_area(&mut self, area: Rectangle<f64, Logical>) -> bool {
+        self.set_output_geometry(self.viewport(), area, self.area().grid.scale)
     }
 
     fn reflow_workspace(&mut self) {
@@ -558,7 +620,7 @@ impl LayoutState {
     }
 
     fn position_from(&mut self, first: usize) {
-        let gap = self.area().gap;
+        let gap = self.area().column_gap;
         self.workspace_mut().position_from(first, gap);
     }
 
@@ -609,9 +671,9 @@ impl LayoutState {
         };
         let area = self.area();
         let col = &mut self.workspace_mut().columns[index];
-        let old = col.resolved;
+        let old = col.occupied_width;
         col.arrange(area);
-        if old != col.resolved {
+        if old != col.occupied_width {
             self.position_from(index + 1);
             self.fit_active();
         }
@@ -660,11 +722,11 @@ impl LayoutState {
         self.workspace().focused_column
     }
 
-    pub fn active_width(&self) -> Option<f64> {
+    pub fn active_width(&self) -> Option<i32> {
         self.workspace()
             .columns
             .get(self.active_column())
-            .map(|col| col.resolved)
+            .map(|col| col.requested_width)
     }
 
     pub(crate) fn set_column_display(&mut self, display: Option<ColumnDisplay>) -> bool {
@@ -749,7 +811,7 @@ impl LayoutState {
 
     pub fn new_window_size(&self, limits: Limits) -> Option<Size<i32, Logical>> {
         let default = self.options.default_column_width;
-        if self.viewport().w <= 0. || self.viewport().h <= 0. {
+        if !self.has_viewport() {
             return None;
         }
         let area = self.area();
@@ -762,16 +824,25 @@ impl LayoutState {
     }
 
     pub(crate) fn cover_size(&self) -> Option<Size<i32, Logical>> {
-        (self.viewport().w > 0. && self.viewport().h > 0.).then(|| self.viewport().to_i32_ceil())
+        self.has_viewport().then(|| self.viewport().to_i32_ceil())
     }
 
     pub(crate) fn target_size(&self, id: WindowId) -> Option<Size<i32, Logical>> {
-        self.request_size(self.geometry(id)?.size)
+        if !self.has_viewport() {
+            return None;
+        }
+        let ws = self.workspace();
+        match ws.find(id)? {
+            Slot::Tiled(index, row) => {
+                let col = &ws.columns[index];
+                Some(col.requested_size(&col.tiles[row]))
+            }
+            Slot::Floating(index) => Some(float_request(ws.floating[index].rect.size)),
+        }
     }
 
-    fn request_size(&self, size: Size<f64, Logical>) -> Option<Size<i32, Logical>> {
-        (self.viewport().w > 0. && self.viewport().h > 0.)
-            .then(|| (request_width(size.w), request_height(size.h)).into())
+    fn has_viewport(&self) -> bool {
+        self.viewport().w > 0. && self.viewport().h > 0.
     }
 
     #[cfg(test)]
@@ -783,6 +854,7 @@ impl LayoutState {
         &self,
         column: Option<usize>,
     ) -> impl Iterator<Item = (WindowId, Option<Size<i32, Logical>>, bool)> + '_ {
+        let ready = self.has_viewport();
         let cols = &self.workspace().columns;
         let slice = match column {
             Some(index) => &cols[index..=index],
@@ -791,13 +863,9 @@ impl LayoutState {
         slice
             .iter()
             .flat_map(move |c| {
-                c.tiles.iter().map(move |t| {
-                    (
-                        t.id,
-                        self.request_size((c.resolved, t.height).into()),
-                        false,
-                    )
-                })
+                c.tiles
+                    .iter()
+                    .map(move |t| (t.id, ready.then(|| c.requested_size(t)), false))
             })
             .chain(
                 self.workspace()
@@ -808,7 +876,13 @@ impl LayoutState {
                     } else {
                         0
                     })
-                    .map(|item| (item.tile.id, self.request_size(item.rect.size), true)),
+                    .map(move |item| {
+                        (
+                            item.tile.id,
+                            ready.then(|| float_request(item.rect.size)),
+                            true,
+                        )
+                    }),
             )
     }
 
@@ -854,6 +928,111 @@ mod tests {
     }
 
     #[test]
+    fn gaps_follow_the_output_before_sizing_and_after_reload() {
+        let mut l = LayoutState::default();
+        l.options.default_column_width = Some(super::Width::Proportion(0.5));
+        let size = (1200., 800.).into();
+        let bounds = super::Rectangle::from_size(size);
+        let id = WindowId::from_raw;
+        l.set_output_geometry(size, bounds, 1.);
+        l.insert_window(id(1), Default::default());
+        l.insert_window(id(2), Default::default());
+        for (scale, gap, width) in [(1.25, 3., 588), (1., 2., 589), (1.25, 3., 588)] {
+            assert!(l.set_output_geometry(size, bounds, scale));
+            assert_eq!(l.target_size(id(1)).unwrap().w, width);
+            let a = l.geometry(id(1)).unwrap();
+            let b = l.geometry(id(2)).unwrap();
+            assert_eq!(
+                ((b.loc.x - a.loc.x) * scale).round(),
+                (f64::from(width) * scale).round() + gap
+            );
+        }
+        l.set_output_geometry(size, bounds, 0.25);
+        for (gaps, pixels) in [(1, 1.), (0, 0.)] {
+            let mut options = l.options.clone();
+            options.gaps = gaps;
+            l.reload_options(options);
+            let a = l.geometry(id(1)).unwrap();
+            assert_eq!((a.loc.y - 2.) * 0.25, pixels);
+        }
+    }
+
+    #[test]
+    fn fractional_strides_match_integer_client_requests() {
+        let mut l = LayoutState::default();
+        l.options.default_column_width = Some(super::Width::Fixed(401.));
+        let size = (1600., 810.).into();
+        l.set_output_geometry(size, super::Rectangle::from_size(size), 1.5);
+        let id = WindowId::from_raw;
+        for n in 1..=3 {
+            l.insert_window(id(n), Default::default());
+        }
+        for n in 1..=2 {
+            let a = l.geometry(id(n)).unwrap();
+            let b = l.geometry(id(n + 1)).unwrap();
+            assert_eq!(l.target_size(id(n)).unwrap().w, 401);
+            assert_eq!((b.loc.x * 1.5).round() - (a.loc.x * 1.5).round(), 602. + 3.);
+        }
+        assert!(l.consume_or_expel(false));
+        let a = l.geometry(id(2)).unwrap();
+        let b = l.geometry(id(3)).unwrap();
+        assert_eq!((b.loc.y * 1.5).round() - (a.loc.y * 1.5).round(), 599. + 3.);
+    }
+
+    #[test]
+    fn fractional_rows_share_the_budget_without_scrolling_on_focus() {
+        let mut l = LayoutState::default();
+        let size = (1200., 812.).into();
+        l.set_output_geometry(size, super::Rectangle::from_size(size), 1.5);
+        let id = WindowId::from_raw;
+        for n in 1..=4 {
+            l.insert_window(id(n), Default::default());
+            if n > 1 {
+                assert!(l.consume_or_expel(false));
+            }
+        }
+        // 802 logical pixels: four requests for 199 would overflow by 2 pixels.
+        for selected in [1, 4] {
+            l.focus_window(id(selected));
+            let mut y = 6;
+            for n in 1..=4 {
+                let rect = l
+                    .geometry(id(n))
+                    .unwrap()
+                    .to_physical_precise_round::<_, i32>(1.5);
+                assert_eq!(rect.loc.y, y);
+                let height = l.target_size(id(n)).unwrap().h;
+                assert_eq!(rect.size.h, (f64::from(height) * 1.5).round() as i32);
+                y += rect.size.h + 3;
+            }
+            assert_eq!(y - 3, 1209);
+        }
+    }
+
+    #[test]
+    fn rounded_maxima_do_not_overcommit_the_row_budget() {
+        let mut l = LayoutState::default();
+        // 1793 physical pixels for six rows. Each maximum occupies 299.
+        let size = (1200., 1823. / 1.5).into();
+        l.set_output_geometry(size, super::Rectangle::from_size(size), 1.5);
+        let id = WindowId::from_raw;
+        for n in 1..=6 {
+            let limits = super::Limits {
+                max: (0, 199).into(),
+                ..Default::default()
+            };
+            l.insert_window(id(n), limits);
+            if n > 1 {
+                assert!(l.consume_or_expel(false));
+            }
+        }
+        let first = l.geometry(id(1)).unwrap();
+        let last = l.geometry(id(6)).unwrap();
+        assert_eq!(first.loc.y, 4.);
+        assert_eq!(((last.loc.y + last.size.h) * 1.5).round(), 1813.);
+    }
+
+    #[test]
     fn reloading_gaps_reflows_existing_geometry() {
         let mut layout = layout();
         let before = layout.geometry(WindowId::from_raw(1)).unwrap();
@@ -875,7 +1054,10 @@ mod tests {
             .geometry(WindowId::from_raw(3))
             .expect("focused geometry");
         assert!(focused.loc.x > first.loc.x);
-        assert_eq!(2. * focused.size.w + layout.area().gap, layout.area().width);
+        assert_eq!(
+            2. * focused.size.w + layout.area().column_gap,
+            layout.area().width
+        );
     }
 
     #[test]
@@ -949,8 +1131,8 @@ mod tests {
         assert_eq!(l.target_size(id), Some((508, 689).into()));
         assert_eq!(l.stack().projected_anchor(id, l.view_x()), Some(rect.loc));
         rect.loc.x -= l.view_x();
-        assert_eq!(rect.loc, (366.375, 64.5).into());
-        assert_eq!(rect.size, (508.25, 688.75).into());
+        assert_eq!(rect.loc, (366.5, 64.5).into());
+        assert_eq!(rect.size, (508., 689.).into());
         assert_eq!(l.focused_view().unwrap().target, Some(rect));
         let corner = l.resize_corner((600., 400.).into()).unwrap();
         assert!(corner.left && corner.top);
@@ -958,7 +1140,7 @@ mod tests {
         area.loc = (0., 0.).into();
         assert!(l.set_work_area(area));
         let shifted = l.focused_view().unwrap().target.unwrap();
-        assert_eq!(shifted.loc, (286.125, 24.).into());
+        assert_eq!(shifted.loc, (286.25, 24.).into());
         l.set_viewport(viewport);
         assert_eq!(l.focused_view().unwrap().target, full);
     }

@@ -90,10 +90,15 @@ impl LayoutState {
                 return None;
             }
         }
+        let mut start = visible.or_else(|| self.focused_rect())?;
+        if !floating && edges.is_some() {
+            let col = &self.workspace().columns[self.active_column()];
+            start.size = col.requested_size(&col.tiles[col.focused]).to_f64();
+        }
         Some(Drag {
             id,
             floating,
-            start: visible.or_else(|| self.focused_rect())?,
+            start,
             edges,
         })
     }
@@ -166,9 +171,10 @@ impl LayoutState {
         let index = self.active_column();
         let area = self.area();
         let col = &self.workspace().columns[index];
-        let resize_width = (edges.left || edges.right) && width.floor() != col.resolved.floor();
-        let resize_height = (edges.top || edges.bottom) && height != col.tiles[col.focused].height;
-        let mut changed = resize_width && self.drag_width(width.floor() as i32);
+        let resize_width = (edges.left || edges.right) && width != f64::from(col.requested_width);
+        let resize_height = (edges.top || edges.bottom)
+            && height != f64::from(col.tiles[col.focused].requested_height);
+        let mut changed = resize_width && self.drag_width(width as i32);
         if resize_height {
             changed |= self.workspace_mut().columns[index].drag_height(area, height as i32);
         }
@@ -293,6 +299,30 @@ mod tests {
         assert_eq!(l.geometry(id).unwrap().size, (1000. - x, 400.).into());
         l.set_viewport((1000., 1000.).into());
         assert_eq!(l.geometry(id).unwrap().size.h, 500.);
+    }
+
+    #[test]
+    fn resize_and_float_use_requested_width_not_fractional_occupancy() {
+        let mut l = LayoutState::default();
+        let size = (1000., 800.).into();
+        l.set_output_geometry(size, Rectangle::from_size(size), 1.25);
+        let id = WindowId::from_raw(1);
+        l.insert_window(id, Limits::default());
+        l.resize_focused(Resize::width_px(401));
+        let drag = l
+            .begin_drag(Some(Edges {
+                right: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(l.update_drag(&drag, (1., 0.).into()));
+        assert_eq!(l.target_size(id).unwrap().w, 402);
+        l.resize_focused(Resize::ColumnWidth(
+            crate::layout::ResizeChange::PixelsDelta(-1),
+        ));
+        assert_eq!(l.geometry(id).unwrap().size.w, 400.8);
+        l.toggle_floating();
+        assert_eq!(l.target_size(id).unwrap().w, 401);
     }
 
     #[test]
@@ -422,6 +452,6 @@ mod tests {
         assert_eq!(l.geometry(second).unwrap().size.h, 486.);
         let width = l.active_width().unwrap();
         l.set_viewport((1200., 800.).into());
-        assert_eq!(l.active_width(), Some(width + 100.));
+        assert_eq!(l.active_width(), Some(width + 100));
     }
 }

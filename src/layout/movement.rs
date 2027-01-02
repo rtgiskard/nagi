@@ -44,7 +44,7 @@ impl LayoutState {
                 let x = ws.columns[first].x;
                 ws.columns.swap(index, other);
                 ws.columns[first].x = x;
-                ws.columns[first + 1].x = x + ws.columns[first].resolved + area.gap;
+                ws.columns[first + 1].x = x + ws.columns[first].occupied_width + area.column_gap;
                 ws.focused_column = other;
                 ws.screen_x = ws.columns[other].x - view;
                 self.fit_active();

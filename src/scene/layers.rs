@@ -470,7 +470,7 @@ impl Scene {
             )
                 .into(),
         );
-        self.layout.set_geometry_for(&state.id, exact, area)
+        self.layout.set_geometry_for(&state.id, exact, area, scale)
     }
 
     pub(super) fn panel_hit(&self, above: bool, position: Point<f64, Logical>) -> Option<Hit> {

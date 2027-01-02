@@ -58,8 +58,9 @@ impl WorkspacePreview<'_> {
             return 0.;
         };
         let center = self.view_x() + width / 2.;
-        let left = first.x + (first.resolved / 2.).min(width / 2.) - center;
-        let right = last.x + last.resolved - (last.resolved / 2.).min(width / 2.) - center;
+        let left = first.x + (first.occupied_width / 2.).min(width / 2.) - center;
+        let right =
+            last.x + last.occupied_width - (last.occupied_width / 2.).min(width / 2.) - center;
         pan.clamp(left.min(0.), right.max(0.))
     }
 
@@ -71,7 +72,7 @@ impl WorkspacePreview<'_> {
     ) -> impl Iterator<Item = (WindowId, Rectangle<f64, Logical>, bool)> + '_ {
         let view = self.view_x();
         let columns = &self.ws.columns;
-        let first = columns.partition_point(|c| c.x + c.resolved <= min_x + view);
+        let first = columns.partition_point(|c| c.x + c.occupied_width <= min_x + view);
         let last = first + columns[first..].partition_point(|c| c.x < max_x + view);
         // Floating windows stay in the viewport, independent of column panning.
         let floats = self
@@ -98,9 +99,9 @@ impl WorkspacePreview<'_> {
         let x = point.x + view;
         // Reserve the outer quarters for inserting a column. In the middle,
         // compare against visible row centers, including just the selected tab.
-        let i = columns.partition_point(|c| c.x + c.resolved * 0.75 < x);
+        let i = columns.partition_point(|c| c.x + c.occupied_width * 0.75 < x);
         if let Some(col) = columns.get(i)
-            && x >= col.x + col.resolved * 0.25
+            && x >= col.x + col.occupied_width * 0.25
         {
             let mut rows = col.visible_rows();
             let last = rows.end - 1;
@@ -122,18 +123,18 @@ impl WorkspacePreview<'_> {
                 DropTarget::Row(self.id, col.tiles[row].id, before.is_none()),
                 Rectangle::new(
                     (col.x - view, y - BAR / 2.).into(),
-                    (col.resolved, BAR).into(),
+                    (col.occupied_width, BAR).into(),
                 ),
             );
         }
         let anchor = columns.get(i).map(|col| col.tiles[col.focused].id);
         let x = if i > 0 {
             let prev = &columns[i - 1];
-            prev.x + prev.resolved + self.area.gap / 2. - view
+            prev.x + prev.occupied_width + self.area.column_gap / 2. - view
         } else if columns.is_empty() {
             self.area.left
         } else {
-            -view - self.area.gap / 2.
+            -view - self.area.column_gap / 2.
         };
         (
             DropTarget::Column(self.id, anchor),

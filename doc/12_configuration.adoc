@@ -356,7 +356,10 @@ link:../resources/config/example.kdl[example configuration] shows the syntax
 for margins, size presets and animations.
 
 `gaps` (default 2 logical pixels) separates tiles and leaves the same space
-at the outer edges. `struts` adds extra margins inside the area left by panels.
+at the outer edges. Use a nonnegative integer. Each output rounds the gap to
+its nearest physical pixel before sizing tiles. Zero removes the gap; a positive
+value reserves at least one physical pixel where space permits.
+`struts` adds extra margins inside the area left by panels.
 The defaults are `top=2 bottom=4 left=8 right=8` in logical pixels. If you
 specify `struts`, omitted sides are zero. Margins shrink on small outputs to
 leave at least half of each dimension for tiling. Floating and maximized

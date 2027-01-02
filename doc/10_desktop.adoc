@@ -460,8 +460,10 @@ workspace are listed.
 Window IDs survive moves within a session. Workspace, column and row numbers
 start at one and can change as items move or disappear. Floating windows have
 no column or row. `size` is the committed window geometry in logical pixels;
-`target` is the requested `[x, y, width, height]` relative to the display at
-the end of scrolling, or `null` on inactive workspaces and unselected tabs.
+`target` is the layout rectangle `[x, y, width, height]` relative to the display
+at the end of scrolling, or `null` on inactive workspaces and unselected tabs.
+Tiled rectangles account for output pixel alignment and can differ from the
+integer logical sizes requested from clients.
 `column_display` is `normal` or `tabbed` for tiled windows and `null` for floats.
 `tags` lists the window's labels in insertion order. `opacity`, `corner_radius`,
 `clip_to_geometry`, `border`, `border_width`, `border_color`, `focus_ring`,

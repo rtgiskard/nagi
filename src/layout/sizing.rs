@@ -1,6 +1,6 @@
 use super::{
-    Area, Column, LayoutState, MAX_HEIGHT_PERCENT, MAX_PIXELS, MAX_WIDTH_PERCENT, Tile, Width,
-    bounded,
+    Area, Column, LayoutState, MAX_HEIGHT_PERCENT, MAX_PIXELS, MAX_WIDTH_PERCENT, PixelGrid, Tile,
+    Width, bounded,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,10 +124,14 @@ impl LayoutState {
                 Some(col.tiles[col.focused].initial_width(options.default_column_width))
             }
             Resize::ColumnWidth(PixelsDelta(delta)) => {
-                Some(Width::adjusted_width(col.resolved, delta))
+                Some(Width::fixed(col.requested_width.saturating_add(delta)))
             }
             Resize::WindowHeight(PixelsDelta(delta)) => {
-                let size = Width::adjusted_height(col.tiles[col.focused].height, delta);
+                let size = Width::fixed(
+                    col.tiles[col.focused]
+                        .requested_height
+                        .saturating_add(delta),
+                );
                 return col.set_height(area, Some(size));
             }
             Resize::ColumnWidth(Pixels(px)) => Some(Width::fixed(px)),
@@ -135,7 +139,7 @@ impl LayoutState {
                 Some(Width::percent(p.into(), f64::from(MAX_WIDTH_PERCENT)))
             }
             Resize::ColumnWidth(PercentDelta(delta)) => {
-                let points = width.fraction(area.width, area.gap) * 100.;
+                let points = width.fraction(area.width, area.column_gap) * 100.;
                 if points >= f64::from(MAX_WIDTH_PERCENT) && delta > 0 {
                     return false;
                 }
@@ -144,9 +148,12 @@ impl LayoutState {
                     f64::from(MAX_WIDTH_PERCENT),
                 ))
             }
-            Resize::ColumnWidth(Preset(forward)) => {
-                Some(width.preset(&options.preset_column_widths, area.width, area.gap, forward))
-            }
+            Resize::ColumnWidth(Preset(forward)) => Some(width.preset(
+                &options.preset_column_widths,
+                area.width,
+                area.column_gap,
+                forward,
+            )),
             Resize::WindowHeight(Reset) => return col.set_height(area, None),
             Resize::WindowHeight(Pixels(px)) => {
                 return col.set_height(area, Some(Width::fixed(px)));
@@ -185,9 +192,9 @@ impl LayoutState {
     }
 
     fn apply_width(&mut self, index: usize, width: f64) {
+        let grid = self.area().grid;
         let col = &mut self.workspace_mut().columns[index];
-        if col.resolved != width {
-            col.resolved = width;
+        if col.set_width(width, grid) {
             self.position_from(index + 1);
             self.fit_active();
         }
@@ -198,7 +205,7 @@ impl LayoutState {
         let area = self.area();
         let col = &mut self.workspace_mut().columns[index];
         let width = col.bound_width(Width::fixed(px).resolve(area));
-        if width == col.resolved {
+        if super::request_width(width) == col.requested_width {
             return false;
         }
         col.full_width = false;
@@ -221,7 +228,7 @@ impl Column {
         let tile = &self.tiles[self.focused];
         match self.manual_height {
             Some((id, size)) if tile.id == id => size,
-            _ => Width::Fixed(tile.height),
+            _ => Width::Fixed(tile.requested_height.into()),
         }
     }
 
@@ -239,9 +246,10 @@ impl Column {
                 // Restore the previous manual row to the automatic pool. Use the
                 // mean as unit weight so that a new row gets an ordinary share.
                 let others = self.tiles.iter().filter(|t| t.id != id);
-                let mean = others.map(|t| t.height).sum::<f64>() / (self.tiles.len() - 1) as f64;
+                let mean = others.map(|t| f64::from(t.requested_height)).sum::<f64>()
+                    / (self.tiles.len() - 1) as f64;
                 for tile in &mut self.tiles {
-                    tile.weight = tile.height / mean;
+                    tile.weight = f64::from(tile.requested_height) / mean;
                 }
             }
             self.manual_height = Some((id, size));
@@ -256,8 +264,17 @@ impl Column {
     }
 
     pub(super) fn arrange(&mut self, area: Area) {
-        self.resolved = self.bound_width(self.width_intent().resolve(area));
+        let width = self.bound_width(self.width_intent().resolve(area));
+        self.set_width(width, area.grid);
         self.arrange_heights(area);
+    }
+
+    fn set_width(&mut self, width: f64, grid: PixelGrid) -> bool {
+        self.requested_width = super::request_width(width);
+        let span = grid.extent(self.requested_width.into());
+        let changed = span != self.occupied_width;
+        self.occupied_width = span;
+        changed
     }
 
     fn bound_width(&self, width: f64) -> f64 {
@@ -288,7 +305,8 @@ impl Column {
     }
 
     fn row_space(&self, area: Area, gap: f64) -> f64 {
-        (area.height - gap * (self.tiles.len() - 1) as f64).round()
+        area.grid
+            .align(area.height - gap * (self.tiles.len() - 1) as f64)
     }
 
     fn row_room(&self, area: Area, gap: f64) -> f64 {
@@ -297,9 +315,10 @@ impl Column {
             .tiles
             .iter()
             .filter(|t| t.id != tile.id)
-            .map(Tile::min_height)
+            .map(|t| area.grid.extent(t.min_height()))
             .sum();
-        self.row_space(area, gap) - minimum
+        area.grid
+            .fitting_request(self.row_space(area, gap) - minimum)
     }
 
     pub(super) fn can_drag_height(&self, area: Area) -> bool {
@@ -313,7 +332,8 @@ impl Column {
         let gap = self.row_gap(area);
         let target = Width::fixed(px).pixels(area.height, gap);
         let height = tile.bound_height(target.min(self.row_room(area, gap)));
-        height != tile.height && self.set_height(area, Some(Width::Fixed(height)))
+        height != f64::from(tile.requested_height)
+            && self.set_height(area, Some(Width::Fixed(height)))
     }
 
     fn arrange_heights(&mut self, area: Area) {
@@ -322,7 +342,7 @@ impl Column {
         if self.display == super::ColumnDisplay::Tabbed {
             for tile in &mut self.tiles {
                 tile.y = area.top;
-                tile.height = tile.bound_height(area.height);
+                tile.resolve_height(area.height, area.grid);
             }
             return;
         }
@@ -333,7 +353,7 @@ impl Column {
                 None => area.height,
             };
             tile.y = area.top;
-            tile.height = tile.bound_height(height);
+            tile.resolve_height(height, area.grid);
             return;
         }
 
@@ -348,65 +368,89 @@ impl Column {
                 manual = Some((tile, size));
                 continue;
             }
-            tile.height = 0.;
-            minimum += tile.min_height();
+            // Until a request is chosen, the row occupies its minimum reservation.
+            tile.requested_height = 0;
+            tile.occupied_height = area.grid.extent(tile.min_height());
+            minimum += tile.occupied_height;
             weight += tile.weight;
         }
         if let Some((tile, size)) = manual {
             // The user's target may consume spare space, never a sibling's minimum.
-            let target = size.pixels(area.height, gap).round().min(left - minimum);
-            tile.height = tile.bound_height(target);
-            left -= tile.height;
+            let room = area.grid.fitting_request(left - minimum);
+            tile.resolve_height(size.pixels(area.height, gap).min(room), area.grid);
+            left -= tile.occupied_height;
         }
-        let unit = self.auto_height_unit(left, weight);
+        let (unit, mut spare) = self.auto_height_unit(left, weight, area.grid);
         let mut y = area.top;
         let mut remainder = 0.;
         for tile in &mut self.tiles {
             tile.y = y;
-            if tile.height == 0. {
+            if tile.requested_height == 0 {
+                // Carry the projected error, not just the logical rounding error.
+                // Reserve all later minima before spending the last spare pixel.
                 let exact = unit * tile.weight + remainder;
-                tile.height = tile.bound_height(exact.round());
-                remainder = exact - tile.height;
+                let minimum = tile.occupied_height;
+                let limit = area.grid.fitting_request(minimum + spare);
+                tile.resolve_height(exact.min(limit), area.grid);
+                remainder = exact - tile.occupied_height;
+                spare -= tile.occupied_height - minimum;
             }
-            y += tile.height + gap;
+            y += tile.occupied_height + gap;
         }
     }
 
     // Zero height marks an unresolved row. If clamping all shares needs extra
     // room, only minimums are certain to bind; if it frees room, only maximums
     // are. Pin that side and redistribute until the remaining shares fit.
-    fn auto_height_unit(&mut self, mut left: f64, mut weight: f64) -> f64 {
+    fn auto_height_unit(&mut self, mut left: f64, mut weight: f64, grid: PixelGrid) -> (f64, f64) {
         while weight > 0. {
             let unit = left / weight;
             let mut deficit = 0.;
             let mut surplus = 0.;
-            for tile in self.tiles.iter().filter(|t| t.height == 0.) {
+            let mut minimum = 0.;
+            for tile in self.tiles.iter().filter(|t| t.requested_height == 0) {
                 let share = unit * tile.weight;
-                let diff = tile.bound_height(share) - share;
-                deficit += diff.max(0.);
-                surplus += (-diff).max(0.);
+                let min = tile.occupied_height;
+                minimum += min;
+                deficit += (min - share).max(0.);
+                surplus += (share - tile.max_span(grid)).max(0.);
             }
             if deficit == 0. && surplus == 0. {
-                return unit;
+                return (unit, left - minimum);
             }
             let bind_min = deficit >= surplus;
             weight = 0.;
-            for tile in self.tiles.iter_mut().filter(|t| t.height == 0.) {
+            for tile in self.tiles.iter_mut().filter(|t| t.requested_height == 0) {
                 let share = unit * tile.weight;
-                let h = tile.bound_height(share);
-                if (bind_min && h > share) || (!bind_min && h < share) {
-                    tile.height = h;
-                    left -= h;
+                if bind_min && tile.occupied_height > share {
+                    tile.requested_height = tile.limits.min.h.max(1);
+                } else if !bind_min && tile.max_span(grid) < share {
+                    tile.resolve_height(tile.limits.max.h.into(), grid);
                 } else {
                     weight += tile.weight;
+                    continue;
                 }
+                left -= tile.occupied_height;
             }
         }
-        0.
+        (0., 0.)
     }
 }
 
 impl Tile {
+    fn resolve_height(&mut self, height: f64, grid: PixelGrid) {
+        self.requested_height = super::request_height(self.bound_height(height));
+        self.occupied_height = grid.extent(self.requested_height.into());
+    }
+
+    fn max_span(&self, grid: PixelGrid) -> f64 {
+        if self.limits.max.h > 0 {
+            grid.extent(f64::from(self.limits.max.h).max(self.min_height()))
+        } else {
+            f64::INFINITY
+        }
+    }
+
     fn min_height(&self) -> f64 {
         f64::from(self.limits.min.h.max(1))
     }
@@ -447,7 +491,7 @@ mod tests {
         let mut l = stack(1);
         l.resize_focused(ColumnWidth(Pixels(13000)));
         assert!(!l.resize_focused(ColumnWidth(PercentDelta(10))));
-        assert_eq!(l.active_width(), Some(13000.));
+        assert_eq!(l.active_width(), Some(13000));
         l.set_viewport((1632., 800.).into());
         l.resize_focused(ColumnWidth(Percent(29)));
         assert_eq!(l.sizes(None).next().unwrap().1.unwrap().w, 448);
@@ -485,15 +529,15 @@ mod tests {
         ]
         .into();
         assert!(l.resize_focused(ColumnWidth(Preset(false))));
-        assert_eq!(l.active_width(), Some(584.));
+        assert_eq!(l.active_width(), Some(584));
         l.set_viewport((1632., 800.).into());
-        assert_eq!(l.active_width(), Some(584.));
+        assert_eq!(l.active_width(), Some(584));
         assert!(l.resize_focused(ColumnWidth(Preset(true))));
-        assert_eq!(l.active_width(), Some(784.));
+        assert_eq!(l.active_width(), Some(784));
         assert!(l.resize_focused(ColumnWidth(Preset(true))));
-        assert_eq!(l.active_width(), Some(300.));
+        assert_eq!(l.active_width(), Some(300));
         assert!(l.resize_focused(ColumnWidth(Preset(true))));
-        assert_eq!(l.active_width(), Some(584.));
+        assert_eq!(l.active_width(), Some(584));
     }
 
     #[test]
@@ -612,7 +656,7 @@ mod tests {
                 if floating {
                     l.toggle_floating();
                 }
-                assert_eq!(l.geometry(id).unwrap().size, (584.5, 368.5).into());
+                assert_eq!(l.geometry(id).unwrap().size, (584., 369.).into());
                 assert_eq!(l.target_size(id), Some((584, 369).into()));
                 for change in [
                     ColumnWidth(PixelsDelta(delta)),

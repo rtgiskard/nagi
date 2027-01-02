@@ -423,15 +423,19 @@ impl Reach {
     }
 
     fn columns(self, stack: &WorkspaceStack, scale: f64, min: f64, max: f64) -> (usize, usize) {
-        // Root alignment, popup alignment and final surface edge rounding.
-        let slack = 1.5 / scale;
+        // Visual anchor, decoration offset, popup origin and surface edge rounding.
+        let slack = 2. / scale;
         stack.horizontal_column_range(min - self.right - slack, max + self.left + slack)
     }
 }
 
 impl crate::window::WindowGeometry {
-    fn root(&self, anchor: Point<f64, Logical>, view: f64) -> Point<f64, Logical> {
-        anchor - Point::from((view, 0.0)) - self.visual.loc.to_f64()
+    // Align the visible window first. A client-side decoration offset must not
+    // change its position or size by a pixel at fractional scale.
+    fn root(&self, position: Point<f64, Logical>, scale: f64) -> Point<i32, Physical> {
+        let pixel = |v| crate::output::pixel_position(v, scale) as i32;
+        Point::<i32, Physical>::from((pixel(position.x), pixel(position.y)))
+            - self.visual.loc.to_physical_precise_round(scale)
     }
 
     pub(crate) fn visual_at(
@@ -439,9 +443,10 @@ impl crate::window::WindowGeometry {
         origin: Point<i32, Physical>,
         scale: f64,
     ) -> Rectangle<i32, Physical> {
-        let start = self.visual.loc.to_physical_precise_round(scale);
-        let end = (self.visual.loc + self.visual.size.to_point()).to_physical_precise_round(scale);
-        Rectangle::new(origin + start, (end - start).to_size())
+        Rectangle::new(
+            origin + self.visual.loc.to_physical_precise_round(scale),
+            self.visual.size.to_physical_precise_round(scale),
+        )
     }
 
     fn project(
@@ -453,13 +458,13 @@ impl crate::window::WindowGeometry {
         horizontal: (f64, f64),
     ) -> Option<Projection> {
         let (min, max) = horizontal;
-        let root = self.root(anchor, view);
-        let slack = 1.5 / scale;
-        let left = root.x + f64::from(self.bounds.loc.x);
+        let position = anchor - Point::from((view, 0.));
+        let slack = 2. / scale;
+        let left = position.x - f64::from(self.visual.loc.x) + f64::from(self.bounds.loc.x);
         if left + f64::from(self.bounds.size.w) + slack < min || left - slack > max {
             return None;
         }
-        let origin = root.to_physical_precise_round(scale);
+        let origin = self.root(position, scale);
         let mut bounds = self.bounds.to_physical_precise_up(scale);
         bounds.loc += origin;
         // A popup has its own rounded origin before child offsets are applied.
@@ -501,16 +506,20 @@ impl Scene {
         };
         self.layout
             .stack_for_output(id)
-            .map_or(0., |stack| self.stack_view(id, stack))
+            .map_or(0., |stack| stack.view_x() + self.scroll_offset())
+    }
+
+    fn scroll_offset(&self) -> f64 {
+        self.scroll.as_ref().map_or(0., |scroll| scroll.offset)
     }
 
     fn stack_view(&self, id: &OutputId, stack: &WorkspaceStack) -> f64 {
-        let view = stack.view_x();
-        if self.outputs.active.as_ref() == Some(id) {
-            view + self.scroll.as_ref().map_or(0.0, |scroll| scroll.offset)
+        let scroll = if self.outputs.active.as_ref() == Some(id) {
+            self.scroll_offset()
         } else {
-            view
-        }
+            0.
+        };
+        stack.projected_view_x(scroll)
     }
 
     pub fn scroll_from(&mut self, previous_target: f64) {
@@ -1058,24 +1067,21 @@ impl Scene {
         let origin = match cached {
             Some(p) => p.origin,
             None => {
+                let stack = self.layout.stack();
+                let view = self.stack_view(&state.id, stack);
                 let anchor = match self.covering() {
                     Some(cover) if cover == id => Some(self.cover_rect(id).loc),
                     Some(_) => None,
-                    None => self
-                        .layout
-                        .stack_for_output(&state.id)
-                        .expect("bound output stack")
-                        .projected_anchor(id, self.view_x()),
+                    None => stack.projected_anchor(id, view),
                 };
                 let Some(anchor) = anchor else {
                     // Keep a live press paired while its workspace is hidden.
                     return previous.filter(|_| self.windows.mapped(id));
                 };
-                self.windows
-                    .projected_window(id)
-                    .geometry
-                    .root(anchor + self.displacement(id), self.view_x())
-                    .to_physical_precise_round(scale)
+                self.windows.projected_window(id).geometry.root(
+                    anchor + self.displacement(id) - Point::from((view, 0.)),
+                    scale,
+                )
             }
         };
         surfaces::find(self.windows.get(id), origin, scale, |s, _, area, dst| {
@@ -1333,9 +1339,9 @@ impl Scene {
         }
         // Input can precede the next render. Query the new positions lazily
         // without changing the previous frame's callback eligibility.
-        let view = self.view_x();
-        let point = view + position.x;
         let stack = self.layout.stack();
+        let view = self.stack_view(&state.id, stack);
+        let point = view + position.x;
         self.visible_for(point, point, state, stack)
             .placements(stack, view)
             .find_map(|(id, rect)| {
@@ -1772,6 +1778,76 @@ mod tests {
         assert!(scene.reach.get().is_none());
         scene.invalidate_layout();
         assert!(!scene.affects_frame(id));
+    }
+
+    #[test]
+    fn centered_columns_share_a_pixel_edge_across_zero() {
+        let mut layout = LayoutState::centered_fixture();
+        layout.options.gaps = 0;
+        layout.options.default_column_width = Some(crate::layout::Width::Fixed(401.));
+        let size = (800., 600.).into();
+        let id = WindowId::from_raw;
+        layout.set_viewport(size);
+        for n in 1..=2 {
+            layout.insert_window(id(n), Default::default());
+        }
+        for (scale, edge) in [(1., 200), (1.25, 250)] {
+            layout.set_output_geometry(size, Rectangle::from_size(size), scale);
+            let view = layout.stack().projected_view_x(0.);
+            let project = |n| {
+                let rect = Rectangle::from_size(layout.target_size(id(n)).unwrap());
+                let geometry = WindowGeometry {
+                    visual: rect,
+                    bounds: rect,
+                };
+                let anchor = layout.geometry(id(n)).unwrap().loc;
+                geometry
+                    .project(id(n), anchor, view, scale, (0., 800.))
+                    .unwrap()
+                    .visual
+            };
+            let left = project(1);
+            let right = project(2);
+            assert_eq!(right.loc.x, edge);
+            assert_eq!(left.loc.x + left.size.w, right.loc.x);
+        }
+    }
+
+    #[test]
+    fn fractional_decoration_offsets_preserve_tiled_gaps_and_hit_edges() {
+        let scale = 1.25;
+        let size = (1200., 800.).into();
+        let id = WindowId::from_raw;
+        let mut layout = LayoutState::default();
+        layout.options.default_column_width = Some(crate::layout::Width::Fixed(401.));
+        layout.set_output_geometry(size, Rectangle::from_size(size), scale);
+        for n in 1..=2 {
+            layout.insert_window(id(n), Default::default());
+        }
+        for (gaps, pixels) in [(0, 0), (1, 1), (2, 3)] {
+            let mut options = layout.options.clone();
+            options.gaps = gaps;
+            layout.reload_options(options);
+            let project = |n, offset| {
+                let request = layout.target_size(id(n)).unwrap();
+                let geometry = WindowGeometry {
+                    visual: Rectangle::new((offset, 1).into(), request),
+                    bounds: Rectangle::from_size((410, 800).into()),
+                };
+                let anchor = layout.geometry(id(n)).unwrap().loc;
+                geometry
+                    .project(id(n), anchor, -8.8, scale, (0., 1200.))
+                    .unwrap()
+            };
+            let first = project(1, 1);
+            let second = project(2, 2);
+            let end = first.visual.loc.x + first.visual.size.w;
+            assert_eq!(first.visual.size.w, 501);
+            assert_eq!(second.visual.loc.x - end, pixels);
+            let point = (f64::from(end) + 0.5, 100.).into();
+            assert!(!first.accepts_root(point, 4.5, true));
+            assert_eq!(second.accepts_root(point, 4.5, true), gaps == 0);
+        }
     }
 
     #[test]
