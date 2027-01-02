@@ -125,8 +125,9 @@ progress and render textures stay private to nagi.
 `removed` retires a workspace or toplevel. Drop its links and destroy that
 proxy; the event is not itself a destructor. If the same identifier reappears,
 nagi creates a new object even if the old proxy is still awaiting destruction.
-Use the new object for all links and requests. A request racing with removal
-cannot act on a replacement object.
+Use the new proxy for links. Controls resolve IDs at execution time, not
+against a particular proxy or mapping. A delayed focus or close can therefore
+affect a remapped window with the same ID.
 
 Send `stop` for an orderly end. nagi retires live children, sends a final
 `done`, then ends the root with `finished`. Unlike workspace and toplevel
