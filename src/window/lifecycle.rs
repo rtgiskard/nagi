@@ -16,7 +16,27 @@ use smithay::{
 };
 
 use super::{Mapping, Resize, RootSurface, SubsurfaceCount, WindowGeometry, WindowId, WindowState};
-use crate::{output::OutputId, state::Nagi};
+use crate::{
+    config::windows::{FloatingPreference, OpenPolicy},
+    output::OutputId,
+    state::Nagi,
+};
+
+impl OpenPolicy {
+    pub(super) fn opens_floating(
+        &self,
+        parent: Option<WindowId>,
+        limits: crate::layout::Limits,
+    ) -> bool {
+        match self.floating {
+            FloatingPreference::Floating => true,
+            FloatingPreference::Tiled => false,
+            FloatingPreference::Auto => {
+                parent.is_some() || (limits.min.h > 0 && limits.min.h == limits.max.h)
+            }
+        }
+    }
+}
 
 impl RootSurface {
     // Only consecutive plain commits can skip redraw. In particular, destroying
@@ -163,10 +183,49 @@ impl WindowState {
         true
     }
 
+    pub(super) fn configure_opening(
+        &self,
+        layout: &crate::layout::LayoutState,
+        opening: &OpenPolicy,
+        parent: Option<WindowId>,
+    ) -> smithay::utils::Serial {
+        let modes = self.modes.opening(opening);
+        let size = if modes.active() {
+            modes.size(layout)
+        } else {
+            let mut size = if opening.opens_floating(parent, self.limits) {
+                None
+            } else {
+                layout.new_window_size(self.limits)
+            };
+            // An unspecified floating axis stays zero so the client chooses it.
+            let bound = |value: u32, min: i32, max: i32| {
+                let value = (value as i32).max(min);
+                if max > 0 { value.min(max) } else { value }
+            };
+            if let Some(width) = opening.width {
+                size.get_or_insert_default().w = bound(width, self.limits.min.w, self.limits.max.w);
+            }
+            if let Some(height) = opening.height {
+                size.get_or_insert_default().h =
+                    bound(height, self.limits.min.h, self.limits.max.h);
+            }
+            size
+        };
+        let toplevel = self.toplevel();
+        toplevel.with_pending_state(|state| {
+            modes.apply(state);
+            state.states.unset(xdg_toplevel::State::Resizing);
+            state.size = size;
+        });
+        toplevel.send_configure()
+    }
+
     fn commit(
         &mut self,
         layout: &crate::layout::LayoutState,
-        opening: &crate::config::windows::OpenPolicy,
+        opening: &OpenPolicy,
+        parent: Option<WindowId>,
     ) {
         let toplevel = self.toplevel();
         let surface = toplevel.wl_surface();
@@ -176,48 +235,8 @@ impl WindowState {
             || toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         match (self.mapping, buffered) {
             (Mapping::AwaitingCommit, false) => {
-                let modes = self.modes.opening(opening);
-                let base_size = || {
-                    if opening.floating == Some(true) {
-                        layout
-                            .opening_size(self.limits, Some(crate::layout::Width::Proportion(0.5)))
-                    } else {
-                        layout.new_window_size(self.limits)
-                    }
-                };
-                let size = if modes.active() {
-                    modes.size(layout)
-                } else if opening.width.is_some() || opening.height.is_some() {
-                    let base = base_size().unwrap_or_default();
-                    let bound = |value: i32, min: i32, max: i32| {
-                        value
-                            .max(min.max(1))
-                            .min(if max > 0 { max } else { i32::MAX })
-                    };
-                    Some(
-                        (
-                            opening.width.map_or(base.w, |v| {
-                                bound(v as i32, self.limits.min.w, self.limits.max.w)
-                            }),
-                            bound(
-                                opening.height.map_or(base.h, |v| v as i32),
-                                self.limits.min.h,
-                                self.limits.max.h,
-                            ),
-                        )
-                            .into(),
-                    )
-                } else if toplevel.parent().is_some() {
-                    None
-                } else {
-                    base_size()
-                };
-                toplevel.with_pending_state(|state| {
-                    modes.apply(state);
-                    state.states.unset(xdg_toplevel::State::Resizing);
-                    state.size = size;
-                });
-                self.mapping = Mapping::AwaitingBuffer(toplevel.send_configure());
+                self.mapping =
+                    Mapping::AwaitingBuffer(self.configure_opening(layout, opening, parent));
             }
             (Mapping::AwaitingBuffer(_), false) => {}
             (Mapping::Mapped, true) => {
@@ -276,12 +295,14 @@ impl crate::scene::Scene {
         crate::config::windows::OpenPolicy,
     ) {
         let window = &self.windows.windows[&id];
+        let policy = self.windows.opening(id);
+        // An explicitly tiled child uses normal output and workspace placement.
         let parent = window
             .toplevel()
             .parent()
+            .filter(|_| policy.floating != FloatingPreference::Tiled)
             .and_then(|s| self.windows.id_for_surface(&s))
             .filter(|&parent| self.windows.mapped(parent));
-        let policy = self.windows.opening(id);
         let output = if let Some(parent) = parent {
             self.layout.output_for_window(parent).cloned()
         } else {
@@ -333,9 +354,9 @@ impl Nagi {
         if let Some(output) = &output {
             self.scene
                 .layout
-                .with_output(output, |layout| state.commit(layout, &policy));
+                .with_output(output, |layout| state.commit(layout, &policy, parent));
         } else {
-            state.commit(&self.scene.layout, &policy);
+            state.commit(&self.scene.layout, &policy, parent);
         }
         if let Some(output) = callback_output {
             if self.scanout_settled(&output) {

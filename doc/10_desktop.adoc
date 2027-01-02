@@ -302,7 +302,9 @@ Opening the overview alone does not end fullscreen or maximization.
 
 === Floating windows
 
-Dialogs with a mapped parent open floating on the parent's workspace.
+By default, dialogs with a mapped parent float on the parent's workspace,
+and fixed-height windows also open floating. See
+link:12_configuration.adoc#window-opening[opening rules] for overrides.
 Floating windows stay above the scrolling strip. Click to raise one, or use
 `focus-floating next`. With a floating window selected, Super+Shift+Left or
 Right moves it by 48 logical pixels. The width and height controls resize it relative

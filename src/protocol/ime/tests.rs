@@ -78,6 +78,118 @@ fn default_column_width_negotiates_before_map_and_resets_after_resize() {
 }
 
 #[test]
+fn leaving_maximize_before_mapping_restores_the_opening_request() {
+    for (rule, width) in [("floating; height 64;", 0), ("width 420;", 420)] {
+        let (mut server, mut app, _) = Server::new();
+        server.nagi.scene.windows.rules =
+            Config::for_test(&format!("windows {{ rule {{ open {{ {rule} }} }} }}")).windows;
+        let q = app.queue.handle();
+        let root = app
+            .bind::<wl_compositor::WlCompositor>()
+            .create_surface(&q, ());
+        let xdg = app.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(app.events.configured_width, width);
+        top.set_maximized();
+        app.sync(&mut server);
+        assert!(app.events.configured_width > width);
+        top.unset_maximized();
+        app.sync(&mut server);
+        assert_eq!(app.events.configured_width, width);
+    }
+}
+
+#[test]
+fn floating_is_decided_at_map_from_rules_parent_and_current_limits() {
+    let (mut server, mut app, _) = Server::new();
+    let q = app.queue.handle();
+    let compositor = app.bind::<wl_compositor::WlCompositor>();
+    let wm = app.bind::<XdgWmBase>();
+    let parent = compositor.create_surface(&q, ());
+    let role = wm.get_xdg_surface(&parent, &q, ());
+    let owner = role.get_toplevel(&q, ());
+    parent.commit();
+    app.sync(&mut server);
+    parent.attach(Some(&app.buffer()), 0, 0);
+    parent.commit();
+    app.sync(&mut server);
+
+    let disabled = "open-floating #false;";
+    let tiled = "rule { open { floating #false; } }";
+    for (settings, child, width, height, expected) in [
+        ("", false, 0, 64, true),
+        ("", false, 128, 64, true),
+        ("", false, 128, 0, false),
+        (disabled, false, 0, 64, false),
+        (disabled, true, 0, 0, false),
+        ("open-floating #true;", false, 0, 0, true),
+        ("open-floating auto;", false, 0, 64, true),
+        (
+            "open-floating #false; rule { open { floating auto; } }",
+            false,
+            0,
+            64,
+            true,
+        ),
+        (
+            "open-floating #true; rule { open { height 64; } }",
+            false,
+            0,
+            0,
+            true,
+        ),
+        (
+            "rule { open { floating; } }; rule { open { floating auto; } }",
+            false,
+            0,
+            0,
+            false,
+        ),
+        (tiled, true, 0, 64, false),
+        (tiled, false, 0, 64, false),
+        ("rule { open { height 64; } }", false, 0, 0, false),
+        ("rule { open { floating; } }", false, 0, 0, true),
+    ] {
+        server.nagi.scene.windows.rules = if settings.is_empty() {
+            Default::default()
+        } else {
+            Config::for_test(&format!("windows {{ {settings} }}")).windows
+        };
+        let root = compositor.create_surface(&q, ());
+        let xdg = wm.get_xdg_surface(&root, &q, ());
+        let top = xdg.get_toplevel(&q, ());
+        if child {
+            top.set_parent(Some(&owner));
+        }
+        root.commit();
+        app.sync(&mut server);
+        top.set_min_size(width, height);
+        top.set_max_size(width, height);
+        root.attach(Some(&app.buffer()), 0, 0);
+        root.commit();
+        app.sync(&mut server);
+        let layout = &server.nagi.scene.layout;
+        let id = layout.focused_window().unwrap();
+        assert_eq!(
+            layout.is_floating(id),
+            expected,
+            "{settings} {child} {width}x{height}"
+        );
+        top.set_min_size(0, 0);
+        top.set_max_size(0, 0);
+        root.commit();
+        app.sync(&mut server);
+        assert_eq!(server.nagi.scene.layout.is_floating(id), expected);
+        top.destroy();
+        xdg.destroy();
+        root.destroy();
+        app.sync(&mut server);
+    }
+}
+
+#[test]
 fn opening_modes_follow_the_rule_at_map_even_after_initial_configure() {
     use xdg_toplevel::State::{Fullscreen, Maximized};
     let (mut server, mut app, _) = Server::new();

@@ -298,11 +298,13 @@ impl WindowRegistry {
 
     pub(crate) fn opening(&self, id: WindowId) -> crate::config::windows::OpenPolicy {
         if !self.rules.has_opening_rules() {
-            return Default::default();
+            return crate::config::windows::OpenPolicy {
+                floating: self.rules.open_floating,
+                ..Default::default()
+            };
         }
         let state = &self.windows[&id];
         let window = crate::config::windows::WindowMatch {
-            floating: false,
             tags: &state.tags,
             ..Default::default()
         };
@@ -331,10 +333,10 @@ impl WindowRegistry {
     ) -> bool {
         let state = self.windows.get_mut(&id).expect("registered window");
         state.modes = state.modes.opening(&policy);
+        let floating = policy.opens_floating(parent, limits);
         if !policy.tags.is_empty() {
             state.tags = policy.tags;
         }
-        let floating = parent.is_some() || policy.floating == Some(true);
         let current = if floating {
             let fallback = state.geometry.unwrap().visual.size.to_f64();
             let size = (

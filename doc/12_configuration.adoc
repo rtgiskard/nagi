@@ -342,6 +342,7 @@ next eligible launcher waits for a new printable key.
 ----
 windows {
     prefer-no-csd
+    open-floating auto
     rule {
         match app-id="^firefox$" title="Picture|Video"
         corner-radius 8
@@ -380,20 +381,32 @@ link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
 
 * Within a selector, all conditions must hold. `app-id` and `title` use
   regular expressions. Missing metadata does not match an empty string.
-  `floating` and `tiled` test placement; `tag` matches an exact label.
+  `floating` and `tiled` test actual placement. Use them only in appearance
+  rules, not in `match` or `exclude` alongside `open`. `tag` matches an exact label.
 * A rule with no `match` applies to every window. Otherwise at least one
   `match` must succeed. Any matching `exclude` vetoes the rule.
 * Rules apply in file order. Later rules override only the properties they
   specify. For example, a rule can change a border's color without changing
   its width or enabling it.
 
+[[window-opening]]
 === Opening
 
 A rule may set one-time placement and presentation defaults in an `open` group.
 These settings are applied when the window first maps; later changes by the
-client or a shortcut are not overwritten. Parent/child windows remain floating
-according to their protocol relationship, which takes precedence over these
-settings. If several rules match, later rules override values they specify.
+client or a shortcut are not overwritten. If several rules match, later rules
+override values they specify.
+
+`open-floating` sets the default for new windows. `auto` (the default) floats
+windows with a mapped parent on the parent's workspace. It also floats windows
+whose minimum and maximum heights are equal and positive at map time. A fixed
+width alone or an `open` height does not trigger floating.
+
+Use `#true` to force floating or `#false` to force tiling, even for dialogs.
+A tiled dialog follows normal output and workspace rules. Within a rule,
+`open { floating auto; }` restores automatic placement, overriding the global
+setting or an earlier rule. Omitting `floating` preserves the inherited value.
+Floating windows choose their own initial size on axes not set by an opening rule.
 
 [source,kdl]
 ----

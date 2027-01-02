@@ -8,6 +8,7 @@ use crate::window::Tag;
 #[derive(Debug, PartialEq)]
 pub(crate) struct Windows {
     pub prefer_no_csd: bool,
+    pub open_floating: FloatingPreference,
     rules: Vec<Rule>,
     has_opening: bool,
     style_by_title: bool,
@@ -18,6 +19,7 @@ impl Default for Windows {
     fn default() -> Self {
         Self {
             prefer_no_csd: true,
+            open_floating: FloatingPreference::Auto,
             rules: Vec::new(),
             has_opening: false,
             style_by_title: false,
@@ -34,9 +36,17 @@ pub(crate) struct WindowMatch<'a> {
     pub tags: &'a [Tag],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FloatingPreference {
+    #[default]
+    Auto,
+    Floating,
+    Tiled,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct OpenPolicy {
-    pub floating: Option<bool>,
+pub(crate) struct OpenPolicy<F = FloatingPreference> {
+    pub floating: F,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub maximized: Option<bool>,
@@ -165,13 +175,24 @@ impl Default for WindowPolicy {
     }
 }
 
+fn floating_preference(item: Setting<'_>) -> Result<FloatingPreference> {
+    match item.list()? {
+        [] => Ok(FloatingPreference::Floating),
+        [entry] if entry.value().as_string() == Some("auto") => Ok(FloatingPreference::Auto),
+        [entry] if entry.value().as_bool() == Some(true) => Ok(FloatingPreference::Floating),
+        [entry] if entry.value().as_bool() == Some(false) => Ok(FloatingPreference::Tiled),
+        _ => Err(item.invalid("expected auto, #true or #false")),
+    }
+}
+
 impl Windows {
     pub(super) fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         let nodes = setting.group()?;
         if nodes.is_empty() {
-            return Err(setting.invalid("`windows` expects `prefer-no-csd` or a `rule`"));
+            return Err(setting.invalid("`windows` expects a window setting or a `rule`"));
         }
         let mut prefer_no_csd = None;
+        let mut open_floating = None;
         self.rules
             .reserve(nodes.iter().filter(|n| n.name().value() == "rule").count());
         decoder.visit_repeated(nodes, |decoder, item| {
@@ -188,15 +209,24 @@ impl Windows {
                     self.rules.push(rule);
                 }
                 "prefer-no-csd" => {
-                    if let Some(first) = prefer_no_csd {
+                    if let Some(first) = prefer_no_csd.replace(item.span()) {
                         return Err(duplicate(
                             first,
                             item.span(),
                             "duplicate setting `prefer-no-csd`".into(),
                         ));
                     }
-                    prefer_no_csd = Some(item.span());
                     self.prefer_no_csd = item.switch()?;
+                }
+                "open-floating" => {
+                    if let Some(first) = open_floating.replace(item.span()) {
+                        return Err(duplicate(
+                            first,
+                            item.span(),
+                            "duplicate setting `open-floating`".into(),
+                        ));
+                    }
+                    self.open_floating = floating_preference(item)?;
                 }
                 _ => return Err(item.unknown()),
             }
@@ -232,14 +262,17 @@ impl Windows {
     }
 
     pub(crate) fn opening(&self, window: WindowMatch<'_>) -> OpenPolicy {
-        let mut open = OpenPolicy::default();
+        let mut open = OpenPolicy {
+            floating: self.open_floating,
+            ..Default::default()
+        };
         for rule in &self.rules {
             if !rule.has_opening || !rule.applies(&window) {
                 continue;
             }
             let source = &rule.open;
-            if source.floating.is_some() {
-                open.floating = source.floating;
+            if let Some(preference) = source.floating {
+                open.floating = preference;
             }
             if source.width.is_some() {
                 open.width = source.width;
@@ -368,7 +401,8 @@ struct Rule {
     shadow: Option<ShadowRule>,
     has_opening: bool,
     has_style: bool,
-    open: OpenPolicy,
+    // Explicit `auto` clears an inherited preference; omission preserves it.
+    open: OpenPolicy<Option<FloatingPreference>>,
 }
 
 impl Rule {
@@ -411,6 +445,15 @@ impl Rule {
         if properties.is_empty() {
             return Err(setting.invalid("`rule` requires a window property"));
         }
+        if rule.has_opening
+            && rule
+                .matches
+                .iter()
+                .chain(&rule.excludes)
+                .any(|s| s.floating.is_some())
+        {
+            return Err(setting.invalid("`floating` and `tiled` selectors require an already placed window; split appearance and `open` into separate rules"));
+        }
         Ok(rule)
     }
 
@@ -421,7 +464,9 @@ impl Rule {
         }
         decoder.visit(nodes, |_, item| {
             match item.name() {
-                "floating" => self.open.floating = Some(item.switch()?),
+                "floating" => {
+                    self.open.floating = Some(floating_preference(item)?);
+                }
                 "maximized" => self.open.maximized = Some(item.switch()?),
                 "fullscreen" => self.open.fullscreen = Some(item.switch()?),
                 "width" | "height" => {
@@ -1093,7 +1138,7 @@ mod tests {
             app_id: Some("term"),
             ..Default::default()
         });
-        assert_eq!(open.floating, Some(false));
+        assert_eq!(open.floating, super::FloatingPreference::Tiled);
         assert_eq!(open.width, Some(800));
         assert_eq!(open.height, Some(600));
         assert_eq!(
@@ -1226,6 +1271,11 @@ mod tests {
             "unknown",
             "prefer-no-csd 1;",
             "prefer-no-csd; prefer-no-csd;",
+            "open-floating 1;",
+            "open-floating; open-floating #false;",
+            "rule { open { floating tile; } }",
+            "rule { match floating=#true; open { width 800; } }",
+            "rule { open { floating; }; exclude tiled=#true; }",
             "rule { prefer-no-csd; opacity 1; }",
             "rule {}",
             "rule bad { opacity 1; }",

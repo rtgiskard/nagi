@@ -748,14 +748,7 @@ impl LayoutState {
     }
 
     pub fn new_window_size(&self, limits: Limits) -> Option<Size<i32, Logical>> {
-        self.opening_size(limits, self.options.default_column_width)
-    }
-
-    pub(crate) fn opening_size(
-        &self,
-        limits: Limits,
-        default: Option<Width>,
-    ) -> Option<Size<i32, Logical>> {
+        let default = self.options.default_column_width;
         if self.viewport().w <= 0. || self.viewport().h <= 0. {
             return None;
         }

@@ -217,7 +217,6 @@ impl Nagi {
         }
         let old = window.modes;
         window.modes.change(mode, enable);
-        window.update_tiled_state(!self.scene.layout.is_floating(id) && !window.modes.active());
         if !window.modes.fullscreen {
             window.fullscreen_output = None;
         }
@@ -227,26 +226,23 @@ impl Nagi {
         if !mapped {
             // A repeated fullscreen request can change the target even when
             // the mode flags are identical and no buffer has arrived yet.
-            let (_, output, _) = self.scene.opening_placement(id);
+            let (parent, output, policy) = self.scene.opening_placement(id);
             self.set_opening_scale(
                 self.scene.windows.windows[&id].toplevel().wl_surface(),
                 output.as_ref(),
             );
-            let window = self.scene.windows.windows.get_mut(&id).unwrap();
-            let size = |layout: &mut crate::layout::LayoutState| {
-                if window.modes.active() {
-                    window.modes.size(layout)
-                } else {
-                    layout.new_window_size(window.limits)
-                }
-            };
+            let window = &self.scene.windows.windows[&id];
             let layout = &mut self.scene.layout;
-            window.configure_mode(match output {
-                Some(output) => layout.with_output(&output, size),
-                None => size(layout),
-            });
+            if let Some(output) = output {
+                layout.with_output(&output, |layout| {
+                    window.configure_opening(layout, &policy, parent)
+                });
+            } else {
+                window.configure_opening(layout, &policy, parent);
+            }
             return true;
         }
+        window.update_tiled_state(!self.scene.layout.is_floating(id) && !window.modes.active());
         if old.effective() == window.modes.effective() {
             if enable.is_some() {
                 window.toplevel().send_configure();
