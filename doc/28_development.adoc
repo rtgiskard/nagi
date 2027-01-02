@@ -19,7 +19,7 @@ link:../rust-toolchain.toml[the project's toolchain and components].
 |`make release` |Build the optimized desktop executable at `.cache/target/release/nagi`
 |`make benchmark` |Build the same target with the optional `benchmark` feature
 |`make package` |Create a native `.tar.zst` archive in `.cache/dist/` using tar and zstd
-|`make install DESTDIR="$PWD/.cache/stage" PREFIX=/usr` |Stage the binary, Wayland session entry, systemd user target and portal preferences under `.cache/stage/usr/`
+|`make install DESTDIR="$PWD/.cache/stage" PREFIX=/usr` |Stage the binary, example configuration, Wayland session entry, systemd user target and portal preferences under `.cache/stage/usr/`
 |`cargo build --locked` |Build and link the debug binary
 |`cargo build --locked --no-default-features` |Omit Xwayland satellite integration
 |`cargo test --locked` |Run the tests without a desktop session

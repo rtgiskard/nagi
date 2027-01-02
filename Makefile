@@ -40,6 +40,8 @@ install: release
 install-only:
 	install -Dm755 "$(CARGO_TARGET_DIR)/release/nagi" \
 		"$(DESTDIR)$(PREFIX)/bin/nagi"
+	install -Dm644 resources/config/example.kdl \
+		"$(DESTDIR)$(PREFIX)/share/nagi/example.kdl"
 	install -Dm644 resources/wayland-sessions/nagi.desktop \
 		"$(DESTDIR)$(PREFIX)/share/wayland-sessions/nagi.desktop"
 	install -Dm644 resources/systemd/user/nagi-session.target \

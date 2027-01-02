@@ -15,9 +15,23 @@ Backend and hardware failures still stop startup.
 
 === Starting from the example
 
-Copy the link:../resources/config/example.kdl[example configuration] to
-`~/.config/nagi/config.kdl` and adjust commands and output rules for your
-system. Uncomment `Mod+Ctrl+M quit` to enable the quit shortcut.
+`make install` and `make package` include the
+link:../resources/config/example.kdl[example configuration] under
+`share/nagi/example.kdl` relative to the installation prefix. nagi does not
+load it automatically. To copy it without overwriting an existing
+configuration, use the default prefix shown here or replace `/usr/local`
+with your installation prefix:
+
+[source,sh]
+----
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/nagi"
+mkdir -p "$config_dir"
+cp -n /usr/local/share/nagi/example.kdl "$config_dir/config.kdl"
+----
+
+Check the program names and shortcuts before using the file. Uncomment
+`Mod+Ctrl+M quit` to enable the quit shortcut. Mod+L requests a lock via
+`loginctl`; a session locker must handle that request.
 
 === Editing and validating
 
