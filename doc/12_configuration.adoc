@@ -13,6 +13,25 @@ the rejected file run. If `foot` is installed, a terminal runs `nagi validate`
 and leaves a shell open for repairs. Fix the file, validate it and log in again.
 Backend and hardware failures still stop startup.
 
+=== Starting from the example
+
+Copy the link:../resources/config/example.kdl[example configuration] to
+`~/.config/nagi/config.kdl` and adjust commands and output rules for your
+system. Uncomment `Mod+Ctrl+M quit` to enable the quit shortcut.
+
+=== Editing and validating
+
+The file uses https://kdl.dev/[KDL v2]. Each top-level block may appear only
+once. Treat the examples in this reference as independent snippets. If your
+file already has a `windows` block, for example, add the `rule` entries to it
+rather than copying a second `windows` block. Quote strings that start with a
+digit, including display modes and rotations such as `"90"`.
+
+Run `nagi validate` to check the active configuration and compile its XKB
+keymap without starting a session. Use `nagi validate PATH` to check a
+candidate file; an explicit path must exist. Validation does not probe
+hardware or launch any configured programs.
+
 === Reloading a running session
 
 Run the compositor IPC command to parse and validate the active file again:
@@ -41,20 +60,6 @@ server-side decoration globals are not restarted or replaced by reload.
 Explicit libinput properties are reapplied to connected devices. Removing a
 property leaves its current device value in place until reconnect; set a value
 explicitly to change it immediately.
-
-Run `nagi validate` to check the active configuration and compile its XKB
-keymap without starting a session. Use `nagi validate PATH` to check a
-candidate file; an explicit path must exist. Validation does not probe
-hardware or launch any configured programs.
-
-The file uses https://kdl.dev/[KDL v2]. Each top-level block may appear only
-once. The examples below can be combined in one file. Quote strings that
-start with a digit, including display modes and rotations such as `"90"`.
-
-A complete conservative example is available at
-link:../resources/config/example.kdl[`resources/config/example.kdl`]. Copy it to
-`~/.config/nagi/config.kdl`, then adjust startup commands and output rules for
-your system before running `nagi validate`.
 
 == Session startup
 
@@ -99,15 +104,6 @@ Use foreground programs. On session exit, including `SIGTERM` or `SIGINT`,
 nagi sends `SIGTERM` to the input method, startup programs and `--command`.
 They share one second to exit before nagi kills any that remain. This applies
 only to the direct children, not to programs launched by shortcuts.
-
-[[xwayland]]
-=== X11 compatibility
-
-By default nagi detects link:10_desktop.adoc#xwayland[Xwayland support] at
-session startup. Use `xwayland { off; }` to skip detection and reserve no X11
-display. Use `xwayland { on; }` to request a warning even if the satellite
-or Xwayland is missing. A runtime failure does not prevent Wayland applications from
-starting. Builds without the `xwayland` feature accept `off` but reject `on`.
 
 === Input method
 
@@ -158,485 +154,14 @@ nested compositor closes grabbed menus and ends the current editing
 session. Returning restores keyboard focus; the editor must enable text
 input again. An unfinished composition is not carried across the interruption.
 
-== Keyboard shortcuts
-
-Default window shortcuts use Super so applications receive ordinary arrows
-and Escape. Super+arrows changes focus and Super+Q requests close. Override
-individual link:10_desktop.adoc#window-actions[default shortcuts]
-without replacing the others:
-
-[source,kdl]
-----
-keybinds {
-    Super+Return spawn "foot"
-    Super+v set-floating toggle
-    Super+o set-overview toggle
-    Super+Left focus-column left repeat=#true cooldown-ms=80
-    Mod+g set-column-display toggle
-    Mod+h tag toggle "transparent"
-    Super+Shift+h set-column-width "-10%"
-    Mod+Ctrl+Up move-workspace up
-    Alt+Tab focus-window down wrap=#true cooldown-ms=100
-    Mod+WheelScrollUp focus-column left cooldown-ms=80
-    Mod+WheelScrollDown focus-column right cooldown-ms=80
-    Super+q unbind
-}
-----
-
-Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
-combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
-is intercepted even while typing. `unbind` passes the combination through.
-Direct sessions reserve Ctrl+Alt+F1 through F12 and Ctrl+Alt+Backspace for
-session control. Other Ctrl+Alt combinations can be bound normally.
-
-`WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
-trackpad gestures. A bound direction consumes the scroll even at a layout
-boundary. Unbound directions and horizontal scrolling still reach applications.
-`scroll-factor` scales client scrolling, not shortcut steps.
-
-Built-in arrow bindings and Alt+Tab repeat while held. The minimum interval
-is 80 ms for horizontal focus and wheel shortcuts, 120 ms for vertical focus,
-240 ms for moving a window between workspaces with Shift+arrows and 100 ms
-for the other arrow bindings and Alt+Tab. Super+V does not repeat.
-
-Custom bindings fire once per press. Add `repeat=#true` to repeat a held
-shortcut using the <<_input,keyboard delay and rate>>. Releasing the key or a
-required modifier, pressing another key, or losing session focus stops it.
-Wheel bindings do not accept `repeat`.
-
-`cooldown-ms` sets the minimum interval between triggers of one binding
-(0–65535 ms, default 0). Suppressed input does not extend the interval or
-pass through to the application. IPC actions are independent of bindings.
-
-Write the action and its arguments separately. Use plain decimal numbers for
-absolute pixel sizes and workspace numbers. Quote percentages and signed
-changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
-separate string arguments, without shell expansion. It starts the program on
-nagi's Wayland display. No terminal is assumed or launched by default.
-
-A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
-application can link:10_desktop.adoc#_attention_and_activation[bring its existing window forward].
-Startup commands do not receive this grant. nagi does not pass activation or
-startup IDs inherited from the parent desktop to session children.
-
-[[overview]]
-== Overview
-
-The link:10_desktop.adoc#overview[overview] opens with Super+V by default;
-Super+Space toggles floating. The <<_keyboard_shortcuts,shortcut example>>
-above moves overview to Super+O and assigns Super+V to floating. Use
-`Super+v unbind` instead to pass that key to applications.
-
-[source,kdl]
-----
-overview {
-    zoom 0.7
-    selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
-}
-----
-
-`zoom` is the fraction of normal window size shown in the overview (default
-`0.7`, range `0.1` to `0.75` inclusive). Smaller values show more of
-the desktop. This does not change output scale or application sizes.
-
-`selection` overrides the outline of the selected preview. If omitted, the
-outline uses the window's active focus-ring style even when the desktop ring
-is off. See <<gradients,gradients>> for the outline and drag insertion hint.
-
-[[layer-rules]]
-== Layer rules
-
-Use `layers` for Layer Shell clients such as panels, launchers, notifications
-and wallpapers. `namespace` is a regular expression against the client-supplied
-namespace, not an application ID. `layer` matches the committed `background`,
-`bottom`, `top` or `overlay` layer. Names in this example depend on the client.
-
-[source,kdl]
-----
-layers {
-    rule {
-        match namespace="^waybar$" layer="top"
-        opacity 0.95
-        popups {
-            opacity 0.9
-            corner-radius 6
-            shadow { on; }
-        }
-    }
-    rule {
-        match namespace="^launcher$"
-        focus-on-type-in-overview
-        corner-radius 10
-        shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
-        background-effect { blur; xray; noise 0.03; saturation 1.2; }
-    }
-    rule { match namespace="^notifications$"; block-out-from "capture"; }
-    rule { match namespace="^wallpaper$"; place-within-backdrop; }
-}
-----
-
-All conditions in a `match` must hold. Multiple `match` entries are alternatives;
-without one, the rule matches all layers. Any matching `exclude` vetoes that
-rule. Later rules override only the fields they specify, including individual
-shadow and effect settings. Reload and committed layer changes reapply the rules
-without changing client placement or reserved space.
-
-=== Appearance and menus
-
-`opacity` (0–1) multiplies each surface's alpha, including subsurfaces and
-popups. `popups` can apply an additional opacity multiplier and independent
-`shadow`, `corner-radius` and `background-effect` settings to popup trees.
-Opacity does not change input or turn off background blur. A tree with zero
-combined opacity cannot inhibit idle. Shadows use the window shadow options below
-and require `shadow { on; }`. `corner-radius` (default 0 logical pixels)
-rounds only the shadow, not the surface or its input region. Transparent
-client margins count toward the shadow bounds.
-
-In `background-effect`, omit `blur` to follow the
-link:10_desktop.adoc#background-blur[client's blur request]. `blur #false`
-suppresses it. `blur` also blurs surfaces without a requested region, using the
-whole surface in that case. Effects are subject to renderer support and the
-output blur budget. Excess xray effects are skipped when the xray replay budget
-is exhausted. The following options modify an active blur:
-
-* `xray` samples background-layer surfaces behind the target instead of
-  intervening application windows and panels. Use it for launcher, dock, or
-  other overlays that intentionally need to see through application windows;
-  ordinary translucent panels should use blur without xray.
-* `saturation` sets color intensity (0 for grayscale, 1 for normal color).
-* `noise` adds stable grain (0–1, default 0).
-
-=== Capture and overview
-
-`block-out-from "capture"` replaces each matching surface, subsurface and
-popup with an opaque black rectangle at its stacking position in both WLR
-screencopy and EXT image-copy captures. Its shadows and effects are omitted.
-The input method's candidate window is masked while editing a protected
-layer. Switching to another application does not reveal old candidates.
-Candidate buffers attached or committed while editing a protected layer
-stay private across focus changes, even if the input method assigns the
-candidate role later. To reveal a candidate surface again, attach and commit
-a new image for an unprotected target with one damage rectangle covering
-the entire buffer or its uncropped surface.
-Xray also samples private backgrounds as black. Higher surfaces remain visible.
-This does not affect local display or input.
-
-Capture restrictions accumulate. To exempt a client, use `exclude` in every
-rule that would otherwise mask it; a later rule cannot cancel protection.
-A namespace is not authenticated; this rule is not access control.
-
-`place-within-backdrop` puts a background surface that ignores exclusive
-zones (zone −1) behind other backgrounds, including in the overview. It no
-longer receives input. Other layers and zones are unaffected.
-
-`focus-on-type-in-overview` lets the first unbound printable key in the
-overview focus the topmost eligible launcher and reach it as input. The
-launcher must already be mapped on the active output and request `on-demand`
-keyboard interaction. A new match above it does not interrupt an edit, even
-on reload. If the launcher unmaps, loses eligibility or commits `none`, the
-next eligible launcher waits for a new printable key.
-
-== Window rules
-
-[source,kdl]
-----
-windows {
-    prefer-no-csd
-    open-floating auto
-    rule {
-        match app-id="^firefox$" title="Picture|Video"
-        corner-radius 8
-        clip-to-geometry
-    }
-    rule {
-        match floating=#true
-        border { on; width 4; color "#ffc87fff"; }
-        focus-ring {
-            on
-            width 4
-            active-color "#7fc8ffff"
-            urgent-color "#ff5c52ff"
-        }
-        shadow {
-            on
-            softness 24
-            spread 0
-            offset x=0 y=6
-            color "#00000080"
-        }
-    }
-    rule {
-        match tag="transparent"
-        opacity 0.12
-    }
-}
-----
-
-The last rule and Mod+H binding are built in. Run
-`nagi msg action tag toggle transparent` to switch the focused window between
-12% opacity and its usual appearance. See
-link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
-
-=== Matching and precedence
-
-* Within a selector, all conditions must hold. `app-id` and `title` use
-  regular expressions. Missing metadata does not match an empty string.
-  `floating` and `tiled` test actual placement. Use them only in appearance
-  rules, not in `match` or `exclude` alongside `open`. `tag` matches an exact label.
-* A rule with no `match` applies to every window. Otherwise at least one
-  `match` must succeed. Any matching `exclude` vetoes the rule.
-* Rules apply in file order. Later rules override only the properties they
-  specify. For example, a rule can change a border's color without changing
-  its width or enabling it.
-
-[[window-opening]]
-=== Opening
-
-A rule may set one-time placement and presentation defaults in an `open` group.
-These settings are applied when the window first maps; later changes by the
-client or a shortcut are not overwritten. If several rules match, later rules
-override values they specify.
-
-`open-floating` sets the default for new windows. `auto` (the default) floats
-windows with a mapped parent on the parent's workspace. It also floats windows
-whose minimum and maximum heights are equal and positive at map time. A fixed
-width alone or an `open` height does not trigger floating.
-
-Use `#true` to force floating or `#false` to force tiling, even for dialogs.
-A tiled dialog follows normal output and workspace rules. Within a rule,
-`open { floating auto; }` restores automatic placement, overriding the global
-setting or an earlier rule. Omitting `floating` preserves the inherited value.
-Floating windows choose their own initial size on axes not set by an opening rule.
-
-[source,kdl]
-----
-windows {
-    rule {
-        match app-id="^foot$"
-        open {
-            floating
-            width 900
-            height 640
-            tags "terminal" "work"
-            workspace 2
-            output "DP-1"
-        }
-    }
-    rule { match app-id="^mpv$"; open { fullscreen; } }
-}
-----
-
-`floating`, `maximized` and `fullscreen` are enabled by writing the option
-name alone, or disabled with `#false`.
-`width` and `height` are positive logical pixels, subject to layout and client
-limits. `workspace` is a one-based index. Unreachable indices leave the current
-workspace selected. `output` names a connector, ignoring ASCII case. It does
-not accept directional selectors. If the connector is unavailable, the
-current output is used. `tags` supplies the initial
-ordered labels (each label may occur only once). Opening tags are independent
-of the live appearance rules and can subsequently be changed by bindings or
-IPC.
-
-=== Appearance
-
-`opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each
-surface, including popups. Opacity does not affect input. `clip-to-geometry`
-clips the main surface and its subsurfaces to the declared window geometry.
-Clipping is on by default. A positive `corner-radius` also clips that geometry,
-rounding its corners. The default is 4 logical pixels, or 0 in fullscreen so
-an unmodified surface can scan out directly. An explicit radius applies in
-both modes. Clipped areas do not receive pointer hits. Popups remain
-independent of this mask and do not enlarge the window decorations.
-
-To disable clipping on the desktop, set both properties in the matching rule:
-
-[source,kdl]
-----
-corner-radius 0
-clip-to-geometry #false
-----
-
-Overview previews remain clipped to the window geometry.
-
-Floating windows have a 2-pixel border with a purple-to-green gradient when
-selected and `#404040ac` otherwise. Use `color` for a uniform border in both states.
-Tiled borders, desktop focus rings and shadows are off by default. Use `on` or `off` inside
-each block. Colors are quoted `"#RRGGBB"` or `"#RRGGBBAA"` strings. Lengths
-are in logical pixels and do not change layout or input geometry.
-
-[cols="1,3",options="header"]
-|===
-|Block |Settings
-|`border` |`width` and `color` or `gradient` control the inner border. Override either state with `active-color`, `active-gradient`, `inactive-color` or `inactive-gradient`.
-|`focus-ring` |`width`, `active-color` or `active-gradient`, and `urgent-color` or `urgent-gradient` style the ring. It replaces the border on focused or urgent windows. Other windows use the border if enabled. `inactive-color` is accepted and reported over IPC but is not drawn.
-|`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
-|===
-
-`prefer-no-csd` is on by default; set `prefer-no-csd #false` directly under
-`windows` to disable it. It advertises server-side
-XDG decorations to clients that support the protocol; it does not add a
-decoration to clients that do not.
-
-[[gradients]]
-=== Gradients
-
-[source,kdl]
-----
-windows {
-    rule {
-        match floating=#true
-        border {
-            active-gradient from="#ff7043ff" to="#00bcd480" angle=90
-            inactive-color "#404040ac"
-        }
-    }
-}
-layout {
-    insert-hint {
-        gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
-    }
-}
-----
-
-`from` and `to` are required. Each endpoint may have its own alpha. Colors
-are interpolated with premultiplied alpha. `angle` is in degrees clockwise
-from up: 90 runs left to right and 180 (the default) runs top to bottom.
-Negative and fractional angles are valid.
-
-`relative-to="window"` (default) spans the window or the insertion marker.
-`relative-to="workspace-view"` aligns the gradient across the workspace
-viewport, including when zoomed out. Clipping does not restart the gradient.
-A gap between workspaces uses the gap marker itself as the reference.
-
-Within a block, a state-specific style overrides the shared border style,
-and a gradient wins over a color for the same state regardless of order.
-A later matching rule can replace a gradient with a solid color. Use
-`selection { color "#ff7043"; }` in `overview` or `insert-hint { color "#ff704380"; }`
-in `layout` for solid indicators.
-
-== Workspaces
-
-[source,kdl]
-----
-workspaces {
-    empty-above-first
-}
-----
-
-New workspaces open below the last occupied one. nagi also keeps workspace 1
-available above your windows unless you set `empty-above-first #false`.
-Opening a window there creates a new first workspace and shifts the occupied
-ones down. See link:10_desktop.adoc#workspace-moves[workspace numbering and moves].
-
-== Scrolling layout
-
-[source,kdl]
-----
-layout {
-    gaps 2
-    struts top=2 bottom=4 left=8 right=8
-    center-focused-column never
-    default-column-display normal
-    default-column-width "40%"
-    preset-column-widths "28%" "40%" "50%" "70%" "100%"
-    preset-window-heights "28%" "50%" "70%" "100%"
-}
-----
-
-`gaps` separates tiles and leaves the same space at the outer edges. `struts`
-adds extra space inside the area left by panels. Both use logical pixels.
-The example above shows the defaults. When you
-specify `struts`, omitted sides are zero. Margins shrink on small outputs to
-leave at least half of each dimension for tiling. Floating and maximized
-windows use the panel-adjusted area without these margins.
-
-`default-column-display` sets how new columns show multiple windows. `normal`
-(default) stacks rows vertically. `tabbed` shows only the selected row.
-Use `set-column-display toggle` to switch the current column independently.
-
-`default-column-width` sets the width of new tiled columns. Use a percentage
-(default `"40%"`), a logical pixel count such as `960`, or `"auto"` to let the
-application choose its initial width. An explicit opening width in a window
-rule takes precedence. Reloading does not resize existing columns.
-`set-column-width reset` uses the current default; with `"auto"` it restores
-what the focused window reported when it first mapped.
-
-Width and height presets accept percentages or positive integer pixel sizes.
-`next` and `previous` cycle in the order given, including for floating windows.
-See the
-link:10_desktop.adoc#window-sizes[size arguments and limits].
-
-`center-focused-column` defaults to `never`, scrolling only enough to bring
-the column into view. `always` centers the focused column. `on-overflow`
-centers it when it cannot fit alongside its neighbor in the direction focus
-came from. `always-center-single-column` centers a lone column independently
-of this setting. Oversized columns align left. Press Super+C to center a
-column explicitly.
-
-Column scrolling, window rearrangement, workspace switching and overview
-transitions use `animation-duration-ms`
-(default 416, maximum 60000) and `animation-curve` (`spring`, `linear`,
-`ease-out`, or `ease-in-out`). The default critically damped `spring` settles
-without overshoot; workspace changes settle slightly faster (372 ms by
-default). Window movements use 80% of the configured duration. New windows
-appear as a whole-window transition over at most 150 ms: their surface tree,
-popups and compositor decorations are rendered together, then scaled from
-0.5 to 1.0 around the visual window center while fading in. Focus decorations
-change over at most 100 ms. Set the duration to `0` to snap immediately.
-These settings affect presentation only; layout targets, focus state and input
-positions change immediately. Opening presentation feedback is deferred until
-the live surface tree resumes, so occluded child surfaces are never reported
-as presented by the offscreen aggregate.
-
-== Input
-
-Keyboard settings apply to both backends. Nested sessions validate physical
-device and output settings but leave the hardware to the host. Direct sessions
-apply them as devices and displays connect.
-
-[source,kdl]
-----
-input {
-    keyboard {
-        xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
-        repeat-delay 250
-        repeat-rate 30
-    }
-    mouse { accel-profile flat; accel-speed -0.2; }
-    touchpad { tap; natural-scroll; dwt; drag-lock #false; }
-    touch { map-to-output eDP-1; }
-}
-----
-
-=== Keyboard
-
-`keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
-strings. `repeat-delay` is in milliseconds (default 280) and `repeat-rate`
-is in repeats per second (default 70). Set `repeat-rate 0` to disable repeat,
-including for shortcuts marked `repeat=#true`.
-
-=== Physical devices (direct sessions)
-
-For libinput switches, a bare name enables the setting; append `#false` to
-turn it off. Touchpads default to tap and natural scrolling. Other switches
-keep the device defaults when omitted. Unsupported settings
-produce a warning without preventing other devices from working.
-
-* `mouse`, `trackball`, `trackpoint` and `touchpad` share `off`, `left-handed`,
-  `natural-scroll`, `middle-emulation`, `accel-speed` (−1 to 1), `accel-profile`
-  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1.4 for mice and 1 otherwise).
-  `scroll-method` accepts `no-scroll`, `two-finger`, `edge` or
-  `on-button-down`. The last method uses `scroll-button` (Linux button code)
-  and `scroll-button-lock`.
-* `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
-  typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
-  or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
-* `touch` and `tablet` accept `off`, `calibration-matrix` (six numbers, e.g.
-  `calibration-matrix 1 0 0 0 1 0` for identity) and `map-to-output`.
-  By default they follow the active display. With an explicit mapping they
-  only send input while that display is active. `map-to-output` uses the same
-  names as output rules; the display need not be connected or listed in `outputs`.
-  `tablet` also accepts `left-handed`.
+[[xwayland]]
+=== X11 compatibility
+
+By default nagi detects link:10_desktop.adoc#xwayland[Xwayland support] at
+session startup. Use `xwayland { off; }` to skip detection and reserve no X11
+display. Use `xwayland { on; }` to request a warning even if the satellite
+or Xwayland is missing. A runtime failure does not prevent Wayland applications from
+starting. Builds without the `xwayland` feature accept `off` but reject `on`.
 
 == Outputs
 
@@ -711,6 +236,56 @@ Live settings do not edit `config.kdl`. They survive a VT switch, but a
 reconnected monitor uses the output rules again. Reloading changed `outputs`
 rules replaces live settings; unrelated configuration edits leave them intact.
 
+== Input
+
+Keyboard settings apply to both backends. Nested sessions validate physical
+device and output settings but leave the hardware to the host. Direct sessions
+apply them as devices and displays connect.
+
+[source,kdl]
+----
+input {
+    keyboard {
+        xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
+        repeat-delay 250
+        repeat-rate 30
+    }
+    mouse { accel-profile flat; accel-speed -0.2; }
+    touchpad { tap; natural-scroll; dwt; drag-lock #false; }
+    touch { map-to-output eDP-1; }
+}
+----
+
+=== Keyboard
+
+`keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
+strings. `repeat-delay` is in milliseconds (default 280) and `repeat-rate`
+is in repeats per second (default 70). Set `repeat-rate 0` to disable repeat,
+including for shortcuts marked `repeat=#true`.
+
+=== Physical devices (direct sessions)
+
+For libinput switches, a bare name enables the setting; append `#false` to
+turn it off. Touchpads default to tap and natural scrolling. Other switches
+keep the device defaults when omitted. Unsupported settings
+produce a warning without preventing other devices from working.
+
+* `mouse`, `trackball`, `trackpoint` and `touchpad` share `off`, `left-handed`,
+  `natural-scroll`, `middle-emulation`, `accel-speed` (−1 to 1), `accel-profile`
+  (`adaptive` or `flat`) and `scroll-factor` (0 to 100, default 1.4 for mice and 1 otherwise).
+  `scroll-method` accepts `no-scroll`, `two-finger`, `edge` or
+  `on-button-down`. The last method uses `scroll-button` (Linux button code)
+  and `scroll-button-lock`.
+* `touchpad` also accepts `tap`, `drag`, `drag-lock`, `dwt` (disable while
+  typing), `disabled-on-external-mouse`, `tap-button-map` (`left-right-middle`
+  or `left-middle-right`) and `click-method` (`clickfinger` or `button-areas`).
+* `touch` and `tablet` accept `off`, `calibration-matrix` (six numbers, e.g.
+  `calibration-matrix 1 0 0 0 1 0` for identity) and `map-to-output`.
+  By default they follow the active display. With an explicit mapping they
+  only send input while that display is active. `map-to-output` uses the same
+  names as output rules; the display need not be connected or listed in `outputs`.
+  `tablet` also accepts `left-handed`.
+
 == Cursor
 
 [source,kdl]
@@ -752,3 +327,392 @@ theme to use the built-in set, including the niri arrow.
 * `hardware` requires a cursor plane. If none is available or a visible cursor
   cannot use it, nagi exits with an error. A client can trigger this by
   supplying an oversized cursor. Use `auto` for normal operation.
+
+== Workspaces
+
+New workspaces open below the last occupied one. nagi also keeps workspace 1
+available above your windows unless you set `empty-above-first #false` in `workspaces`.
+Opening a window there creates a new first workspace and shifts the occupied
+ones down. See link:10_desktop.adoc#workspace-moves[workspace numbering and moves].
+
+== Scrolling layout
+
+Use `layout` to control tiled columns and rows. The
+link:../resources/config/example.kdl[example configuration] shows the syntax
+for margins, size presets and animations.
+
+`gaps` (default 2 logical pixels) separates tiles and leaves the same space
+at the outer edges. `struts` adds extra margins inside the area left by panels.
+The defaults are `top=2 bottom=4 left=8 right=8` in logical pixels. If you
+specify `struts`, omitted sides are zero. Margins shrink on small outputs to
+leave at least half of each dimension for tiling. Floating and maximized
+windows use the panel-adjusted area without these margins.
+
+`default-column-display` sets how new columns show multiple windows. `normal`
+(default) stacks rows vertically. `tabbed` shows only the selected row.
+Use `set-column-display toggle` to switch the current column independently.
+
+`default-column-width` sets the width of new tiled columns. Use a percentage
+(default `"40%"`), a logical pixel count such as `960`, or `"auto"` to let the
+application choose its initial width. An explicit opening width in a window
+rule takes precedence. Reloading does not resize existing columns.
+`set-column-width reset` uses the current default; with `"auto"` it restores
+what the focused window reported when it first mapped.
+
+`preset-column-widths` and `preset-window-heights` accept percentages or
+positive integer pixel sizes. The default widths are 28%, 40%, 50%, 70% and
+100%; the default heights omit 40%. `next` and `previous` cycle in the order
+given, including for floating windows. See
+link:10_desktop.adoc#window-sizes[size arguments and limits].
+
+`center-focused-column` defaults to `never`, scrolling only enough to bring
+the column into view. `always` centers the focused column. `on-overflow`
+centers it when it cannot fit alongside its neighbor in the direction focus
+came from. `always-center-single-column` centers a lone column independently
+of this setting. Oversized columns align left. Press Super+C to center a
+column explicitly.
+
+Column scrolling, window rearrangement, workspace switching and overview
+transitions use `animation-duration-ms`
+(default 416, maximum 60000) and `animation-curve` (`spring`, `linear`,
+`ease-out`, or `ease-in-out`). The default critically damped `spring` settles
+without overshoot; workspace changes settle slightly faster (372 ms by
+default). Window movements use 80% of the configured duration. New windows
+appear as a whole-window transition over at most 150 ms: their surface tree,
+popups and compositor decorations are rendered together, then scaled from
+0.5 to 1.0 around the visual window center while fading in. Focus decorations
+change over at most 100 ms. Set the duration to `0` to snap immediately.
+These settings affect presentation only; layout targets, focus state and input
+positions change immediately. Opening presentation feedback is deferred until
+the live surface tree resumes, so occluded child surfaces are never reported
+as presented by the offscreen aggregate.
+
+[[overview]]
+== Overview
+
+The link:10_desktop.adoc#overview[overview] opens with Super+V by default.
+Use <<_keyboard_shortcuts,keybinds>> to change the shortcut.
+
+[source,kdl]
+----
+overview {
+    zoom 0.7
+    selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+}
+----
+
+`zoom` is the fraction of normal window size shown in the overview (default
+`0.7`, range `0.1` to `0.75` inclusive). Smaller values show more of
+the desktop. This does not change output scale or application sizes.
+
+`selection` overrides the outline of the selected preview. If omitted, the
+outline uses the window's active focus-ring style even when the desktop ring
+is off. See <<gradients,gradients>> for the outline and drag insertion hint.
+
+== Window rules
+
+Use `windows` for application windows. Each `rule` can set one-time opening
+options, live appearance settings or both. For example, to style floating
+windows without changing which ones float:
+
+[source,kdl]
+----
+windows {
+    rule {
+        match floating=#true
+        border { on; width 4; color "#ffc87fff"; }
+        shadow { on; offset x=0 y=6; }
+    }
+}
+----
+
+=== Matching and precedence
+
+* Within a selector, all conditions must hold. `app-id` and `title` use
+  regular expressions. Missing metadata does not match an empty string.
+  `floating` and `tiled` test actual placement. Use them only in appearance
+  rules, not in `match` or `exclude` alongside `open`. `tag` matches an exact label.
+* A rule with no `match` applies to every window. Otherwise at least one
+  `match` must succeed. Any matching `exclude` vetoes the rule.
+* Rules apply in file order. Later rules override only the properties they
+  specify. For example, a rule can change a border's color without changing
+  its width or enabling it.
+
+Mod+H or `nagi msg action tag toggle transparent` toggles the built-in
+`transparent` tag effect between 12% opacity and the usual appearance.
+See link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
+
+[[window-opening]]
+=== Opening
+
+A rule may set one-time placement and presentation defaults in an `open` group.
+These settings are applied when the window first maps; later changes by the
+client or a shortcut are not overwritten.
+
+`open-floating` sets the default for new windows. `auto` (the default) floats
+windows with a mapped parent on the parent's workspace. It also floats windows
+whose minimum and maximum heights are equal and positive at map time. A fixed
+width alone or an `open` height does not trigger floating.
+
+Use `#true` to force floating or `#false` to force tiling, even for dialogs.
+A tiled dialog follows normal output and workspace rules. Within a rule,
+`open { floating auto; }` restores automatic placement, overriding the global
+setting or an earlier rule. Omitting `floating` preserves the inherited value.
+Floating windows choose their own initial size on axes not set by an opening rule.
+
+[source,kdl]
+----
+windows {
+    rule {
+        match app-id="^foot$"
+        open {
+            floating
+            width 900
+            height 640
+            tags "terminal" "work"
+            workspace 2
+            output "DP-1"
+        }
+    }
+    rule { match app-id="^mpv$"; open { fullscreen; } }
+}
+----
+
+`floating`, `maximized` and `fullscreen` are enabled by writing the option
+name alone, or disabled with `#false`.
+`width` and `height` are positive logical pixels, subject to layout and client
+limits. `workspace` is a one-based index. Unreachable indices leave the current
+workspace selected. `output` names a connector, ignoring ASCII case. It does
+not accept directional selectors. If the connector is unavailable, the
+current output is used. `tags` supplies the initial
+ordered labels (each label may occur only once). Opening tags are independent
+of the live appearance rules and can subsequently be changed by bindings or
+IPC.
+
+=== Appearance
+
+`opacity` ranges from 0 to 1 (default 1) and multiplies the alpha of each
+surface, including popups. Opacity does not affect input. `clip-to-geometry`
+clips the main surface and its subsurfaces to the declared window geometry.
+Clipping is on by default. A positive `corner-radius` also clips that geometry,
+rounding its corners. The default is 4 logical pixels, or 0 in fullscreen so
+an unmodified surface can scan out directly. An explicit radius applies in
+both modes. Clipped areas do not receive pointer hits. Popups remain
+independent of this mask and do not enlarge the window decorations.
+
+To disable clipping on the desktop, set both properties in a rule that matches the intended windows:
+
+[source,kdl]
+----
+windows {
+    rule {
+        corner-radius 0
+        clip-to-geometry #false
+    }
+}
+----
+
+Overview previews remain clipped to the window geometry.
+
+Floating windows have a 2-pixel border with a purple-to-green gradient when
+selected and `#404040ac` otherwise. Use `color` for a uniform border in both states.
+Tiled borders, desktop focus rings and shadows are off by default. Use `on` or `off` inside
+each block. Colors are quoted `"#RRGGBB"` or `"#RRGGBBAA"` strings. Lengths
+are in logical pixels and do not change layout or input geometry.
+
+[cols="1,3",options="header"]
+|===
+|Block |Settings
+|`border` |`width` and `color` or `gradient` control the inner border. Override either state with `active-color`, `active-gradient`, `inactive-color` or `inactive-gradient`.
+|`focus-ring` |`width`, `active-color` or `active-gradient`, and `urgent-color` or `urgent-gradient` style the ring. It replaces the border on focused or urgent windows. Other windows use the border if enabled. `inactive-color` is accepted and reported over IPC but is not drawn.
+|`shadow` |`softness`, `spread`, `offset x=0 y=6` and `color` control the shadow. Supply both coordinates when setting an offset.
+|===
+
+`prefer-no-csd` is on by default; set `prefer-no-csd #false` directly under
+`windows` to disable it. It advertises server-side
+XDG decorations to clients that support the protocol; it does not add a
+decoration to clients that do not.
+
+[[gradients]]
+=== Gradients
+
+[source,kdl]
+----
+windows {
+    rule {
+        match floating=#true
+        border {
+            active-gradient from="#ff7043ff" to="#00bcd480" angle=90
+            inactive-color "#404040ac"
+        }
+    }
+}
+layout {
+    insert-hint {
+        gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
+    }
+}
+----
+
+`from` and `to` are required. Each endpoint may have its own alpha. Colors
+are interpolated with premultiplied alpha. `angle` is in degrees clockwise
+from up: 90 runs left to right and 180 (the default) runs top to bottom.
+Negative and fractional angles are valid.
+
+`relative-to="window"` (default) spans the window or the insertion marker.
+`relative-to="workspace-view"` aligns the gradient across the workspace
+viewport, including when zoomed out. Clipping does not restart the gradient.
+A gap between workspaces uses the gap marker itself as the reference.
+
+Within a block, a state-specific style overrides the shared border style,
+and a gradient wins over a color for the same state regardless of order.
+A later matching rule can replace a gradient with a solid color. Use
+`selection { color "#ff7043"; }` in `overview` or `insert-hint { color "#ff704380"; }`
+in `layout` for solid indicators.
+
+[[layer-rules]]
+== Layer rules
+
+Use `layers` for Layer Shell clients such as panels, launchers, notifications
+and wallpapers. `namespace` is a regular expression against the client-supplied
+namespace, not an application ID. `layer` matches the committed `background`,
+`bottom`, `top` or `overlay` layer. Names in this example depend on the client.
+
+[source,kdl]
+----
+layers {
+    rule {
+        match namespace="^waybar$" layer="top"
+        opacity 0.95
+        popups {
+            opacity 0.9
+            corner-radius 6
+            shadow { on; }
+        }
+    }
+    rule {
+        match namespace="^launcher$"
+        focus-on-type-in-overview
+        corner-radius 10
+        shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
+        background-effect { blur; xray; noise 0.03; saturation 1.2; }
+    }
+    rule { match namespace="^notifications$"; block-out-from "capture"; }
+    rule { match namespace="^wallpaper$"; place-within-backdrop; }
+}
+----
+
+All conditions in a `match` must hold. Multiple `match` entries are alternatives;
+without one, the rule matches all layers. Any matching `exclude` vetoes that
+rule. Later rules override only the fields they specify, including individual
+shadow and effect settings. Reload and committed layer changes reapply the rules
+without changing client placement or reserved space.
+
+=== Appearance and menus
+
+`opacity` (0–1) multiplies each surface's alpha, including subsurfaces and
+popups. `popups` can apply an additional opacity multiplier and independent
+`shadow`, `corner-radius` and `background-effect` settings to popup trees.
+Opacity does not change input or turn off background blur. A tree with zero
+combined opacity cannot inhibit idle. Shadows use the <<_appearance,window shadow settings>>
+and require `shadow { on; }`. `corner-radius` (default 0 logical pixels)
+rounds only the shadow, not the surface or its input region. Transparent
+client margins count toward the shadow bounds.
+
+In `background-effect`, omit `blur` to follow the
+link:10_desktop.adoc#background-blur[client's blur request]. `blur #false`
+suppresses it. `blur` also blurs surfaces without a requested region, using the
+whole surface in that case. Effects are subject to renderer support and the
+output blur budget. Excess xray effects are skipped when the xray replay budget
+is exhausted. The following options modify an active blur:
+
+* `xray` samples background-layer surfaces behind the target instead of
+  intervening application windows and panels. Use it for launcher, dock, or
+  other overlays that intentionally need to see through application windows;
+  ordinary translucent panels should use blur without xray.
+* `saturation` sets color intensity (0 for grayscale, 1 for normal color).
+* `noise` adds stable grain (0–1, default 0).
+
+=== Capture and overview
+
+`block-out-from "capture"` replaces each matching surface, subsurface and
+popup with an opaque black rectangle at its stacking position in both WLR
+screencopy and EXT image-copy captures. Its shadows and effects are omitted.
+The input method's candidate window is masked while editing a protected
+layer. Switching to another application does not reveal old candidates.
+Candidate buffers attached or committed while editing a protected layer
+stay private across focus changes, even if the input method assigns the
+candidate role later. To reveal a candidate surface again, attach and commit
+a new image for an unprotected target with one damage rectangle covering
+the entire buffer or its uncropped surface.
+Xray also samples private backgrounds as black. Higher surfaces remain visible.
+This does not affect local display or input.
+
+Capture restrictions accumulate. To exempt a client, use `exclude` in every
+rule that would otherwise mask it; a later rule cannot cancel protection.
+A namespace is not authenticated; this rule is not access control.
+
+`place-within-backdrop` puts a background surface that ignores exclusive
+zones (zone −1) behind other backgrounds, including in the overview. It no
+longer receives input. Other layers and zones are unaffected.
+
+`focus-on-type-in-overview` lets the first unbound printable key in the
+overview focus the topmost eligible launcher and reach it as input. The
+launcher must already be mapped on the active output and request `on-demand`
+keyboard interaction. A new match above it does not interrupt an edit, even
+on reload. If the launcher unmaps, loses eligibility or commits `none`, the
+next eligible launcher waits for a new printable key.
+
+== Keyboard shortcuts
+
+See the link:10_desktop.adoc#window-actions[built-in shortcuts and actions]
+and the link:../resources/config/example.kdl[example bindings]. Each entry in `keybinds`
+replaces just one combination. For example, to move overview to Super+O,
+release Super+V to applications and customize row and column navigation:
+
+[source,kdl]
+----
+keybinds {
+    Super+v unbind
+    Super+o set-overview toggle
+    Alt+Tab focus-window down wrap=#true repeat=#true cooldown-ms=100
+    Mod+WheelScrollUp focus-column left cooldown-ms=80
+    Mod+WheelScrollDown focus-column right cooldown-ms=80
+}
+----
+
+Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
+combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
+is intercepted even while typing. `unbind` passes the combination through.
+Direct sessions reserve Ctrl+Alt+F1 through F12 and Ctrl+Alt+Backspace for
+session control. Other Ctrl+Alt combinations can be bound normally.
+
+`WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
+trackpad gestures. A bound direction consumes the scroll even at a layout
+boundary. Unbound directions and horizontal scrolling still reach applications.
+`scroll-factor` scales client scrolling, not shortcut steps.
+
+Built-in arrow bindings and Alt+Tab repeat while held. The minimum interval
+is 80 ms for horizontal focus and wheel shortcuts, 120 ms for vertical focus,
+240 ms for moving a window between workspaces with Shift+arrows and 100 ms
+for the other arrow bindings and Alt+Tab. Super+V does not repeat.
+
+Custom bindings fire once per press. Add `repeat=#true` to repeat a held
+shortcut using the <<_input,keyboard delay and rate>>. Releasing the key or a
+required modifier, pressing another key, or losing session focus stops it.
+Wheel bindings do not accept `repeat`.
+
+`cooldown-ms` sets the minimum interval between triggers of one binding
+(0–65535 ms, default 0). Suppressed input does not extend the interval or
+pass through to the application. IPC actions are independent of bindings.
+
+Write the action and its arguments separately. Use plain decimal numbers for
+absolute pixel sizes and workspace numbers. Quote percentages and signed
+changes, such as `"40%"` and `"+64"`. `spawn` takes a program and
+separate string arguments, without shell expansion. It starts the program on
+nagi's Wayland display. No terminal is assumed or launched by default.
+
+A shortcut command receives a fresh `XDG_ACTIVATION_TOKEN` so a single-instance
+application can link:10_desktop.adoc#_attention_and_activation[bring its existing window forward].
+Startup commands do not receive this grant. nagi does not pass activation or
+startup IDs inherited from the parent desktop to session children.

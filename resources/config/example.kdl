@@ -2,14 +2,39 @@
 // The file is intentionally conservative: it does not start programs or name
 // a particular display.
 
-workspaces {
-    // empty-above-first #false
+// Add startup programs only after checking their names and arguments:
+// startup {
+//     spawn "foot" "--title" "nagi terminal"
+// }
+
+// X11 compatibility is enabled automatically when the build and dependencies
+// are available. Use one of these mutually exclusive overrides if needed:
+// xwayland { off; } // Disable X11 compatibility for this session.
+// xwayland { on; }  // Require the feature and warn when dependencies are absent.
+
+// Output rules are hardware-specific. Add them only when needed:
+// outputs {
+//     output eDP-1 { scale 2; }
+//     output DP-1 {
+//         mode "2560x1440@144"
+//         scale 1.25
+//         position x=0 y=0
+//     }
+// }
+
+input {
+    keyboard {
+        repeat-delay 280
+        repeat-rate 70
+    }
 }
 
-overview {
-    // zoom 0.7
-    // By default the selection uses the window's active focus-ring paint.
-    // selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+cursor {
+    size 24
+}
+
+workspaces {
+    // empty-above-first #false
 }
 
 layout {
@@ -27,10 +52,10 @@ layout {
     // }
 }
 
-keybinds {
-    Super+T spawn "foot"
-    Super+Q close-window
-    Super+C center-column
+overview {
+    // zoom 0.7
+    // By default the selection uses the window's active focus-ring paint.
+    // selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
 }
 
 windows {
@@ -63,33 +88,9 @@ windows {
     // }
 }
 
-input {
-    keyboard {
-        repeat-delay 280
-        repeat-rate 70
-    }
+keybinds {
+    Super+T spawn "foot"
+    Super+Q close-window
+    Super+C center-column
+    // Mod+Ctrl+M quit
 }
-
-cursor {
-    size 24
-}
-
-// Add startup programs only after checking their names and arguments:
-// startup {
-//     spawn "foot" "--title" "nagi terminal"
-// }
-
-// X11 compatibility is enabled automatically when the build and dependencies
-// are available. Use one of these mutually exclusive overrides if needed:
-// xwayland { off; } // Disable X11 compatibility for this session.
-// xwayland { on; }  // Require the feature and warn when dependencies are absent.
-
-// Output rules are hardware-specific. Add them only when needed:
-// outputs {
-//     output eDP-1 { scale 2; }
-//     output DP-1 {
-//         mode "2560x1440@144"
-//         scale 1.25
-//         position x=0 y=0
-//     }
-// }
