@@ -8,6 +8,7 @@ type Position = Point<f64, Logical>;
 
 pub(crate) struct OverviewDrop {
     pub target: DropTarget,
+    pub offset_y: f64,
     pub local: Position,
     pub marker: Option<Rect>,
     pub viewport: Rect,
@@ -24,6 +25,7 @@ pub(super) fn band(
 
 struct Strip<'a> {
     ws: WorkspaceView<'a>,
+    row: f64,
     viewport: Rect,
     zoom: f64,
     pan: f64,
@@ -88,6 +90,7 @@ impl Scene {
                         0.
                     };
                 Strip {
+                    row,
                     viewport: Rectangle::new((center.x, y).into(), scaled),
                     ws,
                     zoom,
@@ -228,6 +231,9 @@ impl Scene {
         let mut last = None;
         for strip in self.strips() {
             let viewport = strip.viewport;
+            // Preserve the release position even if extracting the last window
+            // removes a workspace and renumbers the destination.
+            let offset_y = strip.row;
             let local = (point - viewport.loc).downscale(strip.zoom);
             let mut gap = viewport;
             gap.size.h *= 0.08;
@@ -240,6 +246,7 @@ impl Scene {
                 gap.loc.y -= strip.viewport.size.h * 0.09;
                 return Some(OverviewDrop {
                     target,
+                    offset_y: offset_y - 0.5,
                     local: (local.x, 0.).into(),
                     marker: Some(gap),
                     viewport: gap,
@@ -258,6 +265,7 @@ impl Scene {
                 };
                 return Some(OverviewDrop {
                     target,
+                    offset_y,
                     local,
                     marker,
                     viewport,
@@ -267,6 +275,7 @@ impl Scene {
             above = Some(strip.ws.id);
             last = Some(OverviewDrop {
                 target: DropTarget::Below(strip.ws.id),
+                offset_y: offset_y + 0.5,
                 local: (local.x, 0.).into(),
                 marker: Some(gap),
                 viewport: gap,

@@ -1731,6 +1731,7 @@ mod tests {
         scene.overview.offset_y = -0.5;
         let gap = scene.overview_drop(point).unwrap();
         assert!(gap.marker.unwrap().contains(point));
+        assert_eq!(gap.offset_y, 0.);
     }
 
     #[test]

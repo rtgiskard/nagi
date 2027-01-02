@@ -726,6 +726,12 @@ impl Nagi {
                 .overview
                 .switch(distance, &self.scene.layout.options);
         }
+        self.finish_workspace_change(previous, serial);
+        self.scene.begin_slide(departure, distance);
+        true
+    }
+
+    pub(crate) fn finish_workspace_change(&mut self, previous: Option<WindowId>, serial: Serial) {
         // A rejected index must leave an active drag intact. A successful
         // transfer can invalidate the drag even when its window keeps focus.
         self.cancel_window_drag();
@@ -733,8 +739,6 @@ impl Nagi {
         self.resize_layout(None);
         self.active_layout_changed();
         self.apply_focus(previous, serial);
-        self.scene.begin_slide(departure, distance);
-        true
     }
 
     pub(crate) fn change_focus(

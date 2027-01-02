@@ -93,19 +93,28 @@ impl Overview {
     }
 
     pub fn switch(&mut self, distance: isize, options: &LayoutConfig) {
-        if distance == 0 || options.animation_duration_ms == 0 {
-            return;
+        if distance != 0 && self.drag.is_none() {
+            self.settle(self.offset_y + distance as f64, options);
         }
-        self.offset_y += distance as f64;
-        if self.offset_y == 0. {
+    }
+
+    pub(crate) fn update_drag(&mut self, drag: Drag) {
+        if self.drag.is_none() {
+            // The edge timer takes over at the last displayed position.
+            self.switching = None;
+            self.switch_velocity = 0.;
+        }
+        self.drag = Some(drag);
+    }
+
+    pub(crate) fn settle(&mut self, offset: f64, options: &LayoutConfig) {
+        if offset == 0. || options.animation_duration_ms == 0 {
+            self.offset_y = 0.;
             self.switch_velocity = 0.;
             self.switching = None;
         } else {
-            self.switching = Some(Motion::workspace(
-                options,
-                self.offset_y,
-                self.switch_velocity,
-            ));
+            self.offset_y = offset;
+            self.switching = Some(Motion::workspace(options, offset, self.switch_velocity));
         }
     }
 

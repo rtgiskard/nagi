@@ -89,13 +89,17 @@ impl Nagi {
         }
     }
 
-    pub(crate) fn cancel_overview_input(&mut self) {
+    fn clear_overview_controls(&mut self) {
         let controls = std::mem::take(&mut self.pointer_state.overview);
         if let Some(timer) = controls.edge {
             self.events.remove(timer);
         }
+    }
+
+    pub(crate) fn cancel_overview_input(&mut self) {
+        self.clear_overview_controls();
         if self.scene.overview.drag.take().is_some() {
-            self.scene.overview.offset_y = 0.;
+            self.scene.overview.settle(0., &self.scene.layout.options);
             self.redraw_active_placement();
         }
     }
@@ -250,17 +254,26 @@ impl Nagi {
             return;
         }
         if let Some(drag) = self.scene.overview.drag {
-            let target = self.scene.overview_drop(point);
-            self.cancel_overview_input();
-            if let Some(drop) = target {
-                let origin = drop.local - drag.offset.downscale(self.scene.overview.scale());
-                self.change_workspace(event.serial, |layout| {
-                    layout.drop_window(drag.id, drop.target, origin)
-                });
+            let previous = self.scene.layout.focused_window();
+            if let Some(drop) = self.scene.overview_drop(point)
+                && self.scene.layout.drop_window(
+                    drag.id,
+                    drop.target,
+                    drop.local - drag.offset.downscale(self.scene.overview.scale()),
+                )
+            {
+                self.clear_overview_controls();
+                self.scene.overview.drag = None;
+                self.scene
+                    .overview
+                    .settle(drop.offset_y, &self.scene.layout.options);
+                self.finish_workspace_change(previous, event.serial);
+            } else {
+                self.cancel_overview_input();
             }
             return;
         }
-        self.cancel_overview_input();
+        self.clear_overview_controls();
         let selected = if let Some(drag) = window {
             self.scene
                 .overview_hit(point)
@@ -295,7 +308,7 @@ impl Nagi {
                     return;
                 }
                 drag.point = point;
-                self.scene.overview.drag = Some(*drag);
+                self.scene.overview.update_drag(*drag);
                 self.update_drag_edge();
             }
             _ => return,
@@ -320,31 +333,38 @@ impl Nagi {
         (dx != 0. || y != self.scene.overview.offset_y).then_some((dx, y))
     }
 
+    fn scroll_drag_edge(&mut self) -> bool {
+        let Some((dx, y)) = self.drag_edge() else {
+            return false;
+        };
+        let vertical = self.scene.overview.offset_y != y;
+        self.scene.overview.offset_y = y;
+        let horizontal = dx != 0.
+            && self
+                .scene
+                .overview
+                .drag
+                .and_then(|drag| self.scene.overview_workspace(drag.point))
+                .is_some_and(|ws| self.scene.pan_overview(ws, dx * 30.));
+        if !vertical && !horizontal {
+            return false;
+        }
+        self.redraw_active_placement();
+        true
+    }
+
     fn update_drag_edge(&mut self) {
         if self.pointer_state.overview.edge.is_some() || self.drag_edge().is_none() {
             return;
         }
         let timer = Timer::from_duration(Duration::from_millis(180));
         let result = self.events.insert_source(timer, move |_, _, state| {
-            let Some((dx, y)) = state.drag_edge() else {
+            if state.scroll_drag_edge() {
+                TimeoutAction::ToDuration(Duration::from_millis(16))
+            } else {
                 state.pointer_state.overview.edge = None;
-                return TimeoutAction::Drop;
-            };
-            let vertical = state.scene.overview.offset_y != y;
-            state.scene.overview.offset_y = y;
-            let horizontal = dx != 0.
-                && state
-                    .scene
-                    .overview
-                    .drag
-                    .and_then(|drag| state.scene.overview_workspace(drag.point))
-                    .is_some_and(|ws| state.scene.pan_overview(ws, dx * 30.));
-            if !vertical && !horizontal {
-                state.pointer_state.overview.edge = None;
-                return TimeoutAction::Drop;
+                TimeoutAction::Drop
             }
-            state.redraw_active_placement();
-            TimeoutAction::ToDuration(Duration::from_millis(16))
         });
         match result {
             Ok(token) => self.pointer_state.overview.edge = Some(token),
@@ -357,6 +377,68 @@ impl Nagi {
 mod tests {
     use super::*;
     use smithay::backend::input::{Axis, InputTime};
+
+    #[test]
+    fn drop_keeps_the_scrolled_destination_under_the_pointer() {
+        let (mut server, mut app, _) = crate::protocol::test_support::Server::new();
+        app.editor(&mut server);
+        app.editor(&mut server);
+        let source = server.nagi.scene.layout.active_workspace_id();
+        server.nagi.overview_step(true);
+        app.editor(&mut server);
+        let destination = server.nagi.scene.layout.active_workspace_id();
+        server.nagi.overview_step(false);
+        assert!(server.nagi.set_overview(Some(true)));
+        server.settle_motion();
+        let state = &mut server.nagi;
+        let bounds = state
+            .scene
+            .render_candidates_for(&server.output)
+            .find(|item| item.focused)
+            .unwrap()
+            .bounds;
+        let start =
+            (bounds.loc.to_f64() + bounds.size.to_f64().to_point().downscale(2.)).to_logical(1.25);
+        let time = InputTime::now();
+        let center = (400., 300.).into();
+        let destination_y = |state: &Nagi| {
+            state
+                .scene
+                .overview_workspace_rects()
+                .find(|(_, _, id)| *id == destination)
+                .unwrap()
+                .0
+                .loc
+                .y
+        };
+        for cancel in [true, false] {
+            state.pointer_absolute(time, start);
+            state.pointer_button(LEFT, ButtonState::Pressed, time);
+            state.pointer_absolute(time, (400., 599.).into());
+            for _ in 0..64 {
+                if state.scene.overview_workspace(center) == Some(destination) {
+                    break;
+                }
+                assert!(state.scroll_drag_edge());
+            }
+            state.pointer_absolute(time, center);
+            assert_eq!(state.scene.layout.active_workspace_id(), source);
+            assert_eq!(state.scene.overview_workspace(center), Some(destination));
+            let before = destination_y(state);
+            if cancel {
+                state.overview_key(keysyms::KEY_Escape);
+            }
+            state.pointer_button(LEFT, ButtonState::Released, time);
+            let expected = if cancel { source } else { destination };
+            assert_eq!(state.scene.layout.active_workspace_id(), expected);
+            assert_eq!(state.scene.overview_workspace(center), Some(expected));
+            assert!(state.scene.overview.open());
+            if !cancel {
+                assert_eq!(destination_y(state), before);
+            }
+        }
+        assert_eq!(state.scene.layout.active_workspace_view().len(), 2);
+    }
 
     #[test]
     fn overview_scroll_does_not_mix_units_axes_or_stopped_gestures() {
