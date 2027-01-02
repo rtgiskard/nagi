@@ -230,6 +230,32 @@ fn overview_launcher_receives_the_first_press_once_and_keeps_editing_keys() {
 }
 
 #[test]
+fn lower_layer_inhibitor_uses_projected_card_corner() {
+    let (mut server, mut peer, _) = Server::new();
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    assert!(server.nagi.set_overview(Some(true)));
+    let (surface, panel) = peer.on_demand(&mut server, Layer::Background, "background");
+    panel.set_anchor(Anchor::Top | Anchor::Left);
+    panel.set_margin(-62, 0, 0, -126);
+    surface.commit();
+    peer.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    let surface = server
+        .nagi
+        .scene
+        .panels_for(&server.output, false)
+        .next()
+        .unwrap()
+        .root()
+        .clone();
+    assert!(!server.nagi.scene.surface_visible_on(&surface, |_| true));
+    server.nagi.scene.overview.options.corner_radius = 0.;
+    peer.sync(&mut server);
+    server.nagi.scene.sync_outputs();
+    assert!(server.nagi.scene.surface_visible_on(&surface, |_| true));
+}
+
+#[test]
 fn launcher_inherits_and_releases_shift_held_before_mapping() {
     let (mut server, mut app, _) = Server::new();
     app.bind::<wl_seat::WlSeat>()
@@ -326,6 +352,30 @@ fn fullscreen_launcher_keeps_pointer_touch_and_keyboard_in_overview() {
     assert_eq!(server.nagi.keyboard_root_surface(), Some(root));
     assert!(server.nagi.set_overview(Some(false)));
     assert!(server.nagi.focused_window().is_some());
+}
+
+#[test]
+fn projected_layer_only_blocks_the_launcher_inside_its_workspace() {
+    let (mut server, mut app, _) = Server::new();
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    let (surface, panel) = launcher(&mut server, &mut app);
+    panel.set_layer(Layer::Background);
+    panel.set_anchor(Anchor::Top | Anchor::Left);
+    surface.commit();
+    app.sync(&mut server);
+    let (cover, above) = app.on_demand(&mut server, Layer::Bottom, "cover");
+    above.set_anchor(Anchor::Top | Anchor::Left);
+    cover.commit();
+    app.sync(&mut server);
+    tap(&mut server, 30);
+    let scene = &server.nagi.scene;
+    let root = server.nagi.keyboard_root_surface().unwrap();
+    let point = (15., 15.).into();
+    assert_eq!(scene.hit(point).unwrap().surface, root);
+    panel.set_margin(90, 0, 0, 120);
+    surface.commit();
+    app.sync(&mut server);
+    assert!(server.nagi.scene.hit((135., 105.).into()).is_none());
 }
 
 #[test]

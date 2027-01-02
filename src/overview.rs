@@ -46,6 +46,9 @@ impl Overview {
     pub fn visible(&self) -> bool {
         self.open || self.progress > 0.
     }
+    pub(crate) fn reveal(&self) -> f32 {
+        self.progress.clamp(0., 1.) as f32
+    }
     pub fn scale(&self) -> f64 {
         self.options.zoom + (1. - self.progress) * (1. - self.options.zoom)
     }

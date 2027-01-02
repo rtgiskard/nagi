@@ -143,6 +143,13 @@ impl Panel {
         }
     }
 
+    pub(super) fn projected_in_overview(&self) -> bool {
+        self.state
+            .is_some_and(|s| matches!(s.layer, Layer::Bottom | Layer::Background))
+            && !self.overview_launcher()
+            && !self.backdrop()
+    }
+
     pub(crate) fn is_background(&self) -> bool {
         self.state
             .as_ref()
@@ -153,6 +160,14 @@ impl Panel {
         self.policy.place_within_backdrop
             && self.is_background()
             && self.state.as_ref().unwrap().exclusive_zone == ExclusiveZone::DontCare
+    }
+
+    pub(crate) fn overview_launcher(&self) -> bool {
+        self.policy.focus_on_type_in_overview
+            && !self.backdrop()
+            && self
+                .state
+                .is_some_and(|s| s.keyboard_interactivity == KeyboardInteractivity::OnDemand)
     }
 
     fn recompute_rules(&mut self, rules: &LayerRules) -> Option<LayerPolicy> {
@@ -265,6 +280,7 @@ impl Layers {
         let mut change = LayerUpdate::default();
         for panel in self.0.iter_mut().filter(|p| &p.output == output) {
             let backdrop = panel.backdrop();
+            let launcher = panel.overview_launcher();
             let Some(old) = panel.recompute_rules(rules) else {
                 continue;
             };
@@ -273,7 +289,7 @@ impl Layers {
                 continue;
             }
             let new = panel.policy();
-            change.pointer |= backdrop != panel.backdrop();
+            change.pointer |= backdrop != panel.backdrop() || launcher != panel.overview_launcher();
             change.keyboard |=
                 change.pointer || old.focus_on_type_in_overview != new.focus_on_type_in_overview;
             change.redraw |= change.pointer
@@ -475,12 +491,27 @@ impl Scene {
 
     pub(super) fn panel_hit(&self, above: bool, position: Point<f64, Logical>) -> Option<Hit> {
         let scale = self.scale();
+        let under_pointer = std::cell::OnceCell::new();
         self.panels(above).find_map(|panel| {
             if panel.backdrop() {
                 return None;
             }
+            // Non-launcher lower layers can cover the launcher, but only
+            // inside the projected copy under the pointer.
+            let card = if !above && self.overview.visible() && !panel.overview_launcher() {
+                let card = under_pointer.get_or_init(|| {
+                    self.workspace_cards()
+                        .find(|c| c.contains(position.to_physical(scale)))
+                });
+                Some(card.as_ref()?)
+            } else {
+                None
+            };
+            let zoom = card.map_or(1., |c| c.zoom);
             panel.trees(scale, |root, origin| {
-                surfaces::find_tree(root, origin, scale, |surface, states, area, dst| {
+                let origin = card.map_or(origin, |c| c.origin(origin));
+                surfaces::find_tree(root, origin, scale * zoom, |surface, states, area, dst| {
+                    let dst = card.map_or(dst, |_| dst.downscale(zoom));
                     Hit::at(surface, states, area, dst, position, scale, || {
                         Some(Target::Layer(panel.root().clone()))
                     })
@@ -514,11 +545,7 @@ impl Scene {
     pub(crate) fn overview_launchers(&self) -> impl Iterator<Item = &WlSurface> {
         self.panels(true)
             .chain(self.panels(false))
-            .filter(|p| {
-                p.policy.focus_on_type_in_overview
-                    && !p.backdrop()
-                    && p.state.unwrap().keyboard_interactivity == KeyboardInteractivity::OnDemand
-            })
+            .filter(|p| p.overview_launcher())
             .map(Panel::root)
     }
 

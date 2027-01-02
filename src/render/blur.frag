@@ -11,7 +11,11 @@ uniform samplerExternalOES tex;
 uniform sampler2D tex;
 #endif
 uniform float alpha;
+uniform mat3 tex_matrix;
+uniform vec4 clip_shape;
+uniform float clip_radius;
 uniform vec4 kernel; // sample step, half a texel
+uniform vec2 sample_max;
 uniform vec2 finish_color; // saturation, noise amplitude
 varying vec2 v_coords;
 #ifdef DEBUG_FLAGS
@@ -20,7 +24,7 @@ uniform float tint;
 
 vec3 sample_backdrop(float offset) {
     vec2 uv = v_coords + offset * kernel.xy;
-    return texture2D(tex, clamp(uv, kernel.zw, vec2(1.0) - kernel.zw)).rgb;
+    return texture2D(tex, clamp(uv, kernel.zw, sample_max)).rgb;
 }
 
 void main() {
@@ -41,5 +45,17 @@ void main() {
     if (tint == 1.0)
         color = vec3(0.0, 0.2, 0.0) + color * 0.8;
 #endif
-    gl_FragColor = vec4(color, 1.0) * alpha;
+    float opacity = alpha;
+    if (clip_radius > 0.0) {
+        // Undo Smithay's texture transform in local physical pixels, including
+        // rotated outputs. Only the final pass has a workspace clip.
+        vec2 uv = v_coords - tex_matrix[2].xy;
+        vec2 x = tex_matrix[0].xy;
+        vec2 y = tex_matrix[1].xy;
+        vec2 position = vec2(dot(uv, x) / dot(x, x), dot(uv, y) / dot(y, y));
+        vec2 q = abs(position - clip_shape.xy) - clip_shape.zw + clip_radius;
+        float edge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - clip_radius;
+        opacity *= 1.0 - smoothstep(-0.5, 0.5, edge);
+    }
+    gl_FragColor = vec4(color, 1.0) * opacity;
 }

@@ -1,5 +1,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use super::round::Shape;
 use smithay::{
     backend::renderer::{
         Color32F,
@@ -22,6 +23,8 @@ pub(crate) fn init_shadow_shaders(renderer: &mut GlesRenderer) -> Result<(), Gle
         include_str!("shadow.frag"),
         &[
             UniformName::new("shape", UniformType::_4f),
+            UniformName::new("clip_shape", UniformType::_4f),
+            UniformName::new("clip_radius", UniformType::_1f),
             UniformName::new("offset", UniformType::_2f),
             UniformName::new("radius", UniformType::_1f),
             UniformName::new("spread", UniformType::_1f),
@@ -66,8 +69,8 @@ pub(crate) struct Shadow {
     id: Id,
     commit: CommitCounter,
     bounds: Area,
-    shape: [f32; 4],
-    radius: f32,
+    shape: Shape,
+    clip: Option<Shape>,
     style: ShadowStyle,
 }
 
@@ -77,26 +80,28 @@ impl Shadow {
         outer: Area,
         radius: f32,
         mut style: ShadowStyle,
-        band: Option<Area>,
+        band: Option<(Area, f32)>,
     ) -> Option<Self> {
         // Even a hard edge needs one pixel of antialiasing.
         style.softness = style.softness.max(0.5);
         let bounds = style.bounds(outer);
-        let bounds = match band {
-            Some(band) => bounds.intersection(band)?,
-            None => bounds,
+        let (bounds, clip) = match band {
+            Some((rect, radius)) => {
+                let bounds = bounds.intersection(rect)?;
+                (bounds, Shape::corner_clip(rect, radius, bounds, bounds))
+            }
+            None => (bounds, None),
         };
-        let w = outer.size.w as f32 * 0.5;
-        let h = outer.size.h as f32 * 0.5;
-        let x = (outer.loc.x - bounds.loc.x) as f32 + w;
-        let y = (outer.loc.y - bounds.loc.y) as f32 + h;
-        let shape = [x, y, w, h];
-        let radius = radius.max(0.0).min(w.min(h));
+        let shape_rect = Area::new(outer.loc - bounds.loc, outer.size);
+        let shape = Shape::new(shape_rect, radius);
         // A preview can move inside a fixed clip without changing `bounds`.
         // Track the shader's local inputs, not unrelated window policy edits.
         let mut key = DefaultHasher::new();
-        shape.map(f32::to_bits).hash(&mut key);
-        [radius, style.softness, style.spread]
+        shape.hash(&mut key);
+        if let Some(clip) = clip {
+            clip.hash(&mut key);
+        }
+        [style.softness, style.spread]
             .map(f32::to_bits)
             .hash(&mut key);
         [style.offset.x, style.offset.y].hash(&mut key);
@@ -106,7 +111,7 @@ impl Shadow {
             commit: (key.finish() as usize).into(),
             bounds,
             shape,
-            radius,
+            clip,
             style,
         })
     }
@@ -161,9 +166,14 @@ impl RenderElement<GlesRenderer> for Shadow {
             Some(damage),
             1.0,
             &[
-                Uniform::new("shape", self.shape),
+                Uniform::new("shape", self.shape.bounds()),
+                Uniform::new(
+                    "clip_shape",
+                    self.clip.as_ref().map_or([0.; 4], Shape::bounds),
+                ),
+                Uniform::new("clip_radius", self.clip.as_ref().map_or(0., Shape::radius)),
                 Uniform::new("offset", [offset.x as f32, offset.y as f32]),
-                Uniform::new("radius", self.radius),
+                Uniform::new("radius", self.shape.radius()),
                 Uniform::new("spread", self.style.spread),
                 Uniform::new("softness", self.style.softness),
                 Uniform::new("fill", self.style.color.components()),
@@ -192,7 +202,7 @@ mod tests {
                 offset: Point::default(),
                 color,
             };
-            let shadow = Shadow::new(id.clone(), outer, 6., style, Some(clip)).unwrap();
+            let shadow = Shadow::new(id.clone(), outer, 6., style, Some((clip, 0.))).unwrap();
             tracker.damage_output(1, &[shadow]).unwrap().0.is_some()
         };
         assert!(damaged(30, Color32F::BLACK));
@@ -222,5 +232,29 @@ mod tests {
         );
         style.spread = -7.5;
         assert!(style.bounds(outer).size.is_empty());
+    }
+
+    #[test]
+    fn shadow_damage_tracks_card_corners_but_not_equivalent_radii() {
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        let id = Id::new();
+        let card = Area::new((20, 10).into(), (120, 60).into());
+        let outer = Area::new(card.loc, (30, 12).into());
+        let style = || ShadowStyle {
+            softness: 8.,
+            spread: 0.,
+            offset: Point::default(),
+            color: Color32F::BLACK,
+        };
+        let mut tracker = OutputDamageTracker::new((200, 120), 1., Transform::Normal);
+        let mut damaged = |radius, clip| {
+            let shadow =
+                Shadow::new(id.clone(), outer, radius, style(), Some((card, clip))).unwrap();
+            tracker.damage_output(1, &[shadow]).unwrap().0.is_some()
+        };
+        assert!(damaged(6., 0.));
+        assert!(!damaged(99., 0.));
+        assert!(damaged(99., 16.));
+        assert!(!damaged(6., 16.));
     }
 }

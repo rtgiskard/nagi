@@ -13,7 +13,7 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, Blit, ExportMem, Offscreen, TextureFilter,
+            Bind, Blit, ContextId, ExportMem, Offscreen, Renderer, Texture, TextureFilter,
             damage::OutputDamageTracker,
             gles::{GlesError, GlesFrame, GlesMapping, GlesRenderer, GlesTexture},
         },
@@ -96,9 +96,13 @@ impl RenderElement<GlesRenderer> for Box<Replacement> {
 // Only geometry changes affect the black replacement. Content commits stay
 // private, and toggling privacy changes identity even at identical geometry.
 fn mask(surface: &impl Element, scale: Scale<f64>) -> SolidColorRenderElement {
+    black_rect(surface.id().namespaced(2), surface.geometry(scale))
+}
+
+fn black_rect(id: Id, rect: Rectangle<i32, Physical>) -> SolidColorRenderElement {
     SolidColorRenderElement::new(
-        surface.id().namespaced(2),
-        surface.geometry(scale),
+        id,
+        rect,
         CommitCounter::default(),
         [0., 0., 0., 1.],
         Kind::Unspecified,
@@ -127,6 +131,10 @@ impl<'a> CaptureScene<'a> {
                     elements.push(match element {
                         FrameElement::Private(PrivateElement::Surface(surface)) => {
                             CaptureElement::replacement(mask(surface, scale))
+                        }
+                        FrameElement::Private(PrivateElement::Rounded(surface)) => {
+                            let (id, rect) = surface.capture_mask();
+                            CaptureElement::replacement(black_rect(id, rect))
                         }
                         FrameElement::Private(_) => continue,
                         FrameElement::Blur(blur) => match blur.for_capture() {
@@ -208,6 +216,16 @@ struct Baseline {
     tracker: OutputDamageTracker,
 }
 
+// Owned by one output. Pending damage requests keep storage, not valid pixels.
+#[derive(Default)]
+pub(crate) struct Scratch([Option<Box<Target>>; 2]);
+
+struct Target {
+    texture: GlesTexture,
+    context: ContextId<GlesTexture>,
+    tracker: OutputDamageTracker,
+}
+
 // One output draw, including both capture protocols. The image is shared,
 // not the clients' damage histories. A hidden cursor needs only one texture.
 pub(crate) struct Batch<'a> {
@@ -217,9 +235,17 @@ pub(crate) struct Batch<'a> {
     renderer: &'a mut GlesRenderer,
     scene: CaptureScene<'a>,
     cursor_count: usize,
-    textures: [Option<GlesTexture>; 2],
+    scratch: Scratch,
+    slots: [Slot; 2],
     // Only the most recent readback, regardless of the number of requests.
     pixels: Option<Readback>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Unused,
+    Waiting,
+    Rendered,
 }
 
 struct Readback {
@@ -235,6 +261,7 @@ impl<'a> Batch<'a> {
         elements: &'a [FrameElement],
         cursor_count: usize,
         background: [f32; 4],
+        previous: Scratch,
     ) -> Self {
         Self {
             output,
@@ -246,7 +273,8 @@ impl<'a> Batch<'a> {
                 elements: OnceCell::new(),
             },
             cursor_count,
-            textures: [None, None],
+            scratch: previous,
+            slots: [Slot::Unused; 2],
             pixels: None,
         }
     }
@@ -261,8 +289,37 @@ impl<'a> Batch<'a> {
     ) -> Self {
         Self {
             window_size: Some(size),
-            ..Self::new(output, renderer, elements, cursor_count, [0., 0., 0., 1.])
+            ..Self::new(
+                output,
+                renderer,
+                elements,
+                cursor_count,
+                [0., 0., 0., 1.],
+                Scratch::default(),
+            )
         }
+    }
+
+    fn target_size(&self) -> Size<i32, Buffer> {
+        self.window_size
+            .unwrap_or_else(|| self.output.current_mode().expect("configured output").size)
+            .to_logical(1)
+            .to_buffer(1, Transform::Normal)
+    }
+
+    pub(crate) fn finish(mut self) -> Scratch {
+        for (index, state) in self.slots.into_iter().enumerate() {
+            if state == Slot::Unused
+                || (state == Slot::Waiting
+                    && self.scratch.0[index].as_ref().is_some_and(|old| {
+                        old.context != self.renderer.context_id()
+                            || old.texture.size() != self.target_size()
+                    }))
+            {
+                self.scratch.0[index] = None;
+            }
+        }
+        self.scratch
     }
 
     fn tracker(&self) -> OutputDamageTracker {
@@ -296,7 +353,7 @@ impl<'a> Batch<'a> {
         wait: bool,
     ) -> crate::Result<bool> {
         let Some(History(last)) = history else {
-            self.readback(cursor, rect, buffer, None)?;
+            self.readback(cursor, rect, buffer)?;
             return Ok(true);
         };
         // Restore the tracker only on success (including an unchanged scene).
@@ -313,7 +370,7 @@ impl<'a> Batch<'a> {
                 tracker: self.tracker(),
             })
         });
-        if check {
+        {
             let start = self.start(cursor);
             let (damage, _) = match self.scene.filtered(self.output, start) {
                 Some(items) => base.tracker.damage_output(1, items)?,
@@ -321,17 +378,21 @@ impl<'a> Batch<'a> {
                     .tracker
                     .damage_output(1, &self.scene.display[start..])?,
             };
-            if !damage
-                .is_some_and(|rects| region.is_none_or(|r| rects.iter().any(|d| d.overlaps(r))))
+            if check
+                && !damage
+                    .is_some_and(|rects| region.is_none_or(|r| rects.iter().any(|d| d.overlaps(r))))
             {
+                let slot = &mut self.slots[usize::from(start != 0)];
+                if *slot == Slot::Unused {
+                    *slot = Slot::Waiting;
+                }
                 *last = Some(base);
                 return Ok(false);
             }
-        } else {
-            base.region = region;
-            base.background = self.background;
         }
-        self.readback(cursor, rect, buffer, (!check).then_some(&mut base.tracker))?;
+        base.region = region;
+        base.background = self.background;
+        self.readback(cursor, rect, buffer)?;
         *last = Some(base);
         Ok(true)
     }
@@ -341,28 +402,10 @@ impl<'a> Batch<'a> {
         cursor: bool,
         rect: Rectangle<i32, Physical>,
         buffer: &WlBuffer,
-        baseline: Option<&mut OutputDamageTracker>,
     ) -> crate::Result<()> {
         let dma = get_dmabuf(buffer).ok();
         let start = self.start(cursor);
         let slot = usize::from(start != 0);
-        // Sharing pixels never shares damage history. Damage-only updates
-        // don't refresh Smithay's effect cache, so render blur on scratch.
-        let display = &self.scene.display[start..];
-        let filtered = self.scene.filtered(self.output, start);
-        let mut baseline = baseline;
-        if let Some(tracker) = baseline.take_if(|_| {
-            self.textures[slot].is_some()
-                || match filtered {
-                    Some(items) => items.iter().any(Element::is_framebuffer_effect),
-                    None => display.iter().any(Element::is_framebuffer_effect),
-                }
-        }) {
-            match filtered {
-                Some(items) => tracker.damage_output(0, items)?,
-                None => tracker.damage_output(0, display)?,
-            };
-        }
         if dma.is_none()
             && let Some(pixels) = &self.pixels
             && pixels.start == start
@@ -371,28 +414,29 @@ impl<'a> Batch<'a> {
             let bytes = self.renderer.map_texture(&pixels.mapping)?;
             return copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes);
         }
-        let fresh = self.textures[slot].is_none();
-        let mut texture = match self.textures[slot].take() {
-            Some(texture) => texture,
-            None => {
-                let size = self
-                    .window_size
-                    .unwrap_or_else(|| self.output.current_mode().expect("configured output").size)
-                    .to_logical(1)
-                    .to_buffer(1, Transform::Normal);
-                self.renderer.create_buffer(Fourcc::Argb8888, size)?
+        let fresh = self.slots[slot] != Slot::Rendered;
+        self.slots[slot] = Slot::Unused;
+        let existing = self.scratch.0[slot].take();
+        let mut image = if !fresh {
+            existing.expect("rendered capture target")
+        } else {
+            let size = self.target_size();
+            let context = self.renderer.context_id();
+            match existing.filter(|old| old.context == context && old.texture.size() == size) {
+                Some(old) => old,
+                None => Box::new(Target {
+                    texture: self.renderer.create_buffer(Fourcc::Argb8888, size)?,
+                    context,
+                    tracker: self.tracker(),
+                }),
             }
         };
-        let mut target = self.renderer.bind(&mut texture)?;
+        let mut target = self.renderer.bind(&mut image.texture)?;
         if fresh {
-            let mut scratch;
-            let tracker = match baseline {
-                Some(tracker) => tracker,
-                None => {
-                    scratch = self.tracker();
-                    &mut scratch
-                }
-            };
+            // Always repaint the filtered scene; retain only effect resources.
+            let tracker = &mut image.tracker;
+            let display = &self.scene.display[start..];
+            let filtered = self.scene.filtered(self.output, start);
             match filtered {
                 Some(items) => {
                     tracker.render_output(self.renderer, &mut target, 0, items, self.background)?
@@ -420,7 +464,8 @@ impl<'a> Batch<'a> {
                 TextureFilter::Nearest,
             )?;
             drop(target);
-            self.textures[slot] = Some(texture);
+            self.scratch.0[slot] = Some(image);
+            self.slots[slot] = Slot::Rendered;
             return Ok(());
         }
         self.pixels = None;
@@ -434,7 +479,8 @@ impl<'a> Batch<'a> {
         let bytes = self.renderer.map_texture(&mapping)?;
         copy_shm_pixels(buffer, rect.size.w, rect.size.h, bytes)?;
         drop(target);
-        self.textures[slot] = Some(texture);
+        self.scratch.0[slot] = Some(image);
+        self.slots[slot] = Slot::Rendered;
         self.pixels = Some(Readback {
             start,
             rect,

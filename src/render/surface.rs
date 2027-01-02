@@ -33,7 +33,7 @@ pub(crate) fn init_crop_shader(renderer: &mut GlesRenderer) -> Result<(), GlesEr
 type Source = Rectangle<f64, Buffer>;
 type Area = Rectangle<i32, Physical>;
 
-fn full_source(src: Source, size: Size<i32, Buffer>) -> bool {
+pub(super) fn full_source(src: Source, size: Size<i32, Buffer>) -> bool {
     src == Rectangle::from_size(size.to_f64())
 }
 

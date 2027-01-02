@@ -414,6 +414,7 @@ Use <<_keyboard_shortcuts,keybinds>> to change the shortcut.
 ----
 overview {
     zoom 0.7
+    corner-radius 16
     selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
 }
 ----
@@ -421,6 +422,13 @@ overview {
 `zoom` is the fraction of normal window size shown in the overview (default
 `0.7`, range `0.1` to `0.75` inclusive). Smaller values show more of
 the desktop. This does not change output scale or application sizes.
+
+`corner-radius` rounds each workspace backdrop and its outer shadow (default
+16 logical pixels, range 0–1000). Set it to 0 for square corners. Each workspace
+shows its own scaled copy of the bottom and background layers without a tint.
+The shadow scales with the workspace height. Top and overlay surfaces,
+launchers eligible for `focus-on-type-in-overview` and backgrounds placed
+within the backdrop stay at output scale.
 
 `selection` overrides the outline of the selected preview. If omitted, the
 outline uses the window's active focus-ring style even when the desktop ring
@@ -671,8 +679,9 @@ rule that would otherwise mask it; a later rule cannot cancel protection.
 A namespace is not authenticated; this rule is not access control.
 
 `place-within-backdrop` puts a background surface that ignores exclusive
-zones (zone −1) behind other backgrounds, including in the overview. It no
-longer receives input. Other layers and zones are unaffected.
+zones (zone −1) behind other backgrounds. In overview it stays at output
+scale behind the workspace shadows instead of repeating inside each workspace.
+It no longer receives input. Other layers and zones are unaffected.
 
 `focus-on-type-in-overview` lets the first unbound printable key in the
 overview focus the topmost eligible launcher and reach it as input. The

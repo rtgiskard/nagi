@@ -6,6 +6,7 @@ pub(crate) use layers::{Change as LayerChange, Panel};
 mod outputs;
 mod overlay;
 mod overview;
+pub(crate) use overview::WorkspaceCard;
 mod reflow;
 mod slide;
 mod surfaces;
@@ -316,17 +317,55 @@ impl Projection {
         Self::inside_corners(rect, radius, point)
     }
 
+    fn visible_pixels(
+        visual: Rectangle<i32, Physical>,
+        radius: f64,
+        area: Rectangle<i32, Physical>,
+    ) -> Option<()> {
+        if area.is_empty() {
+            return None;
+        }
+        if radius == 0. {
+            return Some(());
+        }
+        Self::corner_coverage(visual, radius, area, 0.).then_some(())
+    }
+
+    fn corner_coverage(
+        visual: Rectangle<i32, Physical>,
+        radius: f64,
+        area: Rectangle<i32, Physical>,
+        fringe: f64,
+    ) -> bool {
+        // The pixel nearest the center maximizes coverage of the rounded mask.
+        let rect = visual.to_f64();
+        let center = rect.loc + rect.size.to_point().downscale(2.);
+        let min = area.loc.to_f64() + Point::from((0.5, 0.5));
+        let max = min + (area.size.to_point() - Point::from((1, 1))).to_f64();
+        let nearest = (center.x.clamp(min.x, max.x), center.y.clamp(min.y, max.y)).into();
+        Self::in_mask(rect, radius, nearest, fringe)
+    }
+
     fn inside_corners(
         rect: Rectangle<f64, Physical>,
         radius: f64,
         point: Point<f64, Physical>,
+    ) -> bool {
+        Self::in_mask(rect, radius, point, 0.)
+    }
+
+    fn in_mask(
+        rect: Rectangle<f64, Physical>,
+        radius: f64,
+        point: Point<f64, Physical>,
+        fringe: f64,
     ) -> bool {
         let half = rect.size.to_point().downscale(2.0);
         let radius = radius.min(half.x.min(half.y));
         let delta = point - rect.loc - half;
         let x = (delta.x.abs() - half.x + radius).max(0.0);
         let y = (delta.y.abs() - half.y + radius).max(0.0);
-        x * x + y * y <= radius * radius
+        x * x + y * y <= (radius + fringe) * (radius + fringe)
     }
 
     fn hit(
@@ -752,6 +791,15 @@ impl Scene {
         self.arrange_layers_for(output);
     }
 
+    pub(crate) fn render_geometry(
+        &self,
+        output: &Output,
+    ) -> Option<(f64, Rectangle<i32, Physical>)> {
+        self.outputs
+            .get(output)
+            .map(|state| (state.scale, state.bounds))
+    }
+
     pub(crate) fn scale_for(&self, output: &Output) -> Option<f64> {
         self.outputs.get(output).map(|state| state.scale)
     }
@@ -968,17 +1016,42 @@ impl Scene {
                 return false;
             };
             let state = self.outputs.get(output).expect("registered layer output");
-            return enabled(output)
-                && panel
-                    .trees(state.scale, |tree, origin| {
-                        if panel.tree_style(tree).1 == 0. {
-                            return None;
-                        }
-                        surfaces::find_tree(tree, origin, state.scale, |s, _, area, _| {
-                            (s == surface && state.bounds.overlaps(area)).then_some(())
-                        })
+            if !enabled(output) {
+                return false;
+            }
+            let overview =
+                self.outputs.active.as_ref() == Some(&state.id) && self.overview.visible();
+            let projected = overview && panel.projected_in_overview();
+            return panel
+                .trees(state.scale, |tree, origin| {
+                    if panel.tree_style(tree).1 == 0. {
+                        return None;
+                    }
+                    if projected {
+                        return self.workspace_cards().find_map(|card| {
+                            let origin = card.origin(origin);
+                            surfaces::find_tree(
+                                tree,
+                                origin,
+                                state.scale * card.zoom,
+                                |s, _, area, _| {
+                                    if s != surface {
+                                        return None;
+                                    }
+                                    Projection::visible_pixels(
+                                        card.rect,
+                                        card.radius.into(),
+                                        card.visible.intersection(area)?,
+                                    )
+                                },
+                            )
+                        });
+                    }
+                    surfaces::find_tree(tree, origin, state.scale, |s, _, area, _| {
+                        (s == surface && state.bounds.overlaps(area)).then_some(())
                     })
-                    .is_some();
+                })
+                .is_some();
         };
         let (window, policy, status) = self.windows.render_window(id);
         if policy.opacity == 0. {
@@ -1025,19 +1098,7 @@ impl Scene {
                     if s != surface {
                         return None;
                     }
-                    let area = clip.intersection(area).filter(|r| !r.is_empty())?;
-                    if radius == 0. {
-                        return Some(());
-                    }
-                    // The closest covered pixel to the center maximizes coverage
-                    // of the rounded mask over this axis-aligned intersection.
-                    let rect = visual.to_f64();
-                    let center = rect.loc + rect.size.to_point().downscale(2.);
-                    let min = area.loc.to_f64() + Point::from((0.5, 0.5));
-                    let max = min + (area.size.to_point() - Point::from((1, 1))).to_f64();
-                    let nearest =
-                        (center.x.clamp(min.x, max.x), center.y.clamp(min.y, max.y)).into();
-                    Projection::inside_corners(rect, radius, nearest).then_some(())
+                    Projection::visible_pixels(visual, radius, clip.intersection(area)?)
                 })
             })
             .is_some()

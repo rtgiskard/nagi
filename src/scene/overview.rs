@@ -23,6 +23,61 @@ pub(super) fn band(
     viewport.intersection(bounds)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WorkspaceCard {
+    pub id: WorkspaceId,
+    pub rect: Rectangle<i32, Physical>,
+    pub visible: Rectangle<i32, Physical>,
+    pub radius: f32,
+    pub zoom: f64,
+}
+
+impl WorkspaceCard {
+    pub(crate) fn covers(self, area: Rectangle<i32, Physical>) -> bool {
+        let Some(visible) = self.visible.intersection(area).filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        Self::mask_covers(self.rect, self.radius, visible)
+    }
+
+    // The caller has already intersected the area with the rectangular clip.
+    pub(crate) fn mask_covers(
+        rect: Rectangle<i32, Physical>,
+        radius: f32,
+        visible: Rectangle<i32, Physical>,
+    ) -> bool {
+        // Keep the shader's half-pixel antialiasing fringe, unlike hit testing.
+        radius == 0.
+            || visible.contains(rect.loc + rect.size.to_point().downscale(2))
+            || Projection::corner_coverage(rect, radius.into(), visible, 0.5)
+    }
+
+    pub fn origin(self, origin: Point<i32, Physical>) -> Point<i32, Physical> {
+        self.rect.loc + origin.to_f64().upscale(self.zoom).to_i32_round()
+    }
+
+    pub(super) fn contains(self, point: Point<f64, Physical>) -> bool {
+        let rect = self.rect.to_f64();
+        rect.contains(point) && Projection::inside_corners(rect, self.radius.into(), point)
+    }
+}
+
+#[test]
+fn card_culling_keeps_antialiased_pixels() {
+    let rect = Rectangle::from_size((100, 100).into());
+    let card = WorkspaceCard {
+        id: WorkspaceId(1),
+        rect,
+        visible: rect,
+        radius: 10.,
+        zoom: 1.,
+    };
+    let pixel = |x| Rectangle::new((x, 1).into(), (1, 1).into());
+    assert!(!card.covers(pixel(3)));
+    assert!(card.covers(pixel(4)));
+    assert!(!card.contains((4.5, 1.5).into()));
+    assert!(card.covers(rect));
+}
 struct Strip<'a> {
     ws: WorkspaceView<'a>,
     row: f64,
@@ -47,16 +102,16 @@ impl Strip<'_> {
     fn physical_viewport(&self, scale: f64) -> Rectangle<i32, Physical> {
         self.viewport.to_physical_precise_round(scale)
     }
+}
 
-    // Use the same half-open pixel band for drawing, presses and drops.
-    fn rows(&self, scale: f64) -> std::ops::Range<f64> {
-        let rect = self.physical_viewport(scale);
-        f64::from(rect.loc.y)..f64::from(rect.loc.y + rect.size.h)
-    }
+// Use the same half-open pixel band for drawing, presses and drops.
+fn rows(viewport: Rect, scale: f64) -> std::ops::Range<f64> {
+    let rect: Rectangle<i32, Physical> = viewport.to_physical_precise_round(scale);
+    f64::from(rect.loc.y)..f64::from(rect.loc.y + rect.size.h)
 }
 
 impl Scene {
-    fn strips(&self) -> impl Iterator<Item = Strip<'_>> {
+    fn workspace_rows(&self) -> impl Iterator<Item = (WorkspaceView<'_>, f64, Rect)> {
         let size = self
             .physical_size()
             .unwrap_or_default()
@@ -78,25 +133,33 @@ impl Scene {
             .map(move |ws| {
                 let row = ws.index as f64 - 1. - active + self.overview.offset_y;
                 let y = center.y + row * scaled.h * 1.1;
-                // A resize or reflow can shrink the range since the last pan.
-                let pan = self
-                    .overview
-                    .pan
-                    .get(&ws.id)
-                    .map_or(0., |&x| ws.preview().clamp_pan(x, size.w))
-                    + if ws.active {
-                        self.view_x() - self.layout.view_x()
-                    } else {
-                        0.
-                    };
-                Strip {
-                    row,
-                    viewport: Rectangle::new((center.x, y).into(), scaled),
-                    ws,
-                    zoom,
-                    pan,
-                }
+                (ws, row, Rectangle::new((center.x, y).into(), scaled))
             })
+    }
+
+    fn strips(&self) -> impl Iterator<Item = Strip<'_>> {
+        let zoom = self.overview.scale();
+        self.workspace_rows().map(move |(ws, row, viewport)| {
+            // Only window placement needs the pan. Projecting wallpaper must
+            // not materialize or reflow a workspace preview.
+            let pan = self
+                .overview
+                .pan
+                .get(&ws.id)
+                .map_or(0., |&x| ws.preview().clamp_pan(x, viewport.size.w / zoom))
+                + if ws.active {
+                    self.view_x() - self.layout.view_x()
+                } else {
+                    0.
+                };
+            Strip {
+                row,
+                viewport,
+                ws,
+                zoom,
+                pan,
+            }
+        })
     }
 
     pub(super) fn for_each_preview(&self, mut visit: impl FnMut(Projection)) {
@@ -167,8 +230,36 @@ impl Scene {
     pub(crate) fn overview_workspace_rects(
         &self,
     ) -> impl Iterator<Item = (Rect, bool, WorkspaceId)> + '_ {
-        self.strips()
-            .map(|strip| (strip.viewport, strip.ws.active, strip.ws.id))
+        self.workspace_rows()
+            .map(|(ws, _, viewport)| (viewport, ws.active, ws.id))
+    }
+
+    pub(crate) fn workspace_cards(&self) -> impl Iterator<Item = WorkspaceCard> + '_ {
+        let bounds = Rectangle::from_size(self.physical_size().unwrap_or_default());
+        self.workspace_cards_with_neighbors()
+            .filter_map(move |mut c| {
+                c.visible = c.rect.intersection(bounds).filter(|r| !r.is_empty())?;
+                Some(c)
+            })
+    }
+
+    pub(crate) fn workspace_cards_with_neighbors(
+        &self,
+    ) -> impl Iterator<Item = WorkspaceCard> + '_ {
+        let scale = self.scale();
+        let zoom = self.overview.scale();
+        let radius = self.overview.options.corner_radius * scale as f32 * self.overview.reveal();
+        self.overview_workspace_rects()
+            .filter_map(move |(viewport, _, id)| {
+                let rect = viewport.to_physical_precise_round(scale);
+                (!rect.is_empty()).then_some(WorkspaceCard {
+                    visible: rect,
+                    id,
+                    rect,
+                    radius,
+                    zoom,
+                })
+            })
     }
 
     pub(crate) fn pan_overview(&mut self, id: WorkspaceId, delta: f64) -> bool {
@@ -188,9 +279,8 @@ impl Scene {
     pub(crate) fn overview_workspace(&self, point: Position) -> Option<WorkspaceId> {
         let scale = self.scale();
         let y = point.y * scale;
-        self.strips()
-            .find(|s| s.rows(scale).contains(&y))
-            .map(|s| s.ws.id)
+        self.workspace_rows()
+            .find_map(|(ws, _, viewport)| rows(viewport, scale).contains(&y).then_some(ws.id))
     }
 
     pub(crate) fn overview_hit(&self, point: Position) -> Option<Drag> {
@@ -237,7 +327,7 @@ impl Scene {
             let local = (point - viewport.loc).downscale(strip.zoom);
             let mut gap = viewport;
             gap.size.h *= 0.08;
-            let rows = strip.rows(scale);
+            let rows = rows(viewport, scale);
             if y < rows.start {
                 let target = match above {
                     None => DropTarget::Above(strip.ws.id),

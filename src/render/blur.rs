@@ -14,14 +14,13 @@ use smithay::{
             utils::{CommitCounter, DamageSet, OpaqueRegions},
         },
     },
-    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
     wayland::{background_effect::BackgroundEffectSurfaceCachedState, compositor::SurfaceData},
 };
 use std::cell::RefCell;
 
-use super::{FrameElement, PrivateElement};
+use super::{FrameElement, PrivateElement, round::Shape};
 use crate::config::layers::BackgroundEffect;
 use backdrop::Backdrop;
 use region::Mask;
@@ -39,12 +38,49 @@ type Source = Rectangle<f64, Buffer>;
 
 struct Shader(GlesTexProgram, Id);
 
+fn pixels(size: Size<i32, Physical>) -> i64 {
+    i64::from(size.w) * i64::from(size.h)
+}
+
+// Group nearby animation samples, limiting slack to 25% per axis. Shrink
+// only beyond that bound, so a small panel cannot pin a large texture.
+fn capacity(active: i32, previous: i32) -> i32 {
+    let limit = active + active / 4;
+    if previous > limit {
+        // Leave room for further contraction instead of tracking the upper limit.
+        active + (active / 8).min(32)
+    } else if previous >= active {
+        previous
+    } else {
+        ((active + 63) & !63).min(limit)
+    }
+}
+
+#[test]
+fn animated_capacity_is_bounded_and_reused_in_both_directions() {
+    let mut size = capacity(900, 0);
+    let initial = size;
+    for extent in [890, 915, 899, 950] {
+        size = capacity(extent, size);
+        assert_eq!(size, initial);
+    }
+    assert!((18..=22).contains(&capacity(18, size)));
+    let small = capacity(96, 0);
+    let shrunk = capacity(95, small);
+    for extent in (90..95).rev() {
+        assert_eq!(capacity(extent, shrunk), shrunk);
+    }
+}
+
 pub(crate) fn init_blur_shader(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
     let shader = renderer.compile_custom_texture_shader(
         include_str!("blur.frag"),
         &[
             UniformName::new("kernel", UniformType::_4f),
+            UniformName::new("sample_max", UniformType::_2f),
             UniformName::new("finish_color", UniformType::_2f),
+            UniformName::new("clip_shape", UniformType::_4f),
+            UniformName::new("clip_radius", UniformType::_1f),
         ],
     )?;
     renderer
@@ -56,24 +92,22 @@ pub(crate) fn init_blur_shader(renderer: &mut GlesRenderer) -> Result<(), GlesEr
 
 // One budget per output scene, in stacking order. Do not query the mode,
 // allocate a region or touch the GPU unless a mapped layer requested blur.
-pub(super) struct Layers<'a> {
-    output: &'a Output,
+pub(super) struct Layers {
+    output: Area,
     scale: f64,
     count: usize,
     pixels: i64,
     xray_pixels: i64,
-    xray_count: usize,
 }
 
-impl<'a> Layers<'a> {
-    pub(super) fn new(output: &'a Output, scale: f64) -> Self {
+impl Layers {
+    pub(super) fn new(output: Area, scale: f64) -> Self {
         Self {
             output,
             scale,
             count: 0,
             pixels: 0,
             xray_pixels: 0,
-            xray_count: 0,
         }
     }
 
@@ -84,7 +118,7 @@ impl<'a> Layers<'a> {
         root: &WlSurface,
         origin: Point<i32, Physical>,
         opacity: f32,
-        (policy, private): (&BackgroundEffect, bool),
+        (policy, private, card): (&BackgroundEffect, bool, Option<super::WorkspaceCard>),
     ) -> Option<Area> {
         // Client requests are only advertised on renderers supporting blits.
         // A rule can force blur even without that protocol, so check it here.
@@ -97,53 +131,73 @@ impl<'a> Layers<'a> {
             renderer,
             root,
             origin,
-            self.scale,
+            card.map_or(self.scale, |c| self.scale * c.zoom),
             opacity,
+            |area| card.is_none_or(|c| c.covers(area)),
             |element, states, area| {
                 let effect = if enabled {
-                    self.effect(states, &element, area, policy)
+                    self.effect(states, &element, area, policy, card)
                 } else {
                     None
                 };
                 // Front to back: capture before this surface, after all
                 // lower siblings, even for synchronized subsurfaces.
-                if private {
-                    elements.push(FrameElement::Private(PrivateElement::Surface(
-                        element.into(),
-                    )));
-                    if let Some(effect) = effect {
-                        elements.push(FrameElement::Private(PrivateElement::Blur(effect)));
+                let surface = if let Some(c) = card {
+                    let rounded = super::round::RoundedSurface::new(
+                        element,
+                        area,
+                        c.rect,
+                        c.radius,
+                        self.scale * c.zoom,
+                        Some(c.rect),
+                        Some(c.id),
+                    );
+                    if private {
+                        FrameElement::Private(PrivateElement::Rounded(rounded))
+                    } else {
+                        FrameElement::Rounded(rounded)
                     }
+                } else if private {
+                    FrameElement::Private(PrivateElement::Surface(element.into()))
                 } else {
-                    elements.push(element.into());
-                    elements.extend(effect.map(FrameElement::Blur));
+                    element.into()
+                };
+                elements.push(surface);
+                if let Some(effect) = effect {
+                    elements.push(if private {
+                        FrameElement::Private(PrivateElement::Blur(effect))
+                    } else {
+                        FrameElement::Blur(effect)
+                    });
                 }
             },
         )
     }
 
-    pub(super) fn finish(self, elements: &mut [FrameElement], start: usize, color: [f32; 4]) {
-        if self.xray_count == 0 {
-            return;
+    pub(super) fn finish(
+        self,
+        elements: &mut [FrameElement],
+        start: usize,
+        color: [f32; 4],
+    ) -> bool {
+        if self.xray_pixels == 0 {
+            return false;
         }
         let background = Backdrop::new(elements, start, self.scale, color);
-        let output_area = self
-            .output
-            .current_mode()
-            .map(|mode| Area::from_size(self.output.current_transform().transform_size(mode.size)));
-        let shared_xray = self.xray_count > 1;
         for (index, element) in elements.iter_mut().enumerate() {
-            if let FrameElement::Blur(blur) | FrameElement::Private(PrivateElement::Blur(blur)) =
+            let (FrameElement::Blur(blur) | FrameElement::Private(PrivateElement::Blur(blur))) =
                 element
-                && blur.policy.xray
-            {
-                let below = background.below(index);
-                blur.commit = below.commit(blur.commit, blur.bounds);
-                blur.xray_commit = output_area.map(|area| below.commit(0.into(), area));
-                blur.shared_xray = shared_xray;
-                blur.background = Some(below);
+            else {
+                continue;
+            };
+            if !blur.policy.xray {
+                continue;
             }
+            let below = background.below(index, blur.bounds);
+            blur.commit = below.commit(blur.commit, blur.bounds);
+            blur.background = Some(below);
         }
+        true
     }
 
     fn effect(
@@ -152,6 +206,7 @@ impl<'a> Layers<'a> {
         element: &WaylandSurfaceRenderElement<GlesRenderer>,
         area: Area,
         policy: &BackgroundEffect,
+        card: Option<super::WorkspaceCard>,
     ) -> Option<Blur> {
         if self.count >= 32 {
             return None;
@@ -170,51 +225,58 @@ impl<'a> Layers<'a> {
         if region.is_none() && policy.blur != Some(true) {
             return None;
         }
-        let mode = self.output.current_mode()?;
-        let output = Area::from_size(self.output.current_transform().transform_size(mode.size));
-        let mask = match region {
-            Some(region) => Mask::new(region, element.view().dst, area, output)?,
-            None => Mask::Rect(area.intersection(output)?),
+        let output = self.output;
+        let clip = card.map_or(output, |c| c.visible);
+        let scale = card.map_or(self.scale, |c| self.scale * c.zoom);
+        let mut mask = match region {
+            Some(region) => Mask::new(region, element.view().dst, area, clip)?,
+            None => Mask::Rect(area.intersection(clip)?),
         };
+        if let Some(c) = card
+            && c.radius > 0.
+        {
+            match &mut mask {
+                Mask::Rect(r) if !c.covers(*r) => return None,
+                Mask::Parts(parts) => {
+                    parts.retain(|&r| c.covers(r));
+                    if parts.is_empty() {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
         let bounds = mask.bounds();
         let local = Area::new(bounds.loc - area.loc, bounds.size);
-        if super::surface::surface_opaque(element, self.scale.into())
+        if super::surface::surface_opaque(element, scale.into())
             .iter()
             .any(|r| r.contains_rect(local))
         {
             return None;
         }
-        let pixels = |size: Size<i32, Physical>| i64::from(size.w) * i64::from(size.h);
-        let effect_pixels = pixels(
-            footprint(bounds, self.scale)
-                .intersection(output)
-                .unwrap()
-                .size,
-        );
-        if policy.xray && !xray::budget_allows(self.xray_pixels, effect_pixels, pixels(output.size))
+        let capture = footprint(bounds, scale).intersection(output)?;
+        let effect_pixels = pixels(capture.size);
+        let total = self.pixels + effect_pixels;
+        if total > 4 * pixels(output.size)
+            || (policy.xray
+                && !xray::budget_allows(self.xray_pixels, effect_pixels, pixels(output.size)))
         {
-            return None;
-        }
-        let effect = Blur::new(
-            element.id(),
-            mask,
-            bounds,
-            output,
-            self.output,
-            self.scale,
-            *policy,
-        );
-        let total = self.pixels + pixels(effect.bounds.size);
-        if total > 4 * pixels(output.size) {
             return None;
         }
         self.pixels = total;
         if policy.xray {
             self.xray_pixels += effect_pixels;
-            self.xray_count += 1;
         }
         self.count += 1;
-        Some(effect)
+        let clip = card.and_then(|c| Shape::corner_clip(c.rect, c.radius, bounds, capture));
+        Some(Blur::new(
+            element.id().namespaced(card.map_or(1, |c| c.namespace(1))),
+            mask,
+            capture,
+            clip,
+            scale,
+            *policy,
+        ))
     }
 }
 
@@ -242,6 +304,8 @@ pub(super) fn mark_sampled(
     }
 }
 
+// Include four half-resolution texels plus interpolation in the capture,
+// but never in the visible mask.
 fn footprint(mut bounds: Area, scale: f64) -> Area {
     let pad = (8. * scale).ceil() as i32 + 2;
     bounds.loc -= Point::from((pad, pad));
@@ -254,12 +318,10 @@ pub(crate) struct Blur {
     commit: CommitCounter,
     bounds: Area,
     mask: Mask,
+    clip: Option<Shape>,
     scale: f64,
     policy: BackgroundEffect,
     background: Option<Backdrop>,
-    output: Output,
-    xray_commit: Option<CommitCounter>,
-    shared_xray: bool,
 }
 
 impl Blur {
@@ -273,49 +335,38 @@ impl Blur {
 
     pub(crate) fn for_capture(&self) -> Option<Self> {
         let background = self.background.as_ref()?.for_capture(self.bounds)?;
-        let mask = self.mask.commit(self.scale, self.policy);
-        let xray_commit = self.output.current_mode().map(|mode| {
-            let area = Area::from_size(self.output.current_transform().transform_size(mode.size));
-            background.commit(0.into(), area)
-        });
+        let mask = self
+            .mask
+            .commit(self.scale, self.policy, self.clip.as_ref());
         Some(Self {
             id: self.id.clone(),
             commit: background.commit(mask, self.bounds),
             bounds: self.bounds,
             mask: self.mask.clone(),
+            clip: self.clip,
             scale: self.scale,
             policy: self.policy,
             background: Some(background),
-            output: self.output.clone(),
-            xray_commit,
-            shared_xray: self.shared_xray,
         })
     }
 
     fn new(
-        id: &Id,
+        id: Id,
         mask: Mask,
         bounds: Area,
-        output: Area,
-        output_handle: &Output,
+        clip: Option<Shape>,
         scale: f64,
         policy: BackgroundEffect,
     ) -> Self {
-        // Damage immediately outside the mask also changes filtered pixels.
-        // Include the filter footprint (four half-resolution texels plus
-        // interpolation) in the capture, but never in the visible mask.
-        let bounds = footprint(bounds, scale).intersection(output).unwrap();
         Self {
-            id: id.namespaced(1),
-            commit: mask.commit(scale, policy),
+            id,
+            clip,
+            commit: mask.commit(scale, policy, clip.as_ref()),
             policy,
             background: None,
             bounds,
             mask,
             scale,
-            output: output_handle.clone(),
-            xray_commit: None,
-            shared_xray: false,
         }
     }
 }
@@ -342,11 +393,16 @@ impl Element for Blur {
         if self.background.is_none() {
             return OpaqueRegions::default();
         }
-        self.mask
-            .rects()
-            .iter()
-            .map(|rect| Area::new(rect.loc - self.bounds.loc, rect.size))
-            .collect()
+        let local = |rect: &Area| Area::new(rect.loc - self.bounds.loc, rect.size);
+        let rects = self.mask.rects().iter().map(local);
+        if let Some(clip) = &self.clip {
+            return clip
+                .opaque_strips()
+                .flat_map(|strip| rects.clone().filter_map(move |r| strip.intersection(r)))
+                .take(16)
+                .collect();
+        }
+        rects.collect()
     }
 
     fn is_framebuffer_effect(&self) -> bool {
@@ -354,18 +410,18 @@ impl Element for Blur {
     }
 }
 
-// Smithay keeps a separate cache per output damage tracker and effect ID for
-// the local crop and filter. The output-owned shared backdrop is content-keyed
-// and privacy-keyed, so display and screencopy can reuse only identical pixels.
+// Display and capture trackers each own their local crop and filter textures per effect ID.
 struct Textures {
     context: Id,
     xray: Option<XrayKey>,
     backdrop: GlesTexture,
     horizontal: GlesTexture,
+    active: Size<i32, Buffer>,
 }
 
 type Cache = RefCell<Option<Textures>>;
 
+#[allow(clippy::too_many_arguments)]
 fn filter(
     frame: &mut GlesFrame<'_, '_>,
     texture: &GlesTexture,
@@ -373,6 +429,8 @@ fn filter(
     damage: &[Area],
     axis: [f32; 2],
     finish_color: [f32; 2],
+    clip: Option<&Shape>,
+    active: Size<i32, Buffer>,
 ) -> Result<(), GlesError> {
     let shader = frame
         .egl_context()
@@ -383,10 +441,11 @@ fn filter(
         .clone();
     let x = 1. / texture.width() as f32;
     let y = 1. / texture.height() as f32;
+    let sample_max = [(active.w as f32 - 0.5) * x, (active.h as f32 - 0.5) * y];
     let kernel = [axis[0] * x, axis[1] * y, 0.5 * x, 0.5 * y];
     frame.render_texture_from_to(
         texture,
-        Source::from_size(texture.size().to_f64()),
+        Source::from_size(active.to_f64()),
         dst,
         damage,
         &[],
@@ -395,7 +454,10 @@ fn filter(
         Some(&shader),
         &[
             Uniform::new("kernel", kernel),
+            Uniform::new("sample_max", sample_max),
             Uniform::new("finish_color", finish_color),
+            Uniform::new("clip_shape", clip.map_or([0.; 4], Shape::bounds)),
+            Uniform::new("clip_radius", clip.map_or(0., Shape::radius)),
         ],
     )
 }
@@ -416,35 +478,28 @@ impl RenderElement<GlesRenderer> for Blur {
         let size: Size<i32, Buffer> = (half.size.w, half.size.h).into();
         let mut cache = cache.get_or_insert(Cache::default).borrow_mut();
         let context = &frame.egl_context().user_data().get::<Shader>().unwrap().1;
-        if cache
+        let old = cache
             .as_ref()
-            .is_none_or(|pair| pair.context != *context || pair.backdrop.size() != size)
-        {
+            .filter(|pair| pair.context == *context)
+            .map(|pair| pair.backdrop.size())
+            .unwrap_or_default();
+        let storage = Size::from((capacity(size.w, old.w), capacity(size.h, old.h)));
+        if storage != old {
             let context = context.clone();
             let mut renderer = frame.renderer();
             *cache = Some(Textures {
                 context,
                 xray: None,
-                backdrop: renderer.as_mut().create_buffer(Fourcc::Abgr8888, size)?,
-                horizontal: renderer.as_mut().create_buffer(Fourcc::Abgr8888, size)?,
+                backdrop: renderer.as_mut().create_buffer(Fourcc::Abgr8888, storage)?,
+                horizontal: renderer.as_mut().create_buffer(Fourcc::Abgr8888, storage)?,
+                active: size,
             });
         }
         let textures = cache.as_mut().unwrap();
+        textures.active = size;
         let key = self.xray_key(dst, frame.transformation());
         refresh(&mut textures.xray, key, || {
-            if self.shared_xray
-                && let Some(background) = &self.background
-            {
-                xray::copy_shared(
-                    frame,
-                    &self.output,
-                    background,
-                    self.xray_commit,
-                    src,
-                    half,
-                    &mut textures.backdrop,
-                )?;
-            } else if let Some(background) = &self.background {
+            if let Some(background) = &self.background {
                 background.draw(frame, &mut textures.backdrop, half, dst)?;
             } else {
                 let mut target = frame.renderer().as_mut().bind(&mut textures.backdrop)?;
@@ -463,6 +518,8 @@ impl RenderElement<GlesRenderer> for Blur {
                 &[half],
                 [self.scale as f32, 0.],
                 [1., 0.],
+                None,
+                size,
             )?;
             let _ = pass.finish()?;
             Ok(())
@@ -494,6 +551,8 @@ impl RenderElement<GlesRenderer> for Blur {
             &clipped,
             [0., self.scale as f32],
             [self.policy.saturation, self.policy.noise],
+            self.clip.as_ref(),
+            textures.active,
         )
     }
 }

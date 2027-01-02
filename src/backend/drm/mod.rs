@@ -149,6 +149,7 @@ struct OutputSlot<M = Monitor> {
     recovery: Recovery,
     elements: Vec<crate::render::FrameElement>,
     blur_scratch: Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
+    capture_scratch: crate::render::capture::Scratch,
     stats: Option<Box<stats::Stats>>,
 }
 
@@ -948,6 +949,7 @@ impl Nagi {
                         recovery: Recovery::default(),
                         elements: Vec::new(),
                         blur_scratch: Vec::new(),
+                        capture_scratch: Default::default(),
                         stats: None,
                     };
                     (slot, true)

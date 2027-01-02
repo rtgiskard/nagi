@@ -88,6 +88,7 @@ impl Pattern {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Overview {
     pub zoom: f64,
+    pub corner_radius: f32,
     pub selection: Option<paint::Paint>,
 }
 
@@ -95,6 +96,7 @@ impl Default for Overview {
     fn default() -> Self {
         Self {
             zoom: 0.7,
+            corner_radius: 16.,
             selection: None,
         }
     }
@@ -104,6 +106,7 @@ impl Group for Overview {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
             "selection" => self.selection = Some(paint::Paint::block(decoder, setting)?),
+            "corner-radius" => self.corner_radius = setting.number(0.0..=1000.0)? as f32,
             "zoom" => self.zoom = setting.number(0.1..=0.75)?,
             _ => return Err(setting.unknown()),
         }
@@ -377,6 +380,17 @@ impl Group for Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, CursorMode};
+
+    #[test]
+    fn overview_corner_radius_bounds() {
+        let parse = |r| Config::parse(format!("overview {{ corner-radius {r}; }}"));
+        for radius in [0., 12.5, 1000.] {
+            assert_eq!(parse(radius).unwrap().overview.corner_radius, radius);
+        }
+        for radius in [-1., 1001.] {
+            assert!(parse(radius).is_err());
+        }
+    }
 
     #[test]
     fn overview_zoom_bounds() {

@@ -8,6 +8,7 @@ mod surface;
 
 use crate::config::paint::Paint;
 use crate::config::windows::{Shadow, WindowColor};
+use crate::scene::WorkspaceCard;
 pub(crate) use blur::init_blur_shader;
 pub(crate) use cursor::PhysicalCursorElement;
 pub(crate) use opening::OpeningBuffer;
@@ -80,6 +81,7 @@ pub(crate) use surface::init_crop_shader;
 render_elements! {
     pub(crate) PrivateElement<=GlesRenderer>;
     Surface=surface::Surface,
+    Rounded=round::RoundedSurface,
     Shadow=shadow::Shadow,
     Blur=blur::Blur,
 }
@@ -100,13 +102,16 @@ pub(crate) fn finish_elements(
     elements: &mut Vec<FrameElement>,
     states: &mut RenderElementStates,
     blur_scratch: &mut Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
+    has_xray: bool,
 ) {
-    blur::mark_sampled(elements, states, blur_scratch);
+    if has_xray {
+        blur::mark_sampled(elements, states, blur_scratch);
+    }
     finish_windows(elements, states);
     elements.clear();
 }
 
-pub(crate) fn background(scene: &crate::scene::Scene, output: &Output) -> [f32; 4] {
+fn background(scene: &crate::scene::Scene, output: &Output) -> [f32; 4] {
     if scene.fullscreen_for(output) {
         [0., 0., 0., 1.]
     } else {
@@ -122,6 +127,7 @@ fn import_tree(
     origin: Point<i32, Physical>,
     scale: f64,
     opacity: f32,
+    visible: impl Fn(Rectangle<i32, Physical>) -> bool,
     mut push: impl FnMut(
         WaylandSurfaceRenderElement<GlesRenderer>,
         &SurfaceData,
@@ -130,6 +136,13 @@ fn import_tree(
 ) -> Option<Rectangle<i32, Physical>> {
     let mut bounds = None;
     crate::scene::visit_tree(root, origin, scale, |surface, states, area, rect| {
+        if !visible(area) {
+            // A root outside the clip can still cast a shadow into it.
+            if surface == root {
+                bounds = Some(area);
+            }
+            return None;
+        }
         match WaylandSurfaceRenderElement::from_surface(
             renderer,
             surface,
@@ -160,9 +173,17 @@ fn append_tree(
     scale: f64,
     opacity: f32,
 ) {
-    import_tree(renderer, root, origin, scale, opacity, |element, _, _| {
-        elements.push(element.into());
-    });
+    import_tree(
+        renderer,
+        root,
+        origin,
+        scale,
+        opacity,
+        |_| true,
+        |element, _, _| {
+            elements.push(element.into());
+        },
+    );
 }
 
 // Import only this mapping's surface trees. The capture target clips popups
@@ -187,20 +208,20 @@ pub(crate) fn append_window_capture(
 }
 
 fn make_shadow(
-    root: &WlSurface,
+    id: impl FnOnce() -> Id,
     area: Rectangle<i32, Physical>,
     radius: f32,
     style: &Shadow,
     opacity: f32,
     scale: f64,
-    clip: Option<Rectangle<i32, Physical>>,
+    clip: Option<(Rectangle<i32, Physical>, f32)>,
 ) -> Option<shadow::Shadow> {
     if !style.enabled || opacity == 0. || style.color.0[3] == 0. {
         return None;
     }
     let [x, y] = style.offset.map(|v| (f64::from(v) * scale).round() as i32);
     shadow::Shadow::new(
-        Id::from(root).namespaced(0),
+        id(),
         area,
         radius,
         shadow::ShadowStyle {
@@ -213,33 +234,43 @@ fn make_shadow(
     )
 }
 
+impl WorkspaceCard {
+    // Repeated layer surfaces share their Wayland identity, not damage or effect caches.
+    fn namespace(self, role: usize) -> usize {
+        (self.id.0 as usize).wrapping_mul(4).wrapping_add(role)
+    }
+}
+
 fn append_panel(
     panel: &crate::scene::Panel,
-    layers: &mut blur::Layers<'_>,
+    layers: &mut blur::Layers,
     renderer: &mut GlesRenderer,
     elements: &mut Vec<FrameElement>,
     scale: f64,
+    card: Option<WorkspaceCard>,
 ) {
     let policy = panel.policy();
     let private = policy.block_out_from_capture;
     panel.trees(scale, |root, origin| {
         let (style, opacity) = panel.tree_style(root);
+        let origin = card.map_or(origin, |c| c.origin(origin));
         let area = layers.append_tree(
             renderer,
             elements,
             root,
             origin,
             opacity,
-            (&style.background_effect, private),
+            (&style.background_effect, private, card),
         )?;
+        let scale = card.map_or(scale, |c| scale * c.zoom);
         if let Some(shadow) = make_shadow(
-            root,
+            || Id::from(root).namespaced(card.map_or(0, |c| c.namespace(0))),
             area,
             style.corner_radius * scale as f32,
             &style.shadow,
             opacity,
             scale,
-            None,
+            card.map(|c| (c.rect, c.radius)),
         ) {
             elements.push(if private {
                 FrameElement::Private(PrivateElement::Shadow(shadow))
@@ -251,35 +282,29 @@ fn append_panel(
     });
 }
 
-fn append_overview_workspaces(
+fn append_workspace_shadows(
     scene: &crate::scene::Scene,
-    scale: f64,
-    output_bounds: Rectangle<i32, Physical>,
+    bounds: Rectangle<i32, Physical>,
     elements: &mut Vec<FrameElement>,
 ) {
-    static BACKDROP_ID: LazyLock<Id> = LazyLock::new(Id::new);
     static SHADOW_ID: LazyLock<Id> = LazyLock::new(Id::new);
-
-    for (viewport, active, workspace) in scene.overview_workspace_rects() {
-        let rect = viewport.to_physical_precise_round(scale);
-        if rect.size.is_empty() {
-            continue;
-        }
-
-        let backdrop_id = BACKDROP_ID.namespaced(workspace.0 as usize);
-        let paint = Paint::Solid(WindowColor([1., 1., 1., if active { 0.06 } else { 0.025 }]));
-        if let Some(backdrop) = round::Border::filled(&backdrop_id, rect, paint) {
-            elements.push(FrameElement::Border(backdrop));
-        }
-
-        let shadow_id = SHADOW_ID.namespaced(workspace.0 as usize);
+    for card in scene.workspace_cards_with_neighbors() {
+        // The strip gap is proportional to preview height. Keep the penumbra
+        // and displacement in the same proportion at every zoom and output scale.
+        let unit = card.rect.size.h as f32 / 1080.;
         let style = shadow::ShadowStyle {
-            softness: 8. * scale as f32,
-            spread: 0.,
-            offset: (0, (2. * scale).round() as i32).into(),
-            color: premultiplied(WindowColor([0., 0., 0., 0.12]), 1.),
+            softness: 40. * unit,
+            spread: 10. * unit,
+            offset: (0, (10. * unit).round() as i32).into(),
+            color: premultiplied(
+                WindowColor([0., 0., 0., 80. / 255.]),
+                scene.overview.reveal(),
+            ),
         };
-        if let Some(shadow) = shadow::Shadow::new(shadow_id, rect, 0., style, Some(output_bounds)) {
+        let id = SHADOW_ID.namespaced(card.id.0 as usize);
+        if let Some(shadow) =
+            shadow::Shadow::new(id, card.rect, card.radius, style, Some((bounds, 0.)))
+        {
             elements.push(FrameElement::Shadow(shadow));
         }
     }
@@ -292,10 +317,13 @@ pub(crate) fn append_scene(
     elements: &mut Vec<FrameElement>,
     locked: bool,
     lock_surface: Option<&smithay::wayland::session_lock::LockSurface>,
-) {
-    let scale = scene
-        .scale_for(output)
-        .unwrap_or_else(|| output.current_scale().fractional_scale());
+) -> ([f32; 4], bool) {
+    let (scale, bounds) = scene.render_geometry(output).unwrap_or_else(|| {
+        let bounds = output.current_mode().map_or_else(Rectangle::default, |m| {
+            Rectangle::from_size(output.current_transform().transform_size(m.size))
+        });
+        (output.current_scale().fractional_scale(), bounds)
+    });
     if locked {
         if let Some(surface) = lock_surface {
             append_tree(
@@ -307,9 +335,10 @@ pub(crate) fn append_scene(
                 1.0,
             );
         }
-        return;
+        return (background(scene, output), false);
     }
-    let mut layers = blur::Layers::new(output, scale);
+    let background = background(scene, output);
+    let mut layers = blur::Layers::new(bounds, scale);
     let active = scene.is_active_output(output);
     let overview = active && scene.overview.visible();
     if active {
@@ -325,19 +354,27 @@ pub(crate) fn append_scene(
         }
         if let Some((root, origin)) = scene.input_popup_tree() {
             let private = scene.input_popup_private();
-            import_tree(renderer, root, origin, scale, 1., |element, states, _| {
-                if private || crate::protocol::ime::private_pixels(states) {
-                    elements.push(FrameElement::Private(PrivateElement::Surface(
-                        element.into(),
-                    )));
-                } else {
-                    elements.push(element.into());
-                }
-            });
+            import_tree(
+                renderer,
+                root,
+                origin,
+                scale,
+                1.,
+                |_| true,
+                |element, states, _| {
+                    if private || crate::protocol::ime::private_pixels(states) {
+                        elements.push(FrameElement::Private(PrivateElement::Surface(
+                            element.into(),
+                        )));
+                    } else {
+                        elements.push(element.into());
+                    }
+                },
+            );
         }
     }
     for panel in scene.panels_for(output, true) {
-        append_panel(panel, &mut layers, renderer, elements, scale);
+        append_panel(panel, &mut layers, renderer, elements, scale, None);
     }
     let hint = if overview {
         scene.overview.drag.and_then(|drag| {
@@ -367,24 +404,36 @@ pub(crate) fn append_scene(
         );
         elements.extend(marker.map(FrameElement::Border));
     }
-    if overview {
-        let output_bounds =
-            Rectangle::from_size(scene.physical_size().expect("active overview output"));
-        append_overview_workspaces(scene, scale, output_bounds, elements);
-    }
     let selection = scene.overview.options.selection;
     for item in scene.render_candidates_for(output) {
         append_window(renderer, &item, overview, selection, elements);
     }
+    let mut shadows_pending = overview;
     let mut background_start = None;
     scene.lower_panels(output, |panel| {
         if panel.is_background() {
             background_start.get_or_insert(elements.len());
         }
-        append_panel(panel, &mut layers, renderer, elements, scale);
+        // Lower layers belong to each workspace. Explicit backdrop surfaces
+        // stay output-sized behind the shadows, including during the zoom.
+        if shadows_pending && panel.backdrop() {
+            append_workspace_shadows(scene, bounds, elements);
+            shadows_pending = false;
+        }
+        if shadows_pending && !panel.overview_launcher() {
+            for card in scene.workspace_cards() {
+                append_panel(panel, &mut layers, renderer, elements, scale, Some(card));
+            }
+        } else {
+            append_panel(panel, &mut layers, renderer, elements, scale, None);
+        }
     });
+    if shadows_pending {
+        append_workspace_shadows(scene, bounds, elements);
+    }
     let start = background_start.unwrap_or(elements.len());
-    layers.finish(elements, start, background(scene, output));
+    let has_xray = layers.finish(elements, start, background);
+    (background, has_xray)
 }
 
 fn append_window(
@@ -411,11 +460,12 @@ fn append_window(
             [(active, opacity * t), (inactive, opacity * (1. - t))]
         }
     });
-    crate::scene::trees(item.window, item.origin, scale, |root, origin| {
-        if root != item.window.toplevel()?.wl_surface() {
-            if !overview {
-                append_tree(renderer, elements, root, origin, scale, opacity);
-            }
+    let Some(toplevel) = item.window.toplevel() else {
+        return;
+    };
+    let mut visit = |root: &WlSurface, origin| {
+        if root != toplevel.wl_surface() {
+            append_tree(renderer, elements, root, origin, scale, opacity);
             return None::<()>;
         }
         let blended = emphasis.and_then(|t| {
@@ -459,6 +509,7 @@ fn append_window(
                 origin,
                 scale,
                 opacity,
+                |area| clip.overlaps(area),
                 |surface, _, area| {
                     // Only an unmasked surface can expose its buffer to KMS.
                     // Overview uses a different scale from the output.
@@ -471,7 +522,7 @@ fn append_window(
                         return;
                     }
                     elements.push(FrameElement::Rounded(round::RoundedSurface::new(
-                        surface, area, clip, radius, scale, item.clip,
+                        surface, area, clip, radius, scale, item.clip, None,
                     )));
                 },
             );
@@ -479,17 +530,22 @@ fn append_window(
             append_tree(renderer, elements, root, origin, scale, opacity);
         }
         let shadow = make_shadow(
-            root,
+            || Id::from(root).namespaced(0),
             clip,
             radius,
             &item.policy.shadow,
             opacity,
             scale,
-            item.clip,
+            item.clip.map(|band| (band, 0.)),
         );
         elements.extend(shadow.map(FrameElement::Shadow));
         None
-    });
+    };
+    if overview {
+        visit(toplevel.wl_surface(), item.origin);
+    } else {
+        crate::scene::trees(item.window, item.origin, scale, visit);
+    }
     if let Some((buffer, progress)) = item.opening {
         match buffer.compose(renderer, &elements[start..], item, progress) {
             Ok(opening) => {
@@ -501,15 +557,86 @@ fn append_window(
     }
 }
 
+fn finish_mask(id: &Id, states: &mut RenderElementStates) {
+    use smithay::backend::renderer::element::RenderElementPresentationState::Skipped;
+    // One covered preview must not suppress callbacks for another visible copy.
+    if let Some(state) = states.states.remove(id)
+        && state.presentation_state != Skipped
+    {
+        states
+            .states
+            .entry(id.unnamespaced())
+            .and_modify(|current| current.visible_area += state.visible_area)
+            .or_insert(state);
+    }
+}
+
+#[test]
+fn offscreen_card_still_casts_a_shadow_into_the_output() {
+    let (mut server, _app, _peer) = crate::protocol::test_support::Server::new();
+    server.nagi.scene.layout.options.animation_duration_ms = 0;
+    server.nagi.scene.overview.options.zoom = 0.7;
+    assert!(server.nagi.set_overview(Some(true)));
+    let scene = &mut server.nagi.scene;
+    let bounds = Rectangle::from_size(scene.physical_size().unwrap());
+    let mut shadows = Vec::new();
+    scene.overview.offset_y = 1.11;
+    assert!(scene.workspace_cards().next().is_none());
+    append_workspace_shadows(scene, bounds, &mut shadows);
+    assert!(
+        shadows
+            .iter()
+            .any(|s| s.geometry(1.0.into()).overlaps(bounds))
+    );
+    shadows.clear();
+    scene.overview.offset_y = 1.3;
+    append_workspace_shadows(scene, bounds, &mut shadows);
+    assert!(shadows.is_empty());
+}
+
+#[test]
+fn presentation_follows_any_visible_copy() {
+    use smithay::backend::renderer::element::{
+        RenderElementPresentationState::*, RenderElementState,
+    };
+    for areas in [[0, 5], [5, 0], [0, 0], [3, 5]] {
+        let root = Id::new();
+        let mut states = RenderElementStates::default();
+        for (i, visible_area) in areas.into_iter().enumerate() {
+            let id = root.namespaced(i + 1);
+            states.states.insert(
+                id.clone(),
+                RenderElementState {
+                    visible_area,
+                    presentation_state: if visible_area == 0 {
+                        Skipped
+                    } else {
+                        Rendering { reason: None }
+                    },
+                    needs_capture: false,
+                },
+            );
+            finish_mask(&id, &mut states);
+        }
+        let total = areas.into_iter().sum::<usize>();
+        assert_eq!(states.element_was_presented(root.clone()), total != 0);
+        assert_eq!(
+            states
+                .element_render_state(root)
+                .map_or(0, |s| s.visible_area),
+            total
+        );
+    }
+}
+
 // Resolve mask IDs against the pass that drew them. Only an aggregate
 // visible in its parent pass can promote the resulting surface states.
 fn finish_windows(elements: &[FrameElement], states: &mut RenderElementStates) {
     for element in elements {
         match element {
-            FrameElement::Rounded(masked) => {
-                if let Some(state) = states.states.remove(masked.id()) {
-                    states.states.insert(masked.id().unnamespaced(), state);
-                }
+            FrameElement::Rounded(masked)
+            | FrameElement::Private(PrivateElement::Rounded(masked)) => {
+                finish_mask(masked.id(), states);
             }
             FrameElement::Opening(opening) => opening.finish(states),
             _ => {}

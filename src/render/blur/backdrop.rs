@@ -21,12 +21,21 @@ use crate::render::surface::{CropShader, sample_bounds};
 struct Layer {
     index: usize,
     private: bool,
+    opaque: bool,
     key: u64,
     dst: Area,
     src: Source,
     transform: Transform,
     alpha: f32,
     texture: WaylandSurfaceTexture<GlesRenderer>,
+    clip: Option<(Area, f32)>,
+}
+
+impl Layer {
+    fn mask_bounds(&self) -> Area {
+        self.clip
+            .map_or(self.dst, |(rect, _)| self.dst.intersection(rect).unwrap())
+    }
 }
 
 fn projection(bounds: Area, canvas: Area) -> impl Fn(Area) -> Area {
@@ -39,8 +48,10 @@ fn projection(bounds: Area, canvas: Area) -> impl Fn(Area) -> Area {
 pub(super) struct Backdrop {
     layers: Rc<[Layer]>,
     color: [f32; 4],
-    count: usize,
+    start: usize,
+    end: usize,
     capture: bool,
+    scale: f64,
 }
 
 impl Backdrop {
@@ -51,11 +62,18 @@ impl Backdrop {
         color: [f32; 4],
     ) -> Self {
         let snapshot = |(index, element): (usize, &FrameElement)| {
-            let (surface, private) = match element {
-                FrameElement::Surface(s) => (s, false),
-                FrameElement::Private(PrivateElement::Surface(s)) => (s, true),
+            let private = matches!(element, FrameElement::Private(_));
+            let (texture, clip) = match element {
+                FrameElement::Surface(s) | FrameElement::Private(PrivateElement::Surface(s)) => {
+                    (s.0.texture(), None)
+                }
+                FrameElement::Rounded(s) | FrameElement::Private(PrivateElement::Rounded(s)) => {
+                    let (texture, rect, radius) = s.background_sample();
+                    (texture, Some((rect, radius)))
+                }
                 _ => return None,
             };
+            let surface = element;
             let dst = surface.geometry(scale.into());
             let src = surface.src();
             let transform = surface.transform();
@@ -73,19 +91,26 @@ impl Backdrop {
                 .hash(&mut key);
             transform.hash(&mut key);
             alpha.to_bits().hash(&mut key);
-            let texture = match surface.0.texture() {
+            let texture = match texture {
                 WaylandSurfaceTexture::Texture(tex) => WaylandSurfaceTexture::Texture(tex.clone()),
                 WaylandSurfaceTexture::SolidColor(c) => WaylandSurfaceTexture::SolidColor(*c),
             };
             Some(Layer {
                 index,
                 private,
+                opaque: clip.is_none()
+                    && alpha == 1.
+                    && surface
+                        .opaque_regions(scale.into())
+                        .iter()
+                        .any(|r| r.contains_rect(Area::from_size(dst.size))),
                 key: key.finish(),
                 dst,
                 src,
                 transform,
                 alpha,
                 texture,
+                clip,
             })
         };
         let layers: Rc<[_]> = elements
@@ -96,7 +121,9 @@ impl Backdrop {
             .filter_map(snapshot)
             .collect();
         Self {
-            count: layers.len(),
+            start: 0,
+            end: layers.len(),
+            scale,
             layers,
             color,
             capture: false,
@@ -104,17 +131,40 @@ impl Backdrop {
     }
 
     // A background layer may itself request xray; never sample it or its foreground.
-    pub(super) fn below(&self, index: usize) -> Self {
+    pub(super) fn below(&self, index: usize, bounds: Area) -> Self {
+        let end = self.layers.partition_point(|layer| layer.index > index);
+        // Layers are back to front. Only a fully opaque, unmasked surface can
+        // hide the entire filter footprint in both display and capture.
+        let start = self.layers[..end]
+            .iter()
+            .rposition(|layer| layer.opaque && layer.dst.contains_rect(bounds))
+            .unwrap_or(0);
         Self {
-            count: self.layers.partition_point(|layer| layer.index > index),
+            start,
+            end,
             ..self.clone()
         }
     }
 
     fn visible(&self, bounds: Area) -> impl DoubleEndedIterator<Item = &Layer> {
-        self.layers[..self.count].iter().filter(move |layer| {
-            (layer.alpha > 0. || self.masked(layer)) && layer.dst.overlaps(bounds)
-        })
+        self.layers[self.start..self.end]
+            .iter()
+            .filter(move |layer| {
+                if self.masked(layer) {
+                    return layer.mask_bounds().overlaps(bounds);
+                }
+                if layer.alpha <= 0. {
+                    return false;
+                }
+                let Some(visible) = layer.dst.intersection(bounds) else {
+                    return false;
+                };
+                layer.clip.is_none_or(|(rect, radius)| {
+                    visible.intersection(rect).is_some_and(|area| {
+                        crate::scene::WorkspaceCard::mask_covers(rect, radius, area)
+                    })
+                })
+            })
     }
 
     fn masked(&self, layer: &Layer) -> bool {
@@ -129,7 +179,17 @@ impl Backdrop {
         states: &mut RenderElementStates,
         visible: &mut Vec<Area>,
     ) {
-        let scale = blur.scale.into();
+        // Stop at the deepest layer whose presentation still needs resolving.
+        let Some(last) = self.visible(blur.bounds).find(|layer| {
+            states
+                .states
+                .get(elements[layer.index].id())
+                .is_none_or(|s| s.visible_area == 0)
+        }) else {
+            return;
+        };
+        // The filter may be zoomed, but other elements use the output scale.
+        let scale = self.scale.into();
         let opaque = |element: &_| {
             let origin = Element::geometry(element, scale).loc;
             Element::opaque_regions(element, scale)
@@ -157,11 +217,11 @@ impl Backdrop {
         // Sample front to back within the background stack only. Intermediate
         // application windows do not participate in the Xray composition.
         for layer in self.visible(blur.bounds).rev() {
-            if visible.is_empty() {
+            if visible.is_empty() || layer.index > last.index {
                 break;
             }
             let surface = &elements[layer.index];
-            let dst = project(layer.dst);
+            let dst = project(layer.mask_bounds());
             if dst.is_empty() {
                 continue;
             }
@@ -182,6 +242,9 @@ impl Backdrop {
                     },
                 );
             }
+            if layer.index == last.index {
+                return;
+            }
             *visible = Area::subtract_rects_many_in_place(
                 std::mem::take(visible),
                 opaque(surface).map(&project),
@@ -190,9 +253,9 @@ impl Backdrop {
     }
 
     pub(super) fn for_capture(&self, bounds: Area) -> Option<Self> {
-        self.layers[..self.count]
+        self.layers[self.start..self.end]
             .iter()
-            .any(|layer| layer.private && layer.dst.overlaps(bounds))
+            .any(|layer| layer.private && layer.mask_bounds().overlaps(bounds))
             .then(|| Self {
                 capture: true,
                 ..self.clone()
@@ -206,7 +269,7 @@ impl Backdrop {
         for layer in self.visible(bounds) {
             self.masked(layer).hash(&mut key);
             if self.masked(layer) {
-                let dst = layer.dst;
+                let dst = layer.mask_bounds();
                 [dst.loc.x, dst.loc.y, dst.size.w, dst.size.h].hash(&mut key);
             } else {
                 layer.key.hash(&mut key);
@@ -231,13 +294,33 @@ impl Backdrop {
         pass.clear(self.color.into(), &[canvas])?;
         let project = projection(bounds, canvas);
         for layer in self.visible(bounds) {
-            let dst = project(layer.dst);
+            let dst = project(if self.masked(layer) {
+                layer.mask_bounds()
+            } else {
+                layer.dst
+            });
             let Some(mut damage) = dst.intersection(canvas).filter(|r| !r.is_empty()) else {
                 continue;
             };
             damage.loc -= dst.loc;
             if self.masked(layer) {
                 pass.draw_solid(dst, &[damage], [0., 0., 0., 1.].into())?;
+                continue;
+            }
+            if let Some((rect, radius)) = layer.clip {
+                let mut shape = project(rect);
+                shape.loc -= dst.loc;
+                let radius = radius * shape.size.h as f32 / rect.size.h as f32;
+                crate::render::round::Shape::new(shape, radius).draw_surface(
+                    &mut pass,
+                    &layer.texture,
+                    layer.src,
+                    dst,
+                    &[damage],
+                    &[],
+                    layer.transform,
+                    layer.alpha,
+                )?;
                 continue;
             }
             match &layer.texture {
@@ -279,41 +362,20 @@ mod tests {
     #[test]
     fn feedback_excludes_covered_masks_and_occluded_backgrounds() {
         use super::super::{BackgroundEffect, Blur, Id, Mask};
-        use smithay::{
-            backend::renderer::{
-                damage::OutputDamageTracker,
-                element::{Kind, solid::SolidColorRenderElement},
-            },
-            output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+        use smithay::backend::renderer::{
+            damage::OutputDamageTracker,
+            element::{Kind, solid::SolidColorRenderElement},
         };
 
         let output = Area::from_size((200, 80).into());
-        let output_handle = Output::new(
-            "test".into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "test".into(),
-                model: "test".into(),
-                serial_number: "test".into(),
-            },
-        );
-        output_handle.change_current_state(
-            Some(Mode {
-                size: output.size,
-                refresh: 60_000,
-            }),
-            None,
-            Some(Scale::Integer(1)),
-            None,
-        );
         let mask = Area::new((20, 20).into(), (40, 30).into());
         let blur = Blur::new(
-            &Id::new(),
+            Id::new(),
             Mask::Rect(mask),
-            mask,
-            output,
-            &output_handle,
+            super::super::footprint(mask, 1.)
+                .intersection(output)
+                .unwrap(),
+            None,
             1.,
             BackgroundEffect::default(),
         );
@@ -324,17 +386,21 @@ mod tests {
             index,
             key: 0,
             private: false,
+            opaque: false,
             dst,
             src: Source::from_size((200., 80.).into()),
             transform: Transform::Normal,
             alpha: 1.,
             texture: WaylandSurfaceTexture::SolidColor([1.; 4].into()),
+            clip: None,
         };
         let background = Backdrop {
             layers: Rc::from([layer(4, output), layer(3, output), layer(2, far)]),
             color: [0.; 4],
-            count: 3,
+            start: 0,
+            end: 3,
             capture: false,
+            scale: 1.,
         };
         for (cover, sampled) in [(mask, false), (far, true)] {
             let elements = [
@@ -365,18 +431,34 @@ mod tests {
             index,
             key,
             private,
+            opaque: false,
             dst: bounds,
             src: Source::from_size((80., 40.).into()),
             transform: Transform::Normal,
             alpha: 1.,
             texture: WaylandSurfaceTexture::SolidColor([1.; 4].into()),
+            clip: None,
         };
         let wallpaper = |key| Backdrop {
             layers: Rc::from([layer(5, 1, false), layer(3, key, true)]),
             color: [0.; 4],
-            count: 2,
+            start: 0,
+            end: 2,
             capture: false,
+            scale: 1.,
         };
+        let covered = |key| {
+            let mut view = wallpaper(2);
+            let layers = Rc::get_mut(&mut view.layers).unwrap();
+            layers[0].key = key;
+            layers[1].opaque = true;
+            view.below(0, bounds)
+        };
+        assert_eq!(
+            covered(1).commit(0.into(), bounds),
+            covered(3).commit(0.into(), bounds)
+        );
+        assert!(covered(1).for_capture(bounds).is_some());
         let before = wallpaper(2);
         let after = wallpaper(3);
         let commit = |view: &Backdrop| view.commit(0.into(), bounds);
@@ -386,8 +468,27 @@ mod tests {
             commit(&capture),
             commit(&after.for_capture(bounds).unwrap())
         );
-        assert_ne!(commit(&capture), commit(&before.below(3)));
-        assert_eq!(commit(&before.below(3)), commit(&after.below(3)));
-        assert_ne!(commit(&capture), commit(&before.below(5)));
+        assert_ne!(commit(&capture), commit(&before.below(3, bounds)));
+        let mut clipped = wallpaper(2);
+        let clip = Area::from_size((40, 40).into());
+        Rc::get_mut(&mut clipped.layers).unwrap()[1].clip = Some((clip, 16.));
+        let corner = Area::from_size((2, 2).into());
+        assert_eq!(clipped.visible(corner).count(), 1);
+        assert_eq!(
+            clipped.for_capture(corner).unwrap().visible(corner).count(),
+            2
+        );
+        assert!(
+            clipped
+                .for_capture(Area::new((45, 0).into(), (10, 10).into()))
+                .is_none()
+        );
+        let projected = clipped.for_capture(bounds).unwrap();
+        assert_ne!(commit(&projected), commit(&capture));
+        assert_eq!(
+            commit(&before.below(3, bounds)),
+            commit(&after.below(3, bounds))
+        );
+        assert_ne!(commit(&capture), commit(&before.below(5, bounds)));
     }
 }

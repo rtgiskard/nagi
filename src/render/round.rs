@@ -65,13 +65,14 @@ fn shaders<'a>(frame: &'a GlesFrame<'_, '_>) -> &'a RoundShaders {
         .expect("round shaders initialized with renderer")
 }
 
-struct Shape {
+#[derive(Clone, Copy)]
+pub(super) struct Shape {
     rect: Area,
     radius: f32,
 }
 
 impl Shape {
-    fn new(rect: Area, radius: f32) -> Self {
+    pub(super) fn new(rect: Area, radius: f32) -> Self {
         let limit = rect.size.w.min(rect.size.h).max(0) as f32 * 0.5;
         Self {
             rect,
@@ -79,14 +80,42 @@ impl Shape {
         }
     }
 
-    fn bounds(&self) -> [f32; 4] {
+    pub(super) fn bounds(&self) -> [f32; 4] {
         let w = self.rect.size.w as f32 * 0.5;
         let h = self.rect.size.h as f32 * 0.5;
         [self.rect.loc.x as f32 + w, self.rect.loc.y as f32 + h, w, h]
     }
 
+    pub(super) fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    // The rectangular clip has already been applied. Only elements reaching
+    // a corner need a mask, expressed relative to their own draw destination.
+    pub(super) fn corner_clip(rect: Area, radius: f32, visible: Area, dst: Area) -> Option<Self> {
+        if radius <= 0. {
+            return None;
+        }
+        let mut shape = Self::new(rect, radius);
+        let inset = shape.radius.ceil() as i32;
+        let near = visible.loc - rect.loc;
+        let far = rect.size - visible.size;
+        if (near.x >= inset && far.w - near.x >= inset)
+            || (near.y >= inset && far.h - near.y >= inset)
+        {
+            return None;
+        }
+        shape.rect.loc -= dst.loc;
+        Some(shape)
+    }
+
+    pub(super) fn hash(&self, key: &mut impl Hasher) {
+        self.bounds().map(f32::to_bits).hash(key);
+        self.radius.to_bits().hash(key);
+    }
+
     // Three non-overlapping strips exclude every potentially translucent corner.
-    fn opaque_strips(&self) -> impl Iterator<Item = Area> {
+    pub(super) fn opaque_strips(&self) -> impl Iterator<Item = Area> {
         let Area { loc, size } = self.rect;
         let inset = self.radius.ceil() as i32;
         let edge = inset.min(size.h / 2);
@@ -142,6 +171,26 @@ pub(crate) struct RoundedSurface {
 }
 
 impl RoundedSurface {
+    fn clip(&self) -> Area {
+        let mut rect = self.shape.rect;
+        rect.loc += self.surface.geometry(self.scale).loc;
+        rect
+    }
+
+    pub(super) fn background_sample(&self) -> (&WaylandSurfaceTexture<GlesRenderer>, Area, f32) {
+        (self.surface.texture(), self.clip(), self.shape.radius)
+    }
+
+    pub(super) fn capture_mask(&self) -> (Id, Area) {
+        // The same surface can have several copies. Namespacing replaces
+        // the previous namespace, so include the projected identity here.
+        let mut key = DefaultHasher::new();
+        self.id.hash(&mut key);
+        2u8.hash(&mut key);
+        let area = self.geometry(self.scale).intersection(self.clip()).unwrap();
+        (self.id.namespaced(key.finish() as usize), area)
+    }
+
     // All subsurfaces in a tree share the same output-relative physical clip.
     // Store it relative to each element so relocating the draw target is safe.
     pub(super) fn new(
@@ -151,6 +200,7 @@ impl RoundedSurface {
         radius: f32,
         scale: f64,
         band: Option<Area>,
+        workspace: Option<crate::layout::WorkspaceId>,
     ) -> Self {
         // Smithay otherwise sizes the surface at the output scale again when
         // querying geometry, damage and opaque regions after tree traversal.
@@ -167,7 +217,13 @@ impl RoundedSurface {
         let shape = Shape::new(clip, radius);
         let bounds = |r: Area| [r.loc.x, r.loc.y, r.size.w, r.size.h];
         let mut key = DefaultHasher::new();
-        (bounds(clip), shape.radius.to_bits(), band.map(bounds)).hash(&mut key);
+        (
+            workspace,
+            bounds(clip),
+            shape.radius.to_bits(),
+            band.map(bounds),
+        )
+            .hash(&mut key);
         Self {
             id: surface.id().namespaced(key.finish() as usize),
             surface,
@@ -204,7 +260,24 @@ impl Element for RoundedSurface {
         _scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        super::surface::surface_damage(&self.surface, self.scale, commit)
+        let damage = super::surface::surface_damage(&self.surface, self.scale, commit);
+        if damage.is_empty() {
+            return damage;
+        }
+        let clip = match self.band {
+            Some(band) => self.shape.rect.intersection(band),
+            None => Some(self.shape.rect),
+        };
+        let Some(clip) = clip else {
+            return DamageSet::default();
+        };
+        if clip.contains_rect(Area::from_size(self.geometry(self.scale).size)) {
+            return damage;
+        }
+        damage
+            .into_iter()
+            .filter_map(|r| r.intersection(clip))
+            .collect()
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -252,7 +325,45 @@ impl RenderElement<GlesRenderer> for RoundedSurface {
         } else {
             damage
         };
-        match self.surface.texture() {
+        // Interior copies still need their projected identity and scale, but
+        // not a mask shader. Cropped textures require its sample clamp.
+        let local = Area::from_size(dst.size);
+        if self.shape.rect.contains_rect(local)
+            && Shape::corner_clip(self.shape.rect, self.shape.radius, local, local).is_none()
+            && let WaylandSurfaceTexture::Texture(texture) = self.surface.texture()
+            && super::surface::full_source(src, texture.size())
+        {
+            return self
+                .surface
+                .draw(frame, src, dst, damage, opaque_regions, None);
+        }
+        self.shape.draw_surface(
+            frame,
+            self.surface.texture(),
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            self.transform(),
+            self.alpha(),
+        )
+    }
+}
+
+impl Shape {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_surface(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        texture: &WaylandSurfaceTexture<GlesRenderer>,
+        src: Source,
+        dst: Area,
+        damage: &[Area],
+        opaque_regions: &[Area],
+        transform: Transform,
+        alpha: f32,
+    ) -> Result<(), GlesError> {
+        match texture {
             WaylandSurfaceTexture::Texture(texture) => {
                 let bounds = sample_bounds(src, texture.size(), texture.is_y_inverted());
                 let program = shaders(frame).texture.clone();
@@ -262,19 +373,18 @@ impl RenderElement<GlesRenderer> for RoundedSurface {
                     dst,
                     damage,
                     opaque_regions,
-                    self.transform(),
-                    self.alpha(),
+                    transform,
+                    alpha,
                     Some(&program),
                     &[
-                        Uniform::new("shape", self.shape.bounds()),
-                        Uniform::new("radius", self.shape.radius),
+                        Uniform::new("shape", self.bounds()),
+                        Uniform::new("radius", self.radius),
                         Uniform::new("bounds", bounds),
                     ],
                 )
             }
             WaylandSurfaceTexture::SolidColor(color) => {
-                self.shape
-                    .draw_solid(frame, dst, damage, &Fill::solid(*color * self.alpha()), 0.0)
+                self.draw_solid(frame, dst, damage, &Fill::solid(*color * alpha), 0.0)
             }
         }
     }
@@ -411,18 +521,6 @@ pub(crate) struct Border {
 }
 
 impl Border {
-    pub(super) fn filled(id: &Id, rect: Area, paint: Paint) -> Option<Self> {
-        Self::new(
-            id,
-            rect,
-            rect,
-            None,
-            0.,
-            super::Stroke { width: 0., paint },
-            1.,
-        )
-    }
-
     pub(super) fn new(
         id: &Id,
         rect: Area,
@@ -441,6 +539,8 @@ impl Border {
         // Smithay tracks destination geometry. Identify the remaining local
         // shader inputs, not the scene epoch or the client's buffer commits.
         let mut key = DefaultHasher::new();
+        // Smithay replaces rather than nests namespaces. Preserve the workspace.
+        id.hash(&mut key);
         shape.bounds().map(f32::to_bits).hash(&mut key);
         [shape.radius, stroke.width]
             .map(f32::to_bits)

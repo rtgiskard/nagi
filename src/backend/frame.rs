@@ -24,31 +24,31 @@ impl Nagi {
 
 pub(super) struct WinitFrame {
     damage: OutputDamageTracker,
+    capture_scratch: crate::render::capture::Scratch,
     elements: Vec<crate::render::FrameElement>,
     blur_scratch: Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
-    invalidated: bool,
+    // A skipped draw keeps the same back buffer, even if importing a
+    // client texture made the context surfaceless. Resize forces age zero.
+    pending_age: Option<usize>,
 }
 
 impl WinitFrame {
     pub(super) fn new(output: &Output) -> Self {
         Self {
             damage: OutputDamageTracker::from_output(output),
-            invalidated: true,
+            pending_age: Some(0),
             elements: Vec::new(),
             blur_scratch: Vec::new(),
+            capture_scratch: Default::default(),
         }
     }
 
     pub(super) fn invalidate(&mut self) {
-        self.invalidated = true;
+        self.pending_age = Some(0);
     }
 
     fn buffer_age(&mut self, query: impl FnOnce() -> Option<usize>) -> usize {
-        if std::mem::take(&mut self.invalidated) {
-            0
-        } else {
-            query().unwrap_or(0)
-        }
+        self.pending_age.take().or_else(query).unwrap_or(0)
     }
 
     pub(super) fn draw(&mut self, state: &mut Nagi, output: &Output) -> crate::Result<()> {
@@ -72,7 +72,7 @@ impl WinitFrame {
         });
         let result = {
             let (renderer, mut framebuffer) = backend.bind()?;
-            crate::render::append_scene(
+            let (background, has_xray) = crate::render::append_scene(
                 output,
                 &mut state.scene,
                 renderer,
@@ -80,7 +80,6 @@ impl WinitFrame {
                 locked,
                 lock_surface,
             );
-            let background = crate::render::background(&state.scene, output);
             {
                 let mut batch = crate::render::capture::Batch::new(
                     output,
@@ -88,11 +87,13 @@ impl WinitFrame {
                     &self.elements,
                     0,
                     background,
+                    std::mem::take(&mut self.capture_scratch),
                 );
                 state.screencopy.draw(&mut batch);
                 state
                     .capture
                     .draw(&mut batch, &state.scene, |_, _, _| Ok(()));
+                self.capture_scratch = batch.finish();
             }
             #[cfg(feature = "benchmark")]
             let prepared = state.benchmark.as_ref().map(|_| Instant::now());
@@ -112,6 +113,7 @@ impl WinitFrame {
                     &mut self.elements,
                     &mut frame.states,
                     &mut self.blur_scratch,
+                    has_xray,
                 );
             } else {
                 self.elements.clear();
@@ -130,6 +132,7 @@ impl WinitFrame {
             }
             Some(submitted_at)
         } else {
+            self.pending_age = Some(age);
             None
         };
         state.finish_frame(started, output, &result.states, submitted_at);
@@ -151,10 +154,14 @@ mod tests {
     fn resize_repaints_once_before_reusing_back_buffers() {
         let mut frame = WinitFrame {
             damage: OutputDamageTracker::new((800, 600), 1.0, Transform::Normal),
-            invalidated: false,
+            pending_age: None,
             elements: Vec::new(),
             blur_scratch: Vec::new(),
+            capture_scratch: Default::default(),
         };
+        frame.pending_age = Some(2);
+        assert_eq!(frame.buffer_age(|| None), 2);
+        frame.pending_age = Some(2);
         frame.invalidate();
         frame.invalidate();
         assert_eq!(frame.buffer_age(|| panic!("query would latch old size")), 0);

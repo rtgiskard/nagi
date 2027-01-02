@@ -70,8 +70,16 @@ impl Mask {
     }
 
     // A commit that changes only the region need not have any buffer damage.
-    pub(super) fn commit(&self, scale: f64, policy: BackgroundEffect) -> CommitCounter {
+    pub(super) fn commit(
+        &self,
+        scale: f64,
+        policy: BackgroundEffect,
+        clip: Option<&super::Shape>,
+    ) -> CommitCounter {
         let mut key = DefaultHasher::new();
+        if let Some(clip) = clip {
+            clip.hash(&mut key);
+        }
         scale.to_bits().hash(&mut key);
         policy.xray.hash(&mut key);
         policy.saturation.to_bits().hash(&mut key);

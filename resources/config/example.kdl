@@ -77,6 +77,7 @@ layout {
 
 overview {
     // zoom 0.7
+    // corner-radius 16
     // Omit selection to follow each window's active focus-ring paint.
     // selection { gradient from="#8000ffce" to="#40ff00ce" angle=48; }
 }

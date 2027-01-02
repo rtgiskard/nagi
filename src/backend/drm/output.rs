@@ -781,7 +781,7 @@ impl OutputSlot {
             )?;
         }
         let cursor_count = self.elements.len();
-        render::append_scene(
+        let (background, has_xray) = render::append_scene(
             output,
             scene,
             renderer,
@@ -790,7 +790,6 @@ impl OutputSlot {
             lock_surface,
         );
         let prepared = stats.as_deref_mut().map(Stats::prepared);
-        let background = render::background(scene, output);
         let captures = {
             let mut batch = render::capture::Batch::new(
                 output,
@@ -798,8 +797,9 @@ impl OutputSlot {
                 &self.elements,
                 cursor_count,
                 background,
+                std::mem::take(&mut self.capture_scratch),
             );
-            screencopy.draw(&mut batch)
+            let count = screencopy.draw(&mut batch)
                 + capture.draw(&mut batch, scene, |id, renderer, elements| {
                     if active
                         && !defer
@@ -808,7 +808,9 @@ impl OutputSlot {
                         cursor.prepare(renderer, location, scene.scale(), elements)?;
                     }
                     Ok(())
-                })
+                });
+            self.capture_scratch = batch.finish();
+            count
         };
         if captures > 0
             && let (Some(s), Some(prepared)) = (stats.as_deref_mut(), prepared)
@@ -854,7 +856,12 @@ impl OutputSlot {
             scanout.compositor.reset_buffers();
             scanout.retire_blank = true;
         }
-        render::finish_elements(&mut self.elements, &mut states, &mut self.blur_scratch);
+        render::finish_elements(
+            &mut self.elements,
+            &mut states,
+            &mut self.blur_scratch,
+            has_xray,
+        );
 
         // Consume one-shot feedback only for the final plane configuration.
         let image = if !active || defer {
