@@ -72,7 +72,7 @@ that bus and do not reconfigure an already running portal.
 With a systemd user manager, `nagi --session` requests `nagi-session.target`
 after a successful environment import. This pulls in `graphical-session-pre.target`,
 `graphical-session.target` and `xdg-desktop-autostart.target`. Avoid listing
-applications already launched by XDG Autostart in `startup`.
+applications already launched by XDG Autostart in `session.spawn`.
 
 Startup programs do not wait for individual
 services to become ready. If the import or target request fails, nagi still
@@ -81,7 +81,7 @@ runs the configured programs. Plain `nagi` does not manage systemd targets.
 To run a user service only with nagi, set `PartOf=nagi-session.target` in
 its `[Unit]` section and `WantedBy=nagi-session.target` in `[Install]`, then
 enable the service with `systemctl --user enable SERVICE`. Do not also launch
-it from `startup`. On exit nagi stops its own target, not the shared graphical
+it from `session.spawn`. On exit nagi stops its own target, not the shared graphical
 target. It waits up to one second for `systemctl`; slow services can finish
 stopping after nagi exits. Use one graphical login per user manager; the
 target and activation environment are not per display.

@@ -416,8 +416,8 @@ Status: invariant.
 
 The link:12_configuration.adoc[configuration reference] describes the
 accepted KDL v2 blocks. Group settings by what the user controls, not by the
-module that happens to implement them. For example, `startup` owns the input
-method command, while `input` owns the keyboard layout.
+module that happens to implement them. For example, `session` owns the input
+method command, while `hardware.input` owns the keyboard layout.
 
 Use niri's device capabilities as the reference, not its file syntax. `input`
 owns seat-wide keyboard and XKB settings, device-class settings and absolute

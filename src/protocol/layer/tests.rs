@@ -82,9 +82,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
 fn only_committed_layer_changes_affect_capture_and_backdrop_input() {
     let (mut server, mut peer, _) = Server::new();
     server.nagi.scene.layer_rules = crate::config::Config::for_test(
-        r#"layers {
+        r#"rules { layer {
             rule { match layer=background namespace="^wall$"; place-within-backdrop; block-out-from "capture"; }
-        }"#,
+        } }"#,
     ).layers;
     let q = peer.queue.handle();
     let surface = peer
@@ -131,9 +131,9 @@ fn only_committed_layer_changes_affect_capture_and_backdrop_input() {
 
 fn launcher(server: &mut Server, peer: &mut Peer) -> (wl_surface::WlSurface, ZwlrLayerSurfaceV1) {
     server.nagi.scene.layer_rules = crate::config::Config::for_test(
-        r#"layers {
+        r#"rules { layer {
             rule { match namespace="^launcher$"; focus-on-type-in-overview; }
-        }"#,
+        } }"#,
     )
     .layers;
     peer.bind::<wl_seat::WlSeat>()
@@ -261,7 +261,8 @@ fn launcher_inherits_and_releases_shift_held_before_mapping() {
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     server.nagi.scene.layer_rules =
-        crate::config::Config::for_test("layers { rule { focus-on-type-in-overview; } }").layers;
+        crate::config::Config::for_test("rules { layer { rule { focus-on-type-in-overview; } } }")
+            .layers;
     assert!(server.nagi.set_overview(Some(true)));
     key(&mut server, 42, KeyState::Pressed);
     app.on_demand(&mut server, Layer::Top, "launcher");
@@ -720,7 +721,7 @@ fn panel_reserves_and_receives_hits_only_on_its_output() {
         scene.hit((300., 32.).into()).and_then(|hit| hit.target),
         Some(Target::Layer(_))
     ));
-    let rules = crate::config::Config::for_test("layers { rule { opacity 0; } }").layers;
+    let rules = crate::config::Config::for_test("rules { layer { rule { opacity 0; } } }").layers;
     let change = scene.layers.reload_for(&other, false, &rules);
     assert!(change.redraw && !change.pointer && !change.keyboard);
     assert!(!scene.surface_visible_on(&root, |_| true));

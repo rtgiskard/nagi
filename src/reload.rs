@@ -218,7 +218,7 @@ mod tests {
         assert!(state.resizing());
         let preferences = || {
             config::Config::for_test(
-                "layout { animation-duration-ms 0; preset-column-widths 300 500; }",
+                "desktop { layout { animation-duration-ms 0; preset-column-widths 300 500; } }",
             )
         };
         let initial = state.scene.layout.active_width().unwrap();
@@ -249,7 +249,7 @@ mod tests {
         let (mut server, mut app, _) = Server::new();
         let rules = |namespace: &str| {
             config::Config::for_test(&format!(
-                r#"layers {{ rule {{ match namespace="{namespace}"; focus-on-type-in-overview; }} }}"#
+                r#"rules {{ layer {{ rule {{ match namespace="{namespace}"; focus-on-type-in-overview; }} }} }}"#
             ))
         };
         apply_config(&mut server.nagi, rules("^first$")).unwrap();
@@ -290,7 +290,7 @@ mod tests {
         ));
 
         let config = config::Config::for_test(
-            "windows {\n            rule { opacity 0.5; }\n            rule { match floating=#true; opacity 0.75; }\n        }",
+            "rules { window {\n            rule { opacity 0.5; }\n            rule { match floating=#true; opacity 0.75; }\n        } }",
         );
         apply_config(&mut server.nagi, config).unwrap();
 

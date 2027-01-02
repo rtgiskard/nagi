@@ -185,51 +185,37 @@ fn floating_preference(item: Setting<'_>) -> Result<FloatingPreference> {
     }
 }
 
+impl super::decode::Group for Windows {
+    fn set(&mut self, _: &mut Decoder, item: Setting<'_>) -> Result<()> {
+        match item.name() {
+            "prefer-no-csd" => self.prefer_no_csd = item.switch()?,
+            "open-floating" => self.open_floating = floating_preference(item)?,
+            _ => return Err(item.unknown()),
+        }
+        Ok(())
+    }
+}
+
 impl Windows {
     pub(super) fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         let nodes = setting.group()?;
         if nodes.is_empty() {
-            return Err(setting.invalid("`windows` expects a window setting or a `rule`"));
+            return Err(setting.invalid("`window` expects a `rule`"));
         }
-        let mut prefer_no_csd = None;
-        let mut open_floating = None;
-        self.rules
-            .reserve(nodes.iter().filter(|n| n.name().value() == "rule").count());
+        self.rules.reserve(nodes.len());
         decoder.visit_repeated(nodes, |decoder, item| {
-            match item.name() {
-                "rule" => {
-                    let rule = Rule::decode(decoder, item)?;
-                    self.has_opening |= rule.has_opening;
-                    if rule.has_style {
-                        for selector in rule.matches.iter().chain(&rule.excludes) {
-                            self.style_by_title |= selector.title.is_some();
-                            self.style_by_app_id |= selector.app_id.is_some();
-                        }
-                    }
-                    self.rules.push(rule);
-                }
-                "prefer-no-csd" => {
-                    if let Some(first) = prefer_no_csd.replace(item.span()) {
-                        return Err(duplicate(
-                            first,
-                            item.span(),
-                            "duplicate setting `prefer-no-csd`".into(),
-                        ));
-                    }
-                    self.prefer_no_csd = item.switch()?;
-                }
-                "open-floating" => {
-                    if let Some(first) = open_floating.replace(item.span()) {
-                        return Err(duplicate(
-                            first,
-                            item.span(),
-                            "duplicate setting `open-floating`".into(),
-                        ));
-                    }
-                    self.open_floating = floating_preference(item)?;
-                }
-                _ => return Err(item.unknown()),
+            if item.name() != "rule" {
+                return Err(item.unknown());
             }
+            let rule = Rule::decode(decoder, item)?;
+            self.has_opening |= rule.has_opening;
+            if rule.has_style {
+                for selector in rule.matches.iter().chain(&rule.excludes) {
+                    self.style_by_title |= selector.title.is_some();
+                    self.style_by_app_id |= selector.app_id.is_some();
+                }
+            }
+            self.rules.push(rule);
             Ok(())
         });
         Ok(())
@@ -412,22 +398,13 @@ impl Rule {
     fn decode(decoder: &mut Decoder, setting: Setting<'_>) -> Result<Self> {
         let mut rule = Self::default();
         let nodes = setting.group()?;
-        let mut properties = Vec::new();
-        decoder.visit_repeated(nodes, |decoder, item| {
+        decoder.visit_except(nodes, &["match", "exclude"], |decoder, item| {
             match item.name() {
                 "match" => return add_selector(item, &mut rule.matches),
                 "exclude" => return add_selector(item, &mut rule.excludes),
                 "open" => rule.has_opening = true,
                 _ => rule.has_style = true,
             }
-            if let Some((_, first)) = properties.iter().find(|(name, _)| *name == item.name()) {
-                return Err(duplicate(
-                    *first,
-                    item.span(),
-                    format!("duplicate setting `{}`", item.name()),
-                ));
-            }
-            properties.push((item.name(), item.span()));
             match item.name() {
                 "opacity" => rule.opacity = Some(item.number(0.0..=1.0)? as f32),
                 "corner-radius" => rule.corner_radius = Some(item.number(0.0..=1000.0)? as f32),
@@ -439,7 +416,7 @@ impl Rule {
             }
             Ok(())
         });
-        if properties.is_empty() {
+        if !rule.has_opening && !rule.has_style {
             return Err(setting.invalid("`rule` requires a window property"));
         }
         if rule.has_opening
@@ -670,16 +647,16 @@ mod tests {
 
     #[test]
     fn metadata_dependency_flags_follow_selector_fields() {
-        let empty = Config::parse("windows { prefer-no-csd; }".into())
+        let empty = Config::parse("desktop { windows { prefer-no-csd; } }".into())
             .unwrap()
             .windows;
         assert!(!empty.depends_on_title());
         assert!(!empty.depends_on_app_id());
 
         let opening = Config::for_test(
-            r#"windows {
+            r#"rules { window {
             rule { match title=terminal; exclude app-id=launcher; open { width 320; } }
-        }"#,
+        } }"#,
         )
         .windows;
         assert!(!opening.depends_on_title());
@@ -695,12 +672,12 @@ mod tests {
         );
 
         let windows = Config::parse(
-            r#"windows {
+            r#"rules { window {
                 rule { match title=terminal; opacity 0; }
                 rule { exclude app-id=launcher; open { height 240; }; opacity 0.5; }
                 rule { match tag=overlay; opacity 0.25; }
-            }"#
-            .into(),
+            } }"#
+                .into(),
         )
         .unwrap()
         .windows;
@@ -724,7 +701,7 @@ mod tests {
     #[test]
     fn last_matching_rule_wins_unless_excluded() {
         let windows = Config::parse(
-            r#"windows {
+            r#"rules { window {
                 rule { opacity 1; }
                 rule { exclude tag=opaque; opacity 0; }
                 rule {
@@ -735,8 +712,8 @@ mod tests {
                     opacity 0.12
                 }
                 rule { match tag=override; opacity 1; }
-            }"#
-            .into(),
+            } }"#
+                .into(),
         )
         .unwrap()
         .windows;
@@ -761,7 +738,7 @@ mod tests {
     #[test]
     fn selector_properties_are_conjunctive_and_excludes_veto_alternatives() {
         let windows = Config::parse(
-            r#"windows {
+            r#"rules { window {
                 rule { match tiled=#true; opacity 0.8; }
                 rule {
                     match app-id="^firefox$" title="Picture|Video" floating=#true tag=soft
@@ -769,8 +746,8 @@ mod tests {
                     exclude title="Private" tiled=#false
                     opacity 0.5
                 }
-            }"#
-            .into(),
+            } }"#
+                .into(),
         )
         .unwrap()
         .windows;
@@ -808,7 +785,7 @@ mod tests {
     #[test]
     fn missing_metadata_is_not_an_empty_string() {
         let windows = Config::parse(
-            r#"windows { rule { match app-id=".*" title="^$"; opacity 0; } }"#.into(),
+            r#"rules { window { rule { match app-id=".*" title="^$"; opacity 0; } } }"#.into(),
         )
         .unwrap()
         .windows;
@@ -828,7 +805,7 @@ mod tests {
 
     #[test]
     fn decoration_preference_does_not_require_a_rule() {
-        let windows = Config::parse("windows { prefer-no-csd; }".into())
+        let windows = Config::parse("desktop { windows { prefer-no-csd; } }".into())
             .unwrap()
             .windows;
         assert!(windows.prefer_no_csd);
@@ -838,15 +815,15 @@ mod tests {
     #[test]
     fn later_matching_rules_override_only_their_explicit_properties() {
         let windows = Config::parse(
-            r#"windows {
-                prefer-no-csd
+            r#"desktop { windows { prefer-no-csd; } }
+            rules { window {
                 rule { opacity 0.5; corner-radius 4.5; clip-to-geometry; }
                 rule { match tag=unclip; clip-to-geometry #false; }
                 rule { match floating=#true; corner-radius 8; border { on; } }
                 rule { match tag=clear; corner-radius 0; border { off; } }
                 rule { match tag=soft; opacity 0.12; }
-            }"#
-            .into(),
+            } }"#
+                .into(),
         )
         .unwrap()
         .windows;
@@ -897,10 +874,11 @@ mod tests {
 
     #[test]
     fn border_toggle_preserves_the_original_style_and_leaves_focus_ring_off() {
-        let windows =
-            Config::parse("windows { rule { match floating=#true; border { on; } } }".into())
-                .unwrap()
-                .windows;
+        let windows = Config::parse(
+            "rules { window { rule { match floating=#true; border { on; } } } }".into(),
+        )
+        .unwrap()
+        .windows;
         let tiled = windows.policy(WindowMatch::default());
         assert!(!tiled.border.enabled && !tiled.focus_ring.enabled);
         let floating = windows.policy(WindowMatch {
@@ -916,7 +894,7 @@ mod tests {
     #[test]
     fn decoration_overrides_preserve_other_fields_even_across_toggles() {
         let windows = Config::parse(
-            r##"windows {
+            r##"rules { window {
                 rule {
                     border { on; width 3; color "#00ff0080"; }
                     focus-ring {
@@ -933,8 +911,8 @@ mod tests {
                     focus-ring { off; active-color "#0000FF"; }
                 }
                 rule { match tag=highlight; focus-ring { on; } }
-            }"##
-            .into(),
+            } }"##
+                .into(),
         )
         .unwrap()
         .windows;
@@ -997,7 +975,7 @@ mod tests {
     #[test]
     fn shadow_overrides_preserve_style_and_offset_across_toggles() {
         let windows = Config::parse(
-            r##"windows {
+            r##"rules { window {
                 rule { shadow { on; } }
                 rule {
                     match floating=#true
@@ -1009,8 +987,8 @@ mod tests {
                     border { width 0; }
                     focus-ring { width 0; }
                 }
-            }"##
-            .into(),
+            } }"##
+                .into(),
         )
         .unwrap()
         .windows;
@@ -1075,7 +1053,7 @@ mod tests {
         let tag = "é".repeat(64);
         let config = |tag: &str| {
             Config::parse(format!(
-                r#"windows {{ rule {{ match tag="{tag}"; opacity 0; }} }}"#
+                r#"rules {{ window {{ rule {{ match tag="{tag}"; opacity 0; }} }} }}"#
             ))
         };
         assert!(config(&format!("{tag}a")).is_err());
@@ -1102,7 +1080,8 @@ mod tests {
             ("focus-ring", "focus-ring { off; }"),
             ("shadow", "shadow { on; }"),
         ] {
-            let source = format!("windows {{ rule {{ {property}; match tag=a; {property}; }} }}");
+            let source =
+                format!("rules {{ window {{ rule {{ {property}; match tag=a; {property}; }} }} }}");
             let message = Config::parse(source).unwrap_err().render();
             assert!(
                 message.contains(&format!("duplicate setting `{name}`")),
@@ -1127,7 +1106,7 @@ mod tests {
             "shadow { offset x=0 y=4; offset x=1 y=2; }",
             r##"focus-ring { urgent-color "#112233"; urgent-color "#334455"; }"##,
         ] {
-            let source = format!("windows {{ rule {{ {body} }} }}");
+            let source = format!("rules {{ window {{ rule {{ {body} }} }} }}");
             let message = Config::parse(source).unwrap_err().render();
             assert!(message.contains("first definition"), "{message}");
             assert!(message.contains("conflicting definition"), "{message}");
@@ -1137,10 +1116,10 @@ mod tests {
     #[test]
     fn opening_settings_merge_in_rule_order() {
         let windows = Config::parse(
-            r#"windows {
+            r#"rules { window {
                 rule { match app-id="^term$"; open { floating #true; width 800; tags "one" "two"; workspace 2; } }
                 rule { match app-id="^term$"; open { height 600; floating #false; output "DP-1"; } }
-            }"#.into(),
+            } }"#.into(),
         )
         .unwrap()
         .windows;
@@ -1166,9 +1145,10 @@ mod tests {
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 
         let (mut server, mut peer, _) = Server::new();
-        server.nagi.scene.windows.rules =
-            Config::for_test(r#"windows { rule { match title=rounded; corner-radius 4; }; }"#)
-                .windows;
+        server.nagi.scene.windows.rules = Config::for_test(
+            r#"rules { window { rule { match title=rounded; corner-radius 4; }; } }"#,
+        )
+        .windows;
         let q = peer.queue.handle();
         let root = peer.bind::<WlCompositor>().create_surface(&q, ());
         let xdg = peer.bind::<XdgWmBase>().get_xdg_surface(&root, &q, ());
@@ -1204,10 +1184,10 @@ mod tests {
         use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
         let (mut server, mut peer, _) = Server::new();
         server.nagi.scene.windows.rules = Config::for_test(
-            r#"windows {
+            r#"rules { window {
             rule { match title=wide; open { width 350; }; opacity 0.5; }
             rule { match app-id=editor; exclude title=wide; opacity 0.75; }
-        }"#,
+        } }"#,
         )
         .windows;
         let q = peer.queue.handle();
@@ -1261,7 +1241,7 @@ mod tests {
         use crate::{layout::Resize, protocol::test_support::Server};
         let (mut server, mut app, _) = Server::new();
         server.nagi.scene.windows.rules =
-            Config::parse("windows { rule { open { width 310; } } }".into())
+            Config::parse("rules { window { rule { open { width 310; } } } }".into())
                 .unwrap()
                 .windows;
         let surface = app.editor(&mut server);
@@ -1363,7 +1343,11 @@ mod tests {
             r#"rule { opacity 1; exclude tag="a "; }"#,
             r#"rule { opacity 1; match tag="a\tb"; }"#,
         ] {
-            let source = format!("windows {{ {body} }}");
+            let source = if body.starts_with("prefer-no-csd") || body.starts_with("open-floating") {
+                format!("desktop {{ windows {{ {body} }} }}")
+            } else {
+                format!("rules {{ window {{ {body} }} }}")
+            };
             assert!(Config::parse(source).is_err(), "{body}");
         }
     }

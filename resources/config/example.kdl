@@ -1,136 +1,287 @@
-// Copy to ~/.config/nagi/config.kdl and adjust the machine-specific blocks.
-// No startup programs or display names are required.
+// Copy to ~/.config/nagi/config.kdl. Uncomment machine-specific settings after
+// checking installed programs, keymaps and connectors with nagi msg query outputs.
+session {
+    // Variables inherited by input-method, spawn, --command and keybinds.
+    environment {
+        // LANG "zh_CN.UTF-8"
+        // LC_MESSAGES "zh_CN.UTF-8"
 
-// Applications launched by nagi inherit its environment. Uncomment entries
-// to override individual values. Strings are literal, without shell expansion.
-environment {
-    // Locale
-    // LANG "zh_CN.UTF-8"
-    // LC_MESSAGES "zh_CN.UTF-8"
+        // QT_IM_MODULES "wayland;fcitx"
+        // GDK_BACKEND "wayland,x11,*"
+        // QT_QPA_PLATFORM "wayland;xcb"
+    }
 
-    // Fcitx5. Leave GTK_IM_MODULE unset for native Wayland text input.
-    // XMODIFIERS "@im=fcitx"
-    // GTK_IM_MODULE "fcitx"
-    // QT_IM_MODULE "fcitx"
-    // QT_IM_MODULES "wayland;fcitx"
-    // GLFW_IM_MODULE "fcitx"
+    // auto | on | off
+    xwayland auto
 
-    // GTK and Qt: prefer Wayland with an X11 fallback.
-    // GDK_BACKEND "wayland,x11,*"
-    // QT_QPA_PLATFORM "wayland;xcb"
-    // QT_WAYLAND_DISABLE_WINDOWDECORATION "1"
+    // One supervised input method.
+    // input-method "fcitx5" "-D"
 
-    // Firefox: Wayland and X11 input options
-    // MOZ_ENABLE_WAYLAND "1"
-    // MOZ_USE_XINPUT2 "1"
+    // Repeated session-start programs.
+    // spawn "swaybg" "-c" "#243446"
+    // spawn "foot" "--title" "nagi terminal"
 }
 
-// Add startup programs only after checking their names and arguments:
-// startup {
-//     spawn "foot" "--title" "nagi terminal"
-// }
+hardware {
+    input {
+        keyboard {
+            // xkb {
+                // rules "evdev"
+                // model "pc105"
+                // layout "us,de"
+                // variant ""
+                // options "grp:alt_shift_toggle"
+            // }
 
-// X11 compatibility is enabled automatically when the build and dependencies
-// are available. Use one of these mutually exclusive overrides if needed:
-// xwayland { off; } // Disable X11 compatibility for this session.
-// xwayland { on; }  // Require the feature and warn when dependencies are absent.
+            repeat-delay 280
+            repeat-rate 70
+        }
 
-// Output rules are hardware-specific. Add them only when needed:
-// outputs {
-//     output eDP-1 { scale 2; }
-//     output DP-1 {
-//         mode "2560x1440@144"
-//         scale 1.25
-//         position x=0 y=0
-//     }
-// }
+        // mouse {
+            // off #false
+            // left-handed #false
+            // natural-scroll
+            // middle-emulation #false
+            // accel-speed -0.2
+            // accel-profile flat
+            // scroll-factor 1.4
+            // scroll-method two-finger
+            // scroll-button 274
+            // scroll-button-lock #false
+        // }
 
-input {
-    keyboard {
-        repeat-delay 280
-        repeat-rate 70
+        // trackball {
+            // left-handed #false
+            // natural-scroll
+            // accel-speed 0
+            // accel-profile adaptive
+            // scroll-factor 1
+            // scroll-method two-finger
+        // }
+
+        // trackpoint {
+            // left-handed #false
+            // natural-scroll #false
+            // accel-speed 0
+            // accel-profile adaptive
+            // scroll-factor 1
+            // scroll-method two-finger
+        // }
+
+        // touchpad {
+            // off #false
+            // left-handed #false
+            // tap
+            // drag #false
+            // drag-lock #false
+            // natural-scroll
+            // dwt
+            // disabled-on-external-mouse #false
+            // middle-emulation #false
+            // accel-speed 0
+            // accel-profile adaptive
+            // scroll-factor 1
+            // scroll-method two-finger
+            // tap-button-map left-right-middle
+            // click-method clickfinger
+        // }
+
+        // touch {
+            // off #false
+            // calibration-matrix 1 0 0 0 1 0
+            // map-to-output "eDP-1"
+        // }
+
+        // tablet {
+            // off #false
+            // left-handed #false
+            // calibration-matrix 1 0 0 0 1 0
+            // map-to-output "eDP-1"
+        // }
+    }
+
+    outputs {
+        // output "DP-1" {
+            // mode "2560x1440@144"
+            // scale 1.25
+            // transform normal
+            // position x=0 y=0
+            // variable-refresh-rate
+        // }
+
+        // output "eDP-1" {
+            // scale 2
+        // }
+
+        // output "HDMI-A-1" {
+            // off
+        // }
+    }
+
+    drm {
+        // auto | software | hardware
+        cursor auto
     }
 }
 
-cursor {
-    size 24
-}
-
-workspaces {
-    // empty-above-first #false
-}
-
-layout {
-    gaps 2
-    struts top=2 bottom=4 left=8 right=8
-    center-focused-column never
-    animation-duration-ms 416
-    animation-curve "spring"
-    default-column-display normal
-    default-column-width "40%"
-    preset-column-widths "28%" "40%" "50%" "70%" "100%"
-    preset-window-heights "28%" "50%" "70%" "100%"
-    // insert-hint {
-    //     gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
-    // }
-}
-
-overview {
-    // zoom 0.7
-    // corner-radius 16
-    // Omit selection to follow each window's active focus-ring paint.
-    // selection { gradient from="#8000ffce" to="#40ff00ce" angle=48; }
-}
-
-windows {
-    prefer-no-csd
-    open-floating auto
-
-    // Default paints. Uncomment to customize without changing which effects
-    // are enabled.
-    // rule {
-    //     border {
-    //         active-gradient from="#8000ffce" to="#40ff00ce" angle=48
-    //         inactive-color "#404040ac"
-    //     }
-    //     focus-ring {
-    //         active-gradient from="#8000ffce" to="#40ff00ce" angle=48
-    //         inactive-color "#404040ac"
-    //         urgent-color "#ff5c52"
-    //     }
-    //     shadow { color "#00000077"; }
-    // }
-
-    // Mod+H toggles this tag.
-    rule {
-        match tag="transparent"
-        opacity 0.12
+desktop {
+    cursor {
+        size 24
+        // theme "Breeze"
     }
 
-    // Example: round and clip a selected application.
-    // rule {
-    //     match app-id="^firefox$"
-    //     corner-radius 8
-    //     clip-to-geometry
-    // }
+    workspaces {
+        empty-above-first #true
+    }
 
-    // Example: style floating windows.
-    // rule {
-    //     match floating=#true
-    //     border {
-    //         on
-    //         width 4
-    //         active-gradient from="#ff7043ff" to="#00bcd480" angle=90
-    //         inactive-color "#404040ac"
-    //     }
-    //     shadow {
-    //         on
-    //         softness 24
-    //         spread 0
-    //         offset x=0 y=6
-    //         color "#00000080"
-    //     }
-    // }
+    layout {
+        gaps 2
+        struts top=2 bottom=4 left=8 right=8
+
+        center-focused-column never
+        always-center-single-column #false
+
+        animation-duration-ms 416
+        animation-curve spring
+
+        default-column-display normal
+        default-column-width "40%"
+        preset-column-widths "28%" "40%" "50%" "70%" "100%"
+        preset-window-heights "28%" "50%" "70%" "100%"
+
+        insert-hint {
+            gradient {
+                from "#8000ff40"
+                to "#40ff0040"
+                angle 28
+                relative-to workspace-view
+            }
+        }
+    }
+
+    overview {
+        zoom 0.7
+        corner-radius 16
+
+        selection {
+            gradient {
+                from "#8000ffce"
+                to "#40ff00ce"
+                angle 48
+            }
+        }
+    }
+
+    windows {
+        prefer-no-csd
+        open-floating auto
+    }
+}
+
+rules {
+    window {
+        rule {
+            match app-id="^firefox$"
+
+            // open {
+                // floating #false
+                // width 1280
+                // height 900
+                // workspace 2
+                // output "DP-1"
+                // tags "browser" "work"
+            // }
+
+            corner-radius 8
+            clip-to-geometry
+
+            border {
+                on
+                width 2
+                active-color "#8000ffce"
+                inactive-color "#404040ac"
+            }
+
+            focus-ring {
+                on
+                width 2
+                active-color "#40ff00ce"
+                urgent-color "#ff5c52"
+            }
+
+            shadow {
+                on
+                softness 24
+                spread 0
+                offset x=0 y=6
+                color "#00000080"
+            }
+        }
+
+        rule {
+            match tag="transparent"
+            opacity 0.12
+        }
+
+        rule {
+            match floating=#true
+            border {
+                on
+                width 4
+            }
+        }
+    }
+
+    layer {
+        rule {
+            match namespace="^waybar$" layer="top"
+            opacity 0.95
+
+            popups {
+                opacity 0.9
+                corner-radius 6
+
+                shadow {
+                    on
+                }
+            }
+        }
+
+        rule {
+            match namespace="^launcher$"
+
+            focus-on-type-in-overview
+
+            corner-radius 10
+
+            shadow {
+                on
+                softness 24
+                spread 4
+                offset x=0 y=6
+                color "#00000080"
+            }
+
+            background-effect {
+                blur
+                xray
+                noise 0.03
+                saturation 1.2
+            }
+        }
+
+        rule {
+            match namespace="^notifications$"
+            block-out-from capture
+        }
+
+        rule {
+            // Only the fixed background outside the workspace previews.
+            // Normal wallpaper clients should not match this rule.
+            match namespace="^overview-backdrop$"
+            place-within-backdrop
+        }
+    }
 }
 
 keybinds {

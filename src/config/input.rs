@@ -299,7 +299,7 @@ mod tests {
     use crate::config::Config;
 
     fn parse(source: &str) -> Result<Input, crate::config::decode::Diagnostics> {
-        Config::parse(format!("input {{ {source} }}")).map(|config| config.input)
+        Config::parse(format!("hardware {{ input {{ {source} }} }}")).map(|config| config.input)
     }
 
     #[test]

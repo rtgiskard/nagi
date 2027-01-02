@@ -44,6 +44,48 @@ pub(super) static DEFAULTS: std::sync::LazyLock<Defaults> = std::sync::LazyLock:
     }
 });
 
+#[derive(Default)]
+struct Gradient {
+    from: Option<WindowColor>,
+    to: Option<WindowColor>,
+    angle: Option<f64>,
+    relative: RelativeTo,
+}
+
+impl Gradient {
+    fn set(&mut self, key: &str, span: miette::SourceSpan, entry: &kdl::KdlEntry) -> Result<()> {
+        let color = || {
+            string(entry)?
+                .parse::<WindowColor>()
+                .map_err(|msg| error(entry.span(), msg))
+        };
+        match key {
+            "from" => self.from = Some(color()?),
+            "to" => self.to = Some(color()?),
+            "angle" => self.angle = Some(super::decode::number(entry)?),
+            "relative-to" => {
+                self.relative = match string(entry)? {
+                    "window" => RelativeTo::Window,
+                    "workspace-view" => RelativeTo::WorkspaceView,
+                    _ => return Err(error(entry.span(), "expected `window` or `workspace-view`")),
+                }
+            }
+            _ => return Err(error(span, "expected from, to, angle or relative-to")),
+        }
+        Ok(())
+    }
+
+    fn finish(self, setting: Setting<'_>) -> Result<Paint> {
+        let missing = |key: &str| error(setting.span(), format!("missing gradient `{key}`"));
+        Ok(Paint::linear(
+            self.from.ok_or_else(|| missing("from"))?,
+            self.to.ok_or_else(|| missing("to"))?,
+            self.angle.unwrap_or(180.),
+            self.relative,
+        ))
+    }
+}
+
 impl Paint {
     pub(crate) fn linear(
         from: WindowColor,
@@ -71,51 +113,21 @@ impl Paint {
     }
 
     pub(super) fn gradient(setting: Setting<'_>) -> Result<Self> {
-        let (mut from, mut to) = (None, None);
-        let mut angle = 180.;
-        let mut relative = RelativeTo::Window;
-        setting.properties(|key, span, entry| {
-            let color = || {
-                string(entry)?
-                    .parse::<WindowColor>()
-                    .map_err(|msg| error(entry.span(), msg))
-            };
-            match key {
-                "from" => from = Some(color()?),
-                "to" => to = Some(color()?),
-                "angle" => angle = super::decode::number(entry)?,
-                "relative-to" => {
-                    relative = match string(entry)? {
-                        "window" => RelativeTo::Window,
-                        "workspace-view" => RelativeTo::WorkspaceView,
-                        _ => {
-                            return Err(error(
-                                entry.span(),
-                                "expected `window` or `workspace-view`",
-                            ));
-                        }
-                    }
-                }
-                _ => return Err(error(span, "expected from, to, angle or relative-to")),
-            }
-            Ok(())
-        })?;
-        let missing =
-            |key: &str| error(setting.span(), format!("missing gradient property `{key}`"));
-        Ok(Self::linear(
-            from.ok_or_else(|| missing("from"))?,
-            to.ok_or_else(|| missing("to"))?,
-            angle,
-            relative,
-        ))
+        let mut gradient = Gradient::default();
+        setting.properties(|key, span, entry| gradient.set(key, span, entry))?;
+        gradient.finish(setting)
     }
 
     pub(super) fn block(decoder: &mut Decoder, setting: Setting<'_>) -> Result<Self> {
         let mut paint = None;
-        decoder.visit(setting.group()?, |_, item| match item.name() {
+        decoder.visit(setting.group()?, |decoder, item| match item.name() {
             "color" => Self::fallback(&mut paint, item),
             "gradient" => {
-                paint = Some(Self::gradient(item)?);
+                let mut gradient = Gradient::default();
+                decoder.visit(item.group()?, |_, field| {
+                    gradient.set(field.name(), field.span(), field.argument()?)
+                });
+                paint = Some(gradient.finish(item)?);
                 Ok(())
             }
             _ => Err(item.unknown()),
@@ -139,19 +151,28 @@ mod tests {
     #[test]
     fn specific_paints_override_shared_ones_and_later_rules_can_restore_solid() {
         let config = Config::parse(r##"
-            windows {
-                rule {
-                    border {
-                        active-gradient from="#ff000080" to="#00ff00" angle=-90.5 relative-to="workspace-view"
-                        active-color "#000000"
-                        color "#0000ff"
+            rules {
+                window {
+                    rule {
+                        border {
+                            active-gradient from="#ff000080" to="#00ff00" angle=-90.5 relative-to="workspace-view"
+                            active-color "#000000"
+                            color "#0000ff"
+                        }
+                        focus-ring { urgent-gradient from="#ff0000" to="#ff00ff"; }
                     }
-                    focus-ring { urgent-gradient from="#ff0000" to="#ff00ff"; }
+                    rule { match floating=#true; border { active-color "#ffffff"; } }
                 }
-                rule { match floating=#true; border { active-color "#ffffff"; } }
             }
-            layout { insert-hint { color "#000000"; gradient from="#ff0000" to="#ff00ff"; } }
-            overview { selection { color "#abcdef"; } }
+            desktop {
+                layout {
+                    insert-hint {
+                        color "#000000"
+                        gradient { from "#ff0000"; to "#ff00ff"; }
+                    }
+                }
+                overview { selection { color "#abcdef"; } }
+            }
         "##.into()).unwrap();
         let tiled = config.windows.policy(WindowMatch::default());
         let floating = config.windows.policy(WindowMatch {
@@ -185,17 +206,17 @@ mod tests {
     fn malformed_gradients_do_not_silently_fall_back_to_color() {
         for properties in [
             "",
-            "from=\"#123456\"",
-            "to=\"#123456\"",
-            "from=bad to=bad",
-            r##"from="#112233" to="#445566" angle=#nan"##,
-            r##"from="#112233" to="#445566" angle=#inf"##,
-            r##"from="#112233" to="#445566" angle=30 angle=60"##,
-            r##"from="#112233" to="#445566" relative-to="screen""##,
-            r##"from="#112233" to="#445566" typo=1"##,
+            "from \"#123456\"",
+            "to \"#123456\"",
+            "from bad; to bad",
+            r##"from "#112233"; to "#445566"; angle #nan"##,
+            r##"from "#112233"; to "#445566"; angle #inf"##,
+            r##"from "#112233"; to "#445566"; angle 30; angle 60"##,
+            r##"from "#112233"; to "#445566"; relative-to "screen""##,
+            r##"from "#112233"; to "#445566"; typo 1"##,
         ] {
             let text = format!(
-                r##"overview {{ selection {{ color "#ffffff"; gradient {properties}; }} }}"##
+                r##"desktop {{ overview {{ selection {{ color "#ffffff"; gradient {{ {properties}; }} }} }} }}"##
             );
             assert!(Config::parse(text).is_err(), "{properties}");
         }

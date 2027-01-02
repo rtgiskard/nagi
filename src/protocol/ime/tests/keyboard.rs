@@ -47,7 +47,7 @@ fn delayed_launcher_echo_does_not_type_or_authorize_input_in_the_editor() {
     app.editor(&mut server);
     let editor = server.nagi.keyboard_root_surface();
     server.nagi.scene.layer_rules =
-        Config::for_test("layers { rule { focus-on-type-in-overview; } }").layers;
+        Config::for_test("rules { layer { rule { focus-on-type-in-overview; } } }").layers;
     let _launcher = app.on_demand(&mut server, Layer::Top, "launcher");
     let (method, keyboard) = ime.input_method();
     let grab = method.grab_keyboard(&ime.queue.handle(), ());

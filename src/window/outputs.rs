@@ -395,7 +395,7 @@ mod tests {
         let (mut server, mut peer, _) = Server::new();
         let other = secondary(&mut server);
         server.nagi.scene.windows.rules = crate::config::Config::for_test(
-            r#"windows { rule { match app-id=editor; open { output "DP-2"; }; }; }"#,
+            r#"rules { window { rule { match app-id=editor; open { output "DP-2"; }; }; } }"#,
         )
         .windows;
         let q = peer.queue.handle();

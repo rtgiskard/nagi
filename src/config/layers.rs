@@ -2,7 +2,7 @@ use miette::Result;
 use smithay::wayland::shell::wlr_layer::Layer;
 
 use super::Pattern;
-use super::decode::{Decoder, Setting, duplicate, error, string};
+use super::decode::{Decoder, Setting, error, string};
 use super::windows::{Shadow, ShadowRule};
 
 #[derive(Debug, Default, PartialEq)]
@@ -67,7 +67,7 @@ impl Layers {
     pub(super) fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> Result<()> {
         let nodes = setting.group()?;
         if nodes.is_empty() {
-            return Err(setting.invalid("`layers` expects a `rule`"));
+            return Err(setting.invalid("`layer` expects a `rule`"));
         }
         self.rules.reserve(nodes.len());
         decoder.visit_repeated(nodes, |decoder, item| {
@@ -174,21 +174,13 @@ impl LayerRule {
 
     fn decode(decoder: &mut Decoder, setting: Setting<'_>) -> Result<Self> {
         let mut rule = Self::default();
-        let mut properties = Vec::new();
-        decoder.visit_repeated(setting.group()?, |decoder, item| {
+        let mut has_property = false;
+        decoder.visit_except(setting.group()?, &["match", "exclude"], |decoder, item| {
             match item.name() {
                 "match" => return add_selector(item, &mut rule.matches),
                 "exclude" => return add_selector(item, &mut rule.excludes),
-                _ => (),
+                _ => has_property = true,
             }
-            if let Some((_, first)) = properties.iter().find(|(name, _)| *name == item.name()) {
-                return Err(duplicate(
-                    *first,
-                    item.span(),
-                    format!("duplicate setting `{}`", item.name()),
-                ));
-            }
-            properties.push((item.name(), item.span()));
             match item.name() {
                 "place-within-backdrop" => rule.place_within_backdrop = Some(item.switch()?),
                 "focus-on-type-in-overview" => {
@@ -212,7 +204,7 @@ impl LayerRule {
             }
             Ok(())
         });
-        if properties.is_empty() {
+        if !has_property {
             return Err(setting.invalid("`rule` requires a layer property"));
         }
         Ok(rule)
@@ -279,9 +271,9 @@ mod tests {
     #[test]
     fn namespace_and_layer_must_both_match() {
         let layers = Config::for_test(
-            r#"layers {
+            r#"rules { layer {
                 rule { match namespace="^waybar$" layer="top"; opacity 0.9; }
-            }"#,
+            } }"#,
         )
         .layers;
         let opacity =
@@ -294,7 +286,7 @@ mod tests {
     #[test]
     fn last_matching_rule_wins_unless_excluded() {
         let layers = Config::for_test(
-            r#"layers {
+            r#"rules { layer {
                 rule { opacity 0.8; }
                 rule {
                     match namespace="bar|dock"
@@ -304,7 +296,7 @@ mod tests {
                     opacity 0.5
                 }
                 rule { match layer=bottom; opacity 0; }
-            }"#,
+            } }"#,
         )
         .layers;
         let opacity =
@@ -320,10 +312,10 @@ mod tests {
     #[test]
     fn shadow_and_corner_radius_merge_independently() {
         let layers = Config::for_test(
-            r##"layers {
+            r##"rules { layer {
                 rule { match namespace="^launcher$"; shadow { on; softness 20; }; }
                 rule { match namespace="^launcher$"; corner-radius 10; shadow { color "#11223380"; }; }
-            }"##,
+            } }"##,
         )
         .layers;
         let policy = layers.policy(LayerMatch {
@@ -347,7 +339,7 @@ mod tests {
     #[test]
     fn overrides_merge_per_property_without_leaking_between_layer_and_popups() {
         let layers = Config::for_test(
-            r#"layers {
+            r#"rules { layer {
                 rule {
                     place-within-backdrop
                     focus-on-type-in-overview #true
@@ -369,7 +361,7 @@ mod tests {
                         background-effect { noise 0.1; }
                     }
                 }
-            }"#,
+            } }"#,
         )
         .layers;
         let policy = |layer| {
@@ -410,9 +402,9 @@ mod tests {
     #[test]
     fn block_out_from_capture_matches_layer_rules() {
         let layers = Config::for_test(
-            r#"layers {
+            r#"rules { layer {
                 rule { match namespace="^private$"; block-out-from "capture"; }
-            }"#,
+            } }"#,
         )
         .layers;
         let policy = layers.policy(LayerMatch {
@@ -433,7 +425,7 @@ mod tests {
     #[test]
     fn reports_invalid_selectors_and_settings_together() {
         let err = Config::parse(
-            r#"layers {
+            r#"rules { layer {
                 rule {
                     match namespace="["
                     match layer=middle
@@ -442,8 +434,8 @@ mod tests {
                     opacity 1.1
                     opacity 0.9
                 }
-            }"#
-            .into(),
+            } }"#
+                .into(),
         )
         .unwrap_err()
         .render();
@@ -488,7 +480,7 @@ mod tests {
             "rule { popups { background-effect { saturation 1001; } } }",
         ] {
             assert!(
-                Config::parse(format!("layers {{ {body} }}")).is_err(),
+                Config::parse(format!("rules {{ layer {{ {body} }} }}")).is_err(),
                 "{body}"
             );
         }

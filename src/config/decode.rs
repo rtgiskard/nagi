@@ -34,6 +34,40 @@ impl Diagnostics {
     }
 }
 
+#[test]
+fn invalid_first_property_still_identifies_the_conflict() {
+    for group in ["window", "layer"] {
+        let text =
+            format!("rules {{ {group} {{ rule {{ (invalid)opacity 0.8; opacity 0.5; }} }} }}");
+        let message = super::Config::parse(text).err().unwrap().render();
+        assert!(message.contains("unexpected type annotation"), "{message}");
+        assert!(message.contains("duplicate setting `opacity`"), "{message}");
+    }
+}
+
+#[test]
+fn large_groups_keep_duplicate_diagnostics_and_repeatable_commands() {
+    use super::Config;
+    let commands = "spawn foo;spawn bar;".repeat(10);
+    let config = Config::for_test(&format!("session {{ {commands} }}"));
+    assert!(
+        config
+            .startup
+            .programs
+            .iter()
+            .map(|cmd| cmd[0].as_str())
+            .eq(["foo", "bar"].into_iter().cycle().take(20))
+    );
+    let text = format!("session {{ xwayland auto; {commands} xwayland off; }}");
+    assert!(
+        Config::parse(text)
+            .err()
+            .unwrap()
+            .render()
+            .contains("duplicate setting `xwayland`")
+    );
+}
+
 #[derive(Default)]
 pub(super) struct Decoder {
     errors: Vec<Report>,
@@ -94,14 +128,36 @@ impl Decoder {
     pub fn visit(
         &mut self,
         nodes: &[KdlNode],
+        apply: impl FnMut(&mut Self, Setting<'_>) -> Result<()>,
+    ) {
+        self.visit_except(nodes, &[], apply);
+    }
+
+    pub fn visit_except(
+        &mut self,
+        nodes: &[KdlNode],
+        repeatable: &[&str],
         mut apply: impl FnMut(&mut Self, Setting<'_>) -> Result<()>,
     ) {
-        // Small fixed groups need no second index for duplicate diagnostics.
+        // Keep fixed groups allocation-free, but bound the scan for large keymaps.
+        let mut seen = (nodes.len() > 16).then(std::collections::HashMap::new);
         for (i, node) in nodes.iter().enumerate() {
             let name = node.name();
-            if let Some(first) = nodes[..i].iter().find(|n| n.name().value() == name.value()) {
+            // A declaration reserves its name even when its type or value is invalid.
+            let first = if repeatable.contains(&name.value()) {
+                None
+            } else if let Some(index) = &mut seen {
+                let original = *index.entry(name.value()).or_insert(i);
+                (original != i).then(|| nodes[original].name().span())
+            } else {
+                nodes[..i]
+                    .iter()
+                    .find(|n| n.name().value() == name.value())
+                    .map(|n| n.name().span())
+            };
+            if let Some(first) = first {
                 self.report(duplicate(
-                    first.name().span(),
+                    first,
                     name.span(),
                     format!("duplicate setting `{}`", name.value()),
                 ));
@@ -437,7 +493,7 @@ mod tests {
     #[test]
     fn duplicate_labels_point_to_both_names() {
         assert_labels(
-            "outputs { output DP-1; output dp-1; }",
+            "hardware { outputs { output DP-1; output dp-1; } }",
             &[
                 ("first definition", "DP-1", 0),
                 ("conflicting definition", "dp-1", 0),
@@ -445,7 +501,9 @@ mod tests {
         );
         for key in ["x", "y"] {
             assert_labels(
-                &format!("outputs {{ output DP-1 {{ position x=1 y=2 {key}=3; }} }}"),
+                &format!(
+                    "hardware {{ outputs {{ output DP-1 {{ position x=1 y=2 {key}=3; }} }} }}"
+                ),
                 &[
                     ("first definition", key, 0),
                     ("conflicting definition", key, 1),
@@ -458,7 +516,7 @@ mod tests {
     fn conflict_labels_follow_the_setting_not_the_order() {
         for body in ["off; scale 2;", "scale 2; off;"] {
             assert_labels(
-                &format!("outputs {{ output DP-1 {{ {body} }} }}"),
+                &format!("hardware {{ outputs {{ output DP-1 {{ {body} }} }} }}"),
                 &[
                     ("disables this output", "off", 0),
                     ("cannot be used on a disabled output", "scale", 0),

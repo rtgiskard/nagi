@@ -163,22 +163,14 @@ pub(crate) enum Xwayland {
     Off,
 }
 
-impl Group for Xwayland {
-    fn set(&mut self, _: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
-        let enabled = match setting.name() {
-            "on" => Self::On,
-            "off" => Self::Off,
-            _ => return Err(setting.unknown()),
-        };
-        setting.flag()?;
-        if *self != Self::Auto {
-            return Err(setting.invalid("choose either on or off"));
-        }
-        if enabled == Self::On && !cfg!(feature = "xwayland") {
+impl Xwayland {
+    fn scalar(setting: Setting<'_>) -> miette::Result<Self> {
+        let value =
+            setting.choice(&[("auto", Self::Auto), ("on", Self::On), ("off", Self::Off)])?;
+        if value == Self::On && !cfg!(feature = "xwayland") {
             return Err(setting.invalid("this build lacks the xwayland feature"));
         }
-        *self = enabled;
-        Ok(())
+        Ok(value)
     }
 }
 
@@ -196,32 +188,6 @@ impl Group for Workspaces {
 pub(crate) struct Startup {
     pub input_method: Option<Vec<String>>,
     pub programs: Vec<Vec<String>>,
-}
-
-impl Startup {
-    fn decode(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
-        let nodes = setting.group()?;
-        let mut input_method = None;
-        decoder.visit_repeated(nodes, |_, item| {
-            match item.name() {
-                "spawn" => self.programs.push(item.command(item.words()?)?),
-                "input-method" => {
-                    if let Some(first) = input_method {
-                        return Err(decode::duplicate(
-                            first,
-                            item.span(),
-                            "duplicate setting `input-method`".into(),
-                        ));
-                    }
-                    input_method = Some(item.span());
-                    self.input_method = Some(item.command(item.words()?)?);
-                }
-                _ => return Err(item.unknown()),
-            }
-            Ok(())
-        });
-        Ok(())
-    }
 }
 
 impl Group for BTreeMap<String, String> {
@@ -356,22 +322,61 @@ impl Config {
     }
 }
 
+impl Config {
+    fn session(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        decoder.visit_except(setting.group()?, &["spawn"], |decoder, item| {
+            match item.name() {
+                "environment" => decoder.group(item, &mut self.environment)?,
+                "xwayland" => self.xwayland = Xwayland::scalar(item)?,
+                "spawn" => self.startup.programs.push(item.command(item.words()?)?),
+                "input-method" => self.startup.input_method = Some(item.command(item.words()?)?),
+                _ => return Err(item.unknown()),
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+
+    fn hardware(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        decoder.visit(setting.group()?, |decoder, item| match item.name() {
+            "input" => decoder.group(item, &mut self.input),
+            "outputs" => self.outputs.decode(decoder, item),
+            "drm" => decoder.group(item, &mut self.drm),
+            _ => Err(item.unknown()),
+        });
+        Ok(())
+    }
+
+    fn desktop(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        decoder.visit(setting.group()?, |decoder, item| match item.name() {
+            "cursor" => decoder.group(item, &mut self.cursor),
+            "workspaces" => decoder.group(item, &mut self.workspaces),
+            "layout" => decoder.group(item, &mut self.layout),
+            "overview" => decoder.group(item, &mut self.overview),
+            "windows" => decoder.group(item, &mut self.windows),
+            _ => Err(item.unknown()),
+        });
+        Ok(())
+    }
+
+    fn rules(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
+        decoder.visit(setting.group()?, |decoder, item| match item.name() {
+            "window" => self.windows.decode(decoder, item),
+            "layer" => self.layers.decode(decoder, item),
+            _ => Err(item.unknown()),
+        });
+        Ok(())
+    }
+}
+
 impl Group for Config {
     fn set(&mut self, decoder: &mut Decoder, setting: Setting<'_>) -> miette::Result<()> {
         match setting.name() {
-            "startup" => self.startup.decode(decoder, setting),
-            "xwayland" => decoder.group(setting, &mut self.xwayland),
-            "environment" => decoder.group(setting, &mut self.environment),
-            "input" => decoder.group(setting, &mut self.input),
+            "session" => self.session(decoder, setting),
+            "hardware" => self.hardware(decoder, setting),
+            "desktop" => self.desktop(decoder, setting),
+            "rules" => self.rules(decoder, setting),
             "keybinds" => decoder.group(setting, &mut self.keybinds),
-            "workspaces" => decoder.group(setting, &mut self.workspaces),
-            "windows" => self.windows.decode(decoder, setting),
-            "layers" => self.layers.decode(decoder, setting),
-            "layout" => decoder.group(setting, &mut self.layout),
-            "outputs" => self.outputs.decode(decoder, setting),
-            "drm" => decoder.group(setting, &mut self.drm),
-            "cursor" => decoder.group(setting, &mut self.cursor),
-            "overview" => decoder.group(setting, &mut self.overview),
             _ => Err(setting.unknown()),
         }
     }
@@ -383,7 +388,7 @@ mod tests {
 
     #[test]
     fn overview_corner_radius_bounds() {
-        let parse = |r| Config::parse(format!("overview {{ corner-radius {r}; }}"));
+        let parse = |r| Config::parse(format!("desktop {{ overview {{ corner-radius {r}; }} }}"));
         for radius in [0., 12.5, 1000.] {
             assert_eq!(parse(radius).unwrap().overview.corner_radius, radius);
         }
@@ -393,8 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_misplaced_and_duplicate_settings() {
+        for bad in [
+            "desktop { windows { rule { opacity 0; } } }",
+            "rules { window { prefer-no-csd; } }",
+            "layout { gaps 4; }",
+            "session { xwayland { on; } }",
+            "session { xwayland auto; xwayland off; }",
+        ] {
+            assert!(Config::parse(bad.into()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn overview_zoom_bounds() {
-        let parse = |zoom: f64| Config::parse(format!("overview {{ zoom {zoom}; }}"));
+        let parse = |zoom: f64| Config::parse(format!("desktop {{ overview {{ zoom {zoom}; }} }}"));
         for zoom in [0.1, 0.75] {
             assert_eq!(parse(zoom).unwrap().overview.zoom, zoom);
         }
@@ -406,7 +424,8 @@ mod tests {
     #[test]
     fn reloadable_settings_parse_and_validate_together() {
         let config = Config::parse(
-            "keybinds { Super+q unbind; }; layout { gaps 12; }; cursor { size 32; }".into(),
+            "keybinds { Super+q unbind; }; desktop { layout { gaps 12; }; cursor { size 32; } }"
+                .into(),
         )
         .unwrap();
         config.compile_keymap().unwrap();
@@ -416,7 +435,7 @@ mod tests {
 
     #[test]
     fn xwayland_policy() {
-        let parse = |value: &str| Config::parse(format!("xwayland {{ {value}; }}"));
+        let parse = |value: &str| Config::parse(format!("session {{ xwayland {value}; }}"));
         assert_eq!(parse("off").unwrap().xwayland, super::Xwayland::Off);
         assert_eq!(parse("on").is_ok(), cfg!(feature = "xwayland"));
         assert!(parse("on; off").is_err());
@@ -426,7 +445,7 @@ mod tests {
     #[test]
     fn startup_preserves_order_duplicates_and_literal_arguments() {
         let config = Config::parse(
-            r#"startup {
+            r#"session {
                 spawn "foot"
                 input-method "fcitx5" "-D" "a b" ""
                 spawn "notify-send" "Hello $USER" ""
@@ -452,20 +471,20 @@ mod tests {
     #[test]
     fn startup_rejects_invalid_groups_and_commands() {
         for source in [
-            "startup {}\nstartup {}",
+            "session {}\nsession {}",
             "startup foot",
-            r#"input { input-method "fcitx5"; }"#,
-            "startup { input-method; }",
-            r#"startup { input-method "" "-D"; }"#,
-            r#"startup { input-method "  "; }"#,
-            r#"startup { input-method "fc\u{0}itx5"; }"#,
-            r#"startup { input-method "fcitx5" "-\u{0}D"; }"#,
-            r#"startup { input-method "fcitx5" 1; }"#,
-            "startup { input-method fcitx5; spawn foot; input-method other; }",
-            "startup { spawn 1; }",
-            "startup { spawn foot { extra; } }",
-            r#"startup { spawn "  "; }"#,
-            r#"startup { spawn foot "a\u{0}b"; }"#,
+            r#"session { startup { input-method "fcitx5"; } }"#,
+            "session { input-method; }",
+            r#"session { input-method "" "-D"; }"#,
+            r#"session { input-method "  "; }"#,
+            r#"session { input-method "fc\u{0}itx5"; }"#,
+            r#"session { input-method "fcitx5" "-\u{0}D"; }"#,
+            r#"session { input-method "fcitx5" 1; }"#,
+            "session { input-method fcitx5; spawn foot; input-method other; }",
+            "session { spawn 1; }",
+            "session { spawn foot { extra; } }",
+            r#"session { spawn "  "; }"#,
+            r#"session { spawn foot "a\u{0}b"; }"#,
         ] {
             assert!(Config::parse(source.into()).is_err(), "{source}");
         }
@@ -473,7 +492,7 @@ mod tests {
 
     #[test]
     fn startup_reports_independent_errors_across_entries() {
-        let source = "startup { spawn; typo; spawn foot arg=bad; }";
+        let source = "session { spawn; typo; spawn foot arg=bad; }";
         let err = Config::parse(source.into()).unwrap_err().render();
         for expected in [
             "expected a program",
@@ -487,7 +506,8 @@ mod tests {
     #[test]
     fn environment_preserves_case_empty_values_and_literal_text() {
         let config = Config::parse(
-            r#"environment { LANG "en_US.UTF-8"; lang ""; _path2 "$HOME/a b=c"; }"#.into(),
+            r#"session { environment { LANG "en_US.UTF-8"; lang ""; _path2 "$HOME/a b=c"; } }"#
+                .into(),
         )
         .unwrap();
         assert_eq!(config.environment["LANG"], "en_US.UTF-8");
@@ -509,7 +529,7 @@ mod tests {
             "LANG en; LANG de",
         ] {
             assert!(
-                Config::parse(format!("environment {{ {entry}; }}")).is_err(),
+                Config::parse(format!("session {{ environment {{ {entry}; }} }}")).is_err(),
                 "{entry}"
             );
         }
@@ -527,7 +547,7 @@ mod tests {
             "XCURSOR_SIZE",
             "XCURSOR_THEME",
         ] {
-            let err = Config::parse(format!("environment {{ {name} override; }}"))
+            let err = Config::parse(format!("session {{ environment {{ {name} override; }} }}"))
                 .unwrap_err()
                 .render();
             assert!(err.contains("reserved"), "{err}");
@@ -536,9 +556,11 @@ mod tests {
 
     #[test]
     fn cursor_appearance_is_independent_of_scanout_policy() {
-        let config =
-            Config::parse("cursor { theme Breeze; size 32; }\ndrm { cursor software; }".into())
-                .unwrap();
+        let config = Config::parse(
+            "desktop { cursor { theme Breeze; size 32; } }\nhardware { drm { cursor software; } }"
+                .into(),
+        )
+        .unwrap();
         assert_eq!(config.cursor.theme.as_deref(), Some("Breeze"));
         assert_eq!(config.cursor.size, 32);
         assert_eq!(config.drm.cursor, CursorMode::Software);
@@ -551,7 +573,7 @@ mod tests {
             ("hardware", CursorMode::Hardware),
             ("software", CursorMode::Software),
         ] {
-            let config = Config::parse(format!("drm {{ cursor {name}; }}")).unwrap();
+            let config = Config::parse(format!("hardware {{ drm {{ cursor {name}; }} }}")).unwrap();
             assert_eq!(config.drm.cursor, expected);
         }
     }
@@ -559,15 +581,15 @@ mod tests {
     #[test]
     fn rejects_invalid_or_ambiguous_cursor_settings() {
         for source in [
-            "cursor { size 0; }",
-            "cursor { size 256; }",
-            "cursor { size 1.5; }",
-            "cursor { theme \"\"; }",
-            "cursor { theme A; theme B; }",
-            r#"drm { cursor "hard"; }"#,
-            r#"drm { cursor "hardware"; cursor "software"; }"#,
-            r#"drm { cursor "auto";"#,
-            r#"drm { cursur "software"; }"#,
+            "desktop { cursor { size 0; } }",
+            "desktop { cursor { size 256; } }",
+            "desktop { cursor { size 1.5; } }",
+            "desktop { cursor { theme \"\"; } }",
+            "desktop { cursor { theme A; theme B; } }",
+            r#"hardware { drm { cursor "hard"; } }"#,
+            r#"hardware { drm { cursor "hardware"; cursor "software"; } }"#,
+            r#"hardware { drm { cursor "auto"; }"#,
+            r#"hardware { drm { cursur "software"; } }"#,
         ] {
             assert!(Config::parse(source.into()).is_err(), "{source}");
         }
@@ -576,9 +598,11 @@ mod tests {
     #[test]
     fn rejects_legacy_booleans_with_the_v2_spelling() {
         for word in ["true", "false"] {
-            let err = Config::parse(format!("input {{ touchpad {{ drag {word}; }} }}"))
-                .unwrap_err()
-                .render();
+            let err = Config::parse(format!(
+                "hardware {{ input {{ touchpad {{ drag {word}; }} }} }}"
+            ))
+            .unwrap_err()
+            .render();
             assert!(err.contains(&format!("#{word}")), "{err}");
             assert!(err.contains(&format!("\"{word}\"")), "{err}");
         }
@@ -586,10 +610,11 @@ mod tests {
 
     #[test]
     fn reports_both_definitions_and_independent_setting_errors() {
-        let err =
-            Config::parse("outputs {\n output DP-1\n output dp-1\n}\ndrm { cursur auto; }".into())
-                .unwrap_err()
-                .render();
+        let err = Config::parse(
+            "hardware { outputs {\n output DP-1\n output dp-1\n}\ndrm { cursur auto; } }".into(),
+        )
+        .unwrap_err()
+        .render();
         for expected in [
             "duplicate output",
             "DP-1",
@@ -602,8 +627,8 @@ mod tests {
 
     #[test]
     fn explains_ranges_and_conflicts_without_hiding_other_errors() {
-        let source = "input { keyboard { repeat-rate 256; repeat-delay -1; } }
-                      outputs { output DP-1 { scale 2; off; typo; } }";
+        let source = "hardware { input { keyboard { repeat-rate 256; repeat-delay -1; } }
+                      outputs { output DP-1 { scale 2; off; typo; } } }";
         let err = Config::parse(source.into()).unwrap_err().render();
         for expected in [
             "0 and 255",
@@ -618,8 +643,8 @@ mod tests {
 
     #[test]
     fn reports_actionable_field_and_choice_errors() {
-        let source = "input { keyboard { xkb { layuot 123; } } }
-                    outputs { output DP-1 { transform 90; } }";
+        let source = "hardware { input { keyboard { xkb { layuot 123; } } }
+                    outputs { output DP-1 { transform 90; } } }";
         let err = Config::parse(source.into()).unwrap_err().render();
         assert!(err.contains("unknown setting `layuot`"), "{err}");
         assert!(err.contains("\"90\""), "{err}");
@@ -629,17 +654,18 @@ mod tests {
     fn validates_output_names_without_requiring_a_matching_rule() {
         for name in ["", " DP-1", "DP-1 "] {
             for source in [
-                format!(r#"outputs {{ output "{name}"; }}"#),
-                format!(r#"input {{ touch {{ map-to-output "{name}"; }} }}"#),
-                format!(r#"input {{ tablet {{ map-to-output "{name}"; }} }}"#),
+                format!(r#"hardware {{ outputs {{ output "{name}"; }} }}"#),
+                format!(r#"hardware {{ input {{ touch {{ map-to-output "{name}"; }} }} }}"#),
+                format!(r#"hardware {{ input {{ tablet {{ map-to-output "{name}"; }} }} }}"#),
             ] {
                 let err = Config::parse(source).unwrap_err().render();
                 assert!(err.contains("connector or monitor name"), "{err}");
             }
         }
-        let config =
-            Config::parse(r#"input { touch { map-to-output "DEL Wide Panel 42"; } }"#.into())
-                .unwrap();
+        let config = Config::parse(
+            r#"hardware { input { touch { map-to-output "DEL Wide Panel 42"; } } }"#.into(),
+        )
+        .unwrap();
         assert_eq!(
             config.input.touch.map_to_output.as_deref(),
             Some("DEL Wide Panel 42")
@@ -649,13 +675,13 @@ mod tests {
     #[test]
     fn rejects_unconsumed_entries_and_duplicate_domains() {
         for source in [
-            "input {}; input {}",
-            "drm { cursor auto software; }",
-            "drm { cursor auto { extra; } }",
-            "input { mouse speed=1; }",
-            "outputs enabled=#true {}",
-            "(group)input {}",
-            "drm { cursor (str)auto; }",
+            "hardware { input {}; input {} }",
+            "hardware { drm { cursor auto software; } }",
+            "hardware { drm { cursor auto { extra; } } }",
+            "hardware { input { mouse speed=1; } }",
+            "hardware { outputs enabled=#true {} }",
+            "hardware { (group)input {} }",
+            "hardware { drm { cursor (str)auto; } }",
             "unknown {}",
         ] {
             assert!(Config::parse(source.into()).is_err(), "{source}");

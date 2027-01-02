@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn parses_ordered_output_preferences() {
         let config = Config::parse(
-            r#"
+            r#"hardware { 
             outputs {
                 output "DEL Wide Panel 42" {
                     mode "2560x1440@59.94"
@@ -218,7 +218,7 @@ mod tests {
                 output "DP-2" { mode "1920x1080"; scale 2; }
                 output "eDP-1" { off; }
             }
-        "#
+         }"#
             .into(),
         )
         .unwrap();
@@ -238,12 +238,12 @@ mod tests {
     #[test]
     fn v2_output_identifiers_and_signed_coordinates() {
         let config = Config::parse(
-            r#"outputs {
+            r#"hardware { outputs {
             output DP-1 { position y=0 x=-0x10; transform flipped-90; scale 0.1; }
             /-output HDMI-A-1 { off; }
             output eDP-1 { scale 10; }
-        }"#
-            .into(),
+        } }"#
+                .into(),
         )
         .unwrap();
         let [first, second] = config.outputs.0.as_slice() else {
@@ -259,9 +259,10 @@ mod tests {
 
     #[test]
     fn explicit_origin_does_not_request_automatic_placement() {
-        let config =
-            Config::parse("outputs { output DP-1 { position x=0 y=0; }; output DP-2; }".into())
-                .unwrap();
+        let config = Config::parse(
+            "hardware { outputs { output DP-1 { position x=0 y=0; }; output DP-2; } }".into(),
+        )
+        .unwrap();
         assert_eq!(config.outputs.0[0].position, Some(Position::default()));
         assert_eq!(config.outputs.0[1].position, None);
     }
@@ -290,7 +291,7 @@ mod tests {
             "output DP-1 DP-2",
             "output DP-1 { unknown; }",
         ] {
-            let source = format!("outputs {{ {body}; }}");
+            let source = format!("hardware {{ outputs {{ {body}; }} }}");
             assert!(Config::parse(source).is_err(), "{body}");
         }
     }

@@ -217,7 +217,7 @@ impl Group for LayoutConfig {
             "center-focused-column" => {
                 self.center_focused_column = setting.choice(CenterFocusedColumn::VALUES)?;
             }
-            "always-center-single-column" => self.always_center_single_column = setting.flag()?,
+            "always-center-single-column" => self.always_center_single_column = setting.switch()?,
             "animation-duration-ms" => self.animation_duration_ms = setting.integer(60_000)? as u32,
             "animation-curve" => self.animation_curve = setting.choice(AnimationCurve::VALUES)?,
             _ => return Err(setting.unknown()),
@@ -233,9 +233,10 @@ mod tests {
 
     #[test]
     fn explicit_struts_clear_unspecified_sides() {
-        let layout = Config::parse("layout { gaps 0; struts right=65535 top=2; }".into())
-            .unwrap()
-            .layout;
+        let layout =
+            Config::parse("desktop { layout { gaps 0; struts right=65535 top=2; } }".into())
+                .unwrap()
+                .layout;
         assert_eq!(layout.gaps, 0);
         assert_eq!(
             layout.struts,
@@ -246,7 +247,7 @@ mod tests {
                 right: 65535
             }
         );
-        let layout = Config::parse("layout { gaps 65535; struts bottom=0; }".into())
+        let layout = Config::parse("desktop { layout { gaps 65535; struts bottom=0; } }".into())
             .unwrap()
             .layout;
         assert_eq!(layout.gaps, u16::MAX);
@@ -256,11 +257,11 @@ mod tests {
     #[test]
     fn preserves_mixed_preset_order_and_units() {
         let layout = Config::parse(
-            r#"layout {
+            r#"desktop { layout {
             preset-column-widths "1000%" 1 "1%" 100000
             preset-window-heights 50 "100%" "50%"
-        }"#
-            .into(),
+        } }"#
+                .into(),
         )
         .unwrap()
         .layout;
@@ -316,7 +317,7 @@ mod tests {
             "preset-window-heights 1 2 1",
         ] {
             assert!(
-                Config::parse(format!("layout {{ {body}; }}")).is_err(),
+                Config::parse(format!("desktop {{ layout {{ {body}; }} }}")).is_err(),
                 "{body}"
             );
         }
@@ -325,7 +326,8 @@ mod tests {
     #[test]
     fn parses_animation_duration_and_curve() {
         let layout = Config::parse(
-            r#"layout { animation-duration-ms 240; animation-curve "ease-in-out"; }"#.into(),
+            r#"desktop { layout { animation-duration-ms 240; animation-curve "ease-in-out"; } }"#
+                .into(),
         )
         .unwrap()
         .layout;
@@ -352,7 +354,7 @@ mod tests {
                 false,
             ),
         ] {
-            let config = Config::parse(format!("layout {{ {body} }}")).unwrap();
+            let config = Config::parse(format!("desktop {{ layout {{ {body} }} }}")).unwrap();
             assert_eq!(config.layout.center_focused_column, policy, "{body}");
             assert_eq!(config.layout.always_center_single_column, single, "{body}");
         }
@@ -364,12 +366,12 @@ mod tests {
             r#"center-focused-column "sometimes""#,
             "center-focused-column",
             "center-focused-column #true",
-            "always-center-single-column #false",
+            "always-center-single-column 1",
             "center-focused-column never; center-focused-column always",
             "always-center-single-column; always-center-single-column",
         ] {
             assert!(
-                Config::parse(format!("layout {{ {body}; }}")).is_err(),
+                Config::parse(format!("desktop {{ layout {{ {body}; }} }}")).is_err(),
                 "{body}"
             );
         }

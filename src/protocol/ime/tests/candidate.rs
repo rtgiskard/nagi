@@ -110,9 +110,9 @@ fn protect(server: &mut Server, private: bool) {
     let scene = &mut server.nagi.scene;
     scene.layer_rules = if private {
         Config::for_test(
-            r#"layers {
+            r#"rules { layer {
                 rule { match namespace="^editor$"; block-out-from "capture"; }
-            }"#,
+            } }"#,
         )
     } else {
         Config::default()

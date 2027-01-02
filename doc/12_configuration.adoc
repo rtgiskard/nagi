@@ -35,10 +35,13 @@ Check the program names and shortcuts before using the file. Uncomment
 
 === Editing and validating
 
-The file uses https://kdl.dev/[KDL v2]. Each top-level block may appear only
-once. Treat the examples in this reference as independent snippets. If your
-file already has a `windows` block, for example, add the `rule` entries to it
-rather than copying a second `windows` block. Quote strings that start with a
+The file uses https://kdl.dev/[KDL v2]. The five optional top-level blocks
+are `session` (environment and startup), `hardware` (devices and outputs),
+`desktop` (appearance and window defaults), `rules` (ordered overrides) and
+`keybinds`. Each may appear once. Merge examples into existing blocks, keeping
+all `rule` entries for applications under `rules.window` and those for Layer
+Shell surfaces under `rules.layer`. Old top-level settings are rejected.
+Quote strings that start with a
 digit, including display modes and rotations such as `"90"`.
 
 Run `nagi validate` to check the active configuration and compile its XKB
@@ -68,7 +71,7 @@ device properties and output rules. Existing windows keep the opening window
 policy they were created with. If the compiled keymap is unchanged, reloading
 preserves the active keyboard layout and locked modifiers such as Caps Lock.
 Session startup is intentionally one-shot:
-`startup` programs, the input method, `--command`, Xwayland selection and
+`session.spawn` programs, the input method, `--command`, Xwayland selection and
 server-side decoration globals are not restarted or replaced by reload.
 
 Explicit libinput properties are reapplied to connected devices. Removing a
@@ -77,17 +80,17 @@ explicitly to change it immediately.
 
 == Session startup
 
-Use `environment` for variables shared by session children and `startup`
+Use `session.environment` for variables shared by session children and `session.spawn`
 for programs that should run for the session:
 
 [source,kdl]
 ----
-environment {
-    LANG "zh_CN.UTF-8"
-    QT_IM_MODULES "wayland;fcitx"
-}
-
-startup {
+session {
+    environment {
+        LANG "zh_CN.UTF-8"
+        QT_IM_MODULES "wayland;fcitx"
+    }
+    xwayland auto
     // input-method "fcitx5" "-D"
     spawn "swaybg" "-c" "#243446"
     spawn "foot" "--title" "Notes"
@@ -99,7 +102,7 @@ an inherited value for startup programs, the input method, `--command` and
 shortcut launches, not for nagi itself or benchmarks. Do not set `DISPLAY`,
 `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `XDG_ACTIVATION_TOKEN`,
 `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
-here. Use the `cursor` block for cursor settings.
+here. Use the `desktop.cursor` block for cursor settings.
 After applying `environment`, nagi sets `XDG_CURRENT_DESKTOP=nagi` for the
 programs it launches, even when nested. Only a
 link:10_desktop.adoc#desktop-login[desktop login] also sets
@@ -122,7 +125,7 @@ only to the direct children, not to programs launched by shortcuts.
 === Input method
 
 For native Wayland text input, configure one trusted foreground input method
-in `startup`. With Fcitx 5 and a Chinese engine installed, uncomment the
+in `session`. With Fcitx 5 and a Chinese engine installed, uncomment the
 `input-method` line above.
 
 Only the private Wayland connection created for this process can bind the
@@ -172,8 +175,8 @@ input again. An unfinished composition is not carried across the interruption.
 === X11 compatibility
 
 By default nagi detects link:10_desktop.adoc#xwayland[Xwayland support] at
-session startup. Use `xwayland { off; }` to skip detection and reserve no X11
-display. Use `xwayland { on; }` to request a warning even if the satellite
+session startup. Use `session { xwayland off; }` to skip detection and reserve no X11
+display. Use `session { xwayland on; }` to request a warning even if the satellite
 or Xwayland is missing. A runtime failure does not prevent Wayland applications from
 starting. Builds without the `xwayland` feature accept `off` but reject `on`.
 
@@ -181,13 +184,15 @@ starting. Builds without the `xwayland` feature accept `off` but reject `on`.
 
 [source,kdl]
 ----
-outputs {
-    output DP-1 {
-        mode "2560x1440@144"
-        scale 1.25
-        variable-refresh-rate
+hardware {
+    outputs {
+        output DP-1 {
+            mode "2560x1440@144"
+            scale 1.25
+            variable-refresh-rate
+        }
+        output eDP-1 { scale 2; }
     }
-    output eDP-1 { scale 2; }
 }
 ----
 
@@ -247,7 +252,7 @@ while the DRM session is inactive. If the connected displays change during
 configuration, read the list again before retrying.
 
 Live settings do not edit `config.kdl`. They survive a VT switch, but a
-reconnected monitor uses the output rules again. Reloading changed `outputs`
+reconnected monitor uses the output rules again. Reloading changed `hardware.outputs`
 rules replaces live settings; unrelated configuration edits leave them intact.
 
 == Input
@@ -258,21 +263,23 @@ apply them as devices and displays connect.
 
 [source,kdl]
 ----
-input {
-    keyboard {
-        xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
-        repeat-delay 250
-        repeat-rate 30
+hardware {
+    input {
+        keyboard {
+            xkb { layout "us,de"; options "grp:alt_shift_toggle"; }
+            repeat-delay 250
+            repeat-rate 30
+        }
+        mouse { accel-profile flat; accel-speed -0.2; }
+        touchpad { tap; natural-scroll; dwt; drag-lock #false; }
+        touch { map-to-output eDP-1; }
     }
-    mouse { accel-profile flat; accel-speed -0.2; }
-    touchpad { tap; natural-scroll; dwt; drag-lock #false; }
-    touch { map-to-output eDP-1; }
 }
 ----
 
 === Keyboard
 
-`keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
+`hardware.input.keyboard.xkb` accepts `rules`, `model`, `layout`, `variant` and `options`
 strings. `repeat-delay` is in milliseconds (default 280) and `repeat-rate`
 is in repeats per second (default 70). Set `repeat-rate 0` to disable repeat,
 including for shortcuts marked `repeat=#true`.
@@ -297,20 +304,24 @@ produce a warning without preventing other devices from working.
   `calibration-matrix 1 0 0 0 1 0` for identity) and `map-to-output`.
   By default they follow the active display. With an explicit mapping they
   only send input while that display is active. `map-to-output` uses the same
-  names as output rules; the display need not be connected or listed in `outputs`.
+  names as output rules; the display need not be connected or listed in `hardware.outputs`.
   `tablet` also accepts `left-handed`.
 
 == Cursor
 
 [source,kdl]
 ----
-cursor {
-    size 24
-    // theme "Breeze"
+desktop {
+    cursor {
+        size 24
+        // theme "Breeze"
+    }
 }
 
-drm {
-    cursor auto
+hardware {
+    drm {
+        cursor auto
+    }
 }
 ----
 
@@ -318,20 +329,20 @@ Applications can request standard pointer and tablet pen shapes through the
 Wayland cursor shape protocol. In a nested session, the host draws named
 pointer shapes and uses its default arrow for custom cursor surfaces.
 
-`cursor.size` sets the nominal size in logical pixels (1–255, default 24).
+`desktop.cursor.size` sets the nominal size in logical pixels (1–255, default 24).
 Direct sessions scale each shape and hotspot together, limiting the raster to
 512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
 nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`,
 the input method and programs launched at startup or by shortcuts.
 
-`cursor.theme` selects a theme by name or absolute directory. nagi looks in
+`desktop.cursor.theme` selects a theme by name or absolute directory. nagi looks in
 `XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
 `index.theme` inheritance. It uses the first frame of each scalable SVG
 shape (for example `cursors_scalable/text/metadata.json` or an alias), not
 bitmap cursors. Missing or invalid shapes use built-in artwork. Omit the
 theme to use the built-in set, including the niri arrow.
 
-`drm.cursor` controls cursor presentation in direct sessions only.
+`hardware.drm.cursor` controls cursor presentation in direct sessions only.
 
 * `auto` (default) uses a hardware cursor plane when possible and composites
   incompatible cursors into the output. If KMS rejects a submission with the
@@ -345,13 +356,13 @@ theme to use the built-in set, including the niri arrow.
 == Workspaces
 
 New workspaces open below the last occupied one. nagi also keeps workspace 1
-available above your windows unless you set `empty-above-first #false` in `workspaces`.
+available above your windows unless you set `empty-above-first #false` in `desktop.workspaces`.
 Opening a window there creates a new first workspace and shifts the occupied
 ones down. See link:10_desktop.adoc#workspace-moves[workspace numbering and moves].
 
 == Scrolling layout
 
-Use `layout` to control tiled columns and rows. The
+Use `desktop.layout` to control tiled columns and rows. The
 link:../resources/config/example.kdl[example configuration] shows the syntax
 for margins, size presets and animations.
 
@@ -412,10 +423,12 @@ Use <<_keyboard_shortcuts,keybinds>> to change the shortcut.
 
 [source,kdl]
 ----
-overview {
-    zoom 0.7
-    corner-radius 16
-    selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+desktop {
+    overview {
+        zoom 0.7
+        corner-radius 16
+        selection { gradient { from "#ff7043"; to "#00bcd4"; angle 90; } }
+    }
 }
 ----
 
@@ -436,17 +449,19 @@ is off. See <<gradients,gradients>> for the outline and drag insertion hint.
 
 == Window rules
 
-Use `windows` for application windows. Each `rule` can set one-time opening
+Use `rules.window` for application windows. Each `rule` can set one-time opening
 options, live appearance settings or both. For example, to style floating
 windows without changing which ones float:
 
 [source,kdl]
 ----
-windows {
-    rule {
-        match floating=#true
-        border { on; width 4; color "#ffc87fff"; }
-        shadow { on; offset x=0 y=6; }
+rules {
+    window {
+        rule {
+            match floating=#true
+            border { on; width 4; color "#ffc87fff"; }
+            shadow { on; offset x=0 y=6; }
+        }
     }
 }
 ----
@@ -475,7 +490,7 @@ A rule may set one-time placement and presentation defaults in an `open` group.
 These settings are applied when the window first maps; later changes by the
 client or a shortcut are not overwritten.
 
-`open-floating` sets the default for new windows. `auto` (the default) floats
+`desktop.windows.open-floating` sets the default for new windows. `auto` (the default) floats
 windows with a mapped parent on the parent's workspace. It also floats windows
 whose minimum and maximum heights are equal and positive at map time. A fixed
 width alone or an `open` height does not trigger floating.
@@ -488,19 +503,21 @@ Floating windows choose their own initial size on axes not set by an opening rul
 
 [source,kdl]
 ----
-windows {
-    rule {
-        match app-id="^foot$"
-        open {
-            floating
-            width 900
-            height 640
-            tags "terminal" "work"
-            workspace 2
-            output "DP-1"
+rules {
+    window {
+        rule {
+            match app-id="^foot$"
+            open {
+                floating
+                width 900
+                height 640
+                tags "terminal" "work"
+                workspace 2
+                output "DP-1"
+            }
         }
+        rule { match app-id="^mpv$"; open { fullscreen; } }
     }
-    rule { match app-id="^mpv$"; open { fullscreen; } }
 }
 ----
 
@@ -530,10 +547,12 @@ To disable clipping on the desktop, set both properties in a rule that matches t
 
 [source,kdl]
 ----
-windows {
-    rule {
-        corner-radius 0
-        clip-to-geometry #false
+rules {
+    window {
+        rule {
+            corner-radius 0
+            clip-to-geometry #false
+        }
     }
 }
 ----
@@ -555,7 +574,7 @@ are in logical pixels and do not change layout or input geometry.
 |===
 
 `prefer-no-csd` is on by default; set `prefer-no-csd #false` directly under
-`windows` to disable it. It advertises server-side
+`desktop.windows` to disable it. It advertises server-side
 XDG decorations to clients that support the protocol; it does not add a
 decoration to clients that do not.
 
@@ -564,22 +583,28 @@ decoration to clients that do not.
 
 [source,kdl]
 ----
-windows {
-    rule {
-        match floating=#true
-        border {
-            active-gradient from="#ff7043ff" to="#00bcd480" angle=90
-            inactive-color "#404040ac"
+rules {
+    window {
+        rule {
+            match floating=#true
+            border {
+                active-gradient from="#ff7043ff" to="#00bcd480" angle=90
+                inactive-color "#404040ac"
+            }
         }
     }
 }
-layout {
-    insert-hint {
-        gradient from="#8000ff40" to="#40ff0040" angle=28 relative-to="workspace-view"
+desktop {
+    layout {
+        insert-hint {
+            gradient { from "#8000ff40"; to "#40ff0040"; angle 28; relative-to workspace-view; }
+        }
     }
 }
 ----
 
+Window decorations take gradient properties. In `desktop.layout.insert-hint`
+and `desktop.overview.selection`, use a `gradient` block with child settings.
 `from` and `to` are required. Each endpoint may have its own alpha. Colors
 are interpolated with premultiplied alpha. `angle` is in degrees clockwise
 from up: 90 runs left to right and 180 (the default) runs top to bottom.
@@ -599,32 +624,34 @@ in `layout` for solid indicators.
 [[layer-rules]]
 == Layer rules
 
-Use `layers` for Layer Shell clients such as panels, launchers, notifications
+Use `rules.layer` for Layer Shell clients such as panels, launchers, notifications
 and wallpapers. `namespace` is a regular expression against the client-supplied
 namespace, not an application ID. `layer` matches the committed `background`,
 `bottom`, `top` or `overlay` layer. Names in this example depend on the client.
 
 [source,kdl]
 ----
-layers {
-    rule {
-        match namespace="^waybar$" layer="top"
-        opacity 0.95
-        popups {
-            opacity 0.9
-            corner-radius 6
-            shadow { on; }
+rules {
+    layer {
+        rule {
+            match namespace="^waybar$" layer="top"
+            opacity 0.95
+            popups {
+                opacity 0.9
+                corner-radius 6
+                shadow { on; }
+            }
         }
+        rule {
+            match namespace="^launcher$"
+            focus-on-type-in-overview
+            corner-radius 10
+            shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
+            background-effect { blur; xray; noise 0.03; saturation 1.2; }
+        }
+        rule { match namespace="^notifications$"; block-out-from "capture"; }
+        rule { match namespace="^wallpaper$"; place-within-backdrop; }
     }
-    rule {
-        match namespace="^launcher$"
-        focus-on-type-in-overview
-        corner-radius 10
-        shadow { on; softness 24; spread 4; offset x=0 y=6; color "#00000080"; }
-        background-effect { blur; xray; noise 0.03; saturation 1.2; }
-    }
-    rule { match namespace="^notifications$"; block-out-from "capture"; }
-    rule { match namespace="^wallpaper$"; place-within-backdrop; }
 }
 ----
 

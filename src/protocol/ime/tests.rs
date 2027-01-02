@@ -53,7 +53,9 @@ fn default_column_width_negotiates_before_map_and_resets_after_resize() {
         [(r#""40%""#, 310, 310), ("960", 960, 960), ("auto", 0, 128)]
     {
         let (mut server, mut app, _) = Server::new();
-        let config = Config::for_test(&format!("layout {{ default-column-width {setting}; }}"));
+        let config = Config::for_test(&format!(
+            "desktop {{ layout {{ default-column-width {setting}; }} }}"
+        ));
         server.nagi.scene.layout.reload_options(config.layout);
         let q = app.queue.handle();
         let root = app
@@ -81,8 +83,10 @@ fn default_column_width_negotiates_before_map_and_resets_after_resize() {
 fn leaving_maximize_before_mapping_restores_the_opening_request() {
     for (rule, width) in [("floating; height 64;", 0), ("width 420;", 420)] {
         let (mut server, mut app, _) = Server::new();
-        server.nagi.scene.windows.rules =
-            Config::for_test(&format!("windows {{ rule {{ open {{ {rule} }} }} }}")).windows;
+        server.nagi.scene.windows.rules = Config::for_test(&format!(
+            "rules {{ window {{ rule {{ open {{ {rule} }} }} }} }}"
+        ))
+        .windows;
         let q = app.queue.handle();
         let root = app
             .bind::<wl_compositor::WlCompositor>()
@@ -116,32 +120,44 @@ fn floating_is_decided_at_map_from_rules_parent_and_current_limits() {
     parent.commit();
     app.sync(&mut server);
 
-    let disabled = "open-floating #false;";
-    let tiled = "rule { open { floating #false; } }";
+    let disabled = "desktop { windows { open-floating #false; } }";
+    let tiled = "rules { window { rule { open { floating #false; } } } }";
     for (settings, child, width, height, expected) in [
         ("", false, 0, 64, true),
         ("", false, 128, 64, true),
         ("", false, 128, 0, false),
         (disabled, false, 0, 64, false),
         (disabled, true, 0, 0, false),
-        ("open-floating #true;", false, 0, 0, true),
-        ("open-floating auto;", false, 0, 64, true),
         (
-            "open-floating #false; rule { open { floating auto; } }",
+            "desktop { windows { open-floating #true; } }",
+            false,
+            0,
+            0,
+            true,
+        ),
+        (
+            "desktop { windows { open-floating auto; } }",
             false,
             0,
             64,
             true,
         ),
         (
-            "open-floating #true; rule { open { height 64; } }",
+            "desktop { windows { open-floating #false; } }; rules { window { rule { open { floating auto; } } } }",
+            false,
+            0,
+            64,
+            true,
+        ),
+        (
+            "desktop { windows { open-floating #true; } }; rules { window { rule { open { height 64; } } } }",
             false,
             0,
             0,
             true,
         ),
         (
-            "rule { open { floating; } }; rule { open { floating auto; } }",
+            "rules { window { rule { open { floating; } }; rule { open { floating auto; } } } }",
             false,
             0,
             0,
@@ -149,13 +165,25 @@ fn floating_is_decided_at_map_from_rules_parent_and_current_limits() {
         ),
         (tiled, true, 0, 64, false),
         (tiled, false, 0, 64, false),
-        ("rule { open { height 64; } }", false, 0, 0, false),
-        ("rule { open { floating; } }", false, 0, 0, true),
+        (
+            "rules { window { rule { open { height 64; } } } }",
+            false,
+            0,
+            0,
+            false,
+        ),
+        (
+            "rules { window { rule { open { floating; } } } }",
+            false,
+            0,
+            0,
+            true,
+        ),
     ] {
         server.nagi.scene.windows.rules = if settings.is_empty() {
             Default::default()
         } else {
-            Config::for_test(&format!("windows {{ {settings} }}")).windows
+            Config::for_test(settings).windows
         };
         let root = compositor.create_surface(&q, ());
         let xdg = wm.get_xdg_surface(&root, &q, ());
@@ -194,10 +222,10 @@ fn opening_modes_follow_the_rule_at_map_even_after_initial_configure() {
     use xdg_toplevel::State::{Fullscreen, Maximized};
     let (mut server, mut app, _) = Server::new();
     server.nagi.scene.windows.rules = crate::config::Config::for_test(
-        r#"windows {
+        r#"rules { window {
             rule { match app-id=wide; open { maximized #true; } }
             rule { match app-id=movie; open { fullscreen #true; } }
-        }"#,
+        } }"#,
     )
     .windows;
     let q = app.queue.handle();
@@ -1151,9 +1179,9 @@ fn input_popup_follows_the_overview_launcher_and_its_capture_policy() {
 
     let (mut server, mut app, mut ime) = Server::new();
     server.nagi.scene.layer_rules = Config::for_test(
-        r#"layers {
+        r#"rules { layer {
             rule { match namespace="^launcher$"; focus-on-type-in-overview; block-out-from "capture"; }
-        }"#,
+        } }"#,
     )
     .layers;
     let q = ime.queue.handle();
