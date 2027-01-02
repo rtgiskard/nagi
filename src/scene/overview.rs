@@ -161,6 +161,13 @@ impl Scene {
         }
     }
 
+    pub(crate) fn overview_workspace_rects(
+        &self,
+    ) -> impl Iterator<Item = (Rect, bool, WorkspaceId)> + '_ {
+        self.strips()
+            .map(|strip| (strip.viewport, strip.ws.active, strip.ws.id))
+    }
+
     pub(crate) fn pan_overview(&mut self, id: WorkspaceId, delta: f64) -> bool {
         let old = self.overview.pan.get(&id).copied().unwrap_or_default();
         let next = self.strips().find(|s| s.ws.id == id).map(|s| {

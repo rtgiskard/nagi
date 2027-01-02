@@ -411,6 +411,18 @@ pub(crate) struct Border {
 }
 
 impl Border {
+    pub(super) fn filled(id: &Id, rect: Area, paint: Paint) -> Option<Self> {
+        Self::new(
+            id,
+            rect,
+            rect,
+            None,
+            0.,
+            super::Stroke { width: 0., paint },
+            1.,
+        )
+    }
+
     pub(super) fn new(
         id: &Id,
         rect: Area,

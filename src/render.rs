@@ -7,7 +7,7 @@ mod shadow;
 mod surface;
 
 use crate::config::paint::Paint;
-use crate::config::windows::Shadow;
+use crate::config::windows::{Shadow, WindowColor};
 pub(crate) use blur::init_blur_shader;
 pub(crate) use cursor::PhysicalCursorElement;
 pub(crate) use opening::OpeningBuffer;
@@ -251,6 +251,40 @@ fn append_panel(
     });
 }
 
+fn append_overview_workspaces(
+    scene: &crate::scene::Scene,
+    scale: f64,
+    output_bounds: Rectangle<i32, Physical>,
+    elements: &mut Vec<FrameElement>,
+) {
+    static BACKDROP_ID: LazyLock<Id> = LazyLock::new(Id::new);
+    static SHADOW_ID: LazyLock<Id> = LazyLock::new(Id::new);
+
+    for (viewport, active, workspace) in scene.overview_workspace_rects() {
+        let rect = viewport.to_physical_precise_round(scale);
+        if rect.size.is_empty() {
+            continue;
+        }
+
+        let backdrop_id = BACKDROP_ID.namespaced(workspace.0 as usize);
+        let paint = Paint::Solid(WindowColor([1., 1., 1., if active { 0.06 } else { 0.025 }]));
+        if let Some(backdrop) = round::Border::filled(&backdrop_id, rect, paint) {
+            elements.push(FrameElement::Border(backdrop));
+        }
+
+        let shadow_id = SHADOW_ID.namespaced(workspace.0 as usize);
+        let style = shadow::ShadowStyle {
+            softness: 8. * scale as f32,
+            spread: 0.,
+            offset: (0, (2. * scale).round() as i32).into(),
+            color: premultiplied(WindowColor([0., 0., 0., 0.12]), 1.),
+        };
+        if let Some(shadow) = shadow::Shadow::new(shadow_id, rect, 0., style, Some(output_bounds)) {
+            elements.push(FrameElement::Shadow(shadow));
+        }
+    }
+}
+
 pub(crate) fn append_scene(
     output: &Output,
     scene: &mut crate::scene::Scene,
@@ -332,6 +366,11 @@ pub(crate) fn append_scene(
             1.,
         );
         elements.extend(marker.map(FrameElement::Border));
+    }
+    if overview {
+        let output_bounds =
+            Rectangle::from_size(scene.physical_size().expect("active overview output"));
+        append_overview_workspaces(scene, scale, output_bounds, elements);
     }
     let selection = scene.overview.options.selection;
     for item in scene.render_candidates_for(output) {
