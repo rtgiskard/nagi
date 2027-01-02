@@ -190,6 +190,17 @@ states as individual presentation feedback. This intentionally defers child
 presentation until live rendering resumes rather than reporting hidden
 content as presented.
 
+This is a deferred limitation, not the desired behavior for dynamic clients.
+During opening or resize, a client that advances video or other animation from
+frame callbacks should continue receiving timely feedback while its current
+content is composited offscreen. The future direction is to retain the
+offscreen pass states and associate only child surfaces actually rendered in
+that pass with the final aggregate state, following the same visibility
+boundary rather than promoting every child unconditionally. Until that mapping
+exists, the implementation prioritizes avoiding false presentation over
+keeping dynamic content advancing; validate video and other continuously
+updating clients before changing this trade-off.
+
 ==== One scene, two consumers
 
 The scene is a view over the layout and window registry, not another window
