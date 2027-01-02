@@ -6,12 +6,6 @@ use crate::state::Nagi;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Tag(Rc<str>);
 
-impl Tag {
-    pub(crate) fn is_transparent(&self) -> bool {
-        &*self.0 == "transparent"
-    }
-}
-
 impl std::fmt::Display for Tag {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

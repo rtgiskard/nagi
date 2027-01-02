@@ -369,7 +369,7 @@ link:10_desktop.adoc#window-sizes[size arguments and limits].
 the column into view. `always` centers the focused column. `on-overflow`
 centers it when it cannot fit alongside its neighbor in the direction focus
 came from. `always-center-single-column` centers a lone column independently
-of this setting. Oversized columns align left. Press Super+C to center a
+of this setting. Oversized columns align left. Use `center-column` to center a
 column explicitly.
 
 Column scrolling, window rearrangement, workspace switching and overview
@@ -438,8 +438,9 @@ windows {
   specify. For example, a rule can change a border's color without changing
   its width or enabling it.
 
-Mod+H or `nagi msg action tag toggle transparent` toggles the built-in
-`transparent` tag effect between 12% opacity and the usual appearance.
+Tag names have no built-in effects. The
+link:../resources/config/example.kdl[example configuration] binds Mod+H to
+toggle `transparent` and uses `match tag="transparent"` to apply 12% opacity.
 See link:10_desktop.adoc#window-tags[tag actions] for naming and lifetime.
 
 [[window-opening]]
@@ -666,7 +667,8 @@ next eligible launcher waits for a new printable key.
 == Keyboard shortcuts
 
 See the link:10_desktop.adoc#window-actions[built-in shortcuts and actions]
-and the link:../resources/config/example.kdl[example bindings]. Each entry in `keybinds`
+and the link:../resources/config/example.kdl[example bindings] for window
+management, application launchers and media keys. Each entry in `keybinds`
 replaces just one combination. For example, to move overview to Super+O,
 release Super+V to applications and customize row and column navigation:
 
@@ -684,8 +686,8 @@ keybinds {
 Use an unshifted XKB key name such as `Print`, `Return` or `equal`, with any
 combination of Super (`Mod`), Ctrl, Alt and Shift. A key without modifiers
 is intercepted even while typing. `unbind` passes the combination through.
-Direct sessions reserve Ctrl+Alt+F1 through F12 and Ctrl+Alt+Backspace for
-session control. Other Ctrl+Alt combinations can be bound normally.
+Direct sessions reserve Ctrl+Alt+F1 through F12 for VT switching.
+Other Ctrl+Alt combinations, including Ctrl+Alt+Backspace, can be bound normally.
 
 `WheelScrollUp` and `WheelScrollDown` bind vertical wheel notches, not
 trackpad gestures. A bound direction consumes the scroll even at a layout
@@ -693,9 +695,8 @@ boundary. Unbound directions and horizontal scrolling still reach applications.
 `scroll-factor` scales client scrolling, not shortcut steps.
 
 Built-in arrow bindings and Alt+Tab repeat while held. The minimum interval
-is 80 ms for horizontal focus and wheel shortcuts, 120 ms for vertical focus,
-240 ms for moving a window between workspaces with Shift+arrows and 100 ms
-for the other arrow bindings and Alt+Tab. Super+V does not repeat.
+is 80 ms for horizontal focus, 120 ms for workspace changes and 100 ms for
+Alt+Tab. Other built-in shortcuts do not repeat.
 
 Custom bindings fire once per press. Add `repeat=#true` to repeat a held
 shortcut using the <<_input,keyboard delay and rate>>. Releasing the key or a

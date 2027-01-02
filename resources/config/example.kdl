@@ -1,6 +1,29 @@
 // Copy to ~/.config/nagi/config.kdl and adjust the machine-specific blocks.
-// The file is intentionally conservative: it does not start programs or name
-// a particular display.
+// No startup programs or display names are required.
+
+// Applications launched by nagi inherit its environment. Uncomment entries
+// to override individual values. Strings are literal, without shell expansion.
+environment {
+    // Locale
+    // LANG "zh_CN.UTF-8"
+    // LC_MESSAGES "zh_CN.UTF-8"
+
+    // Fcitx5. Leave GTK_IM_MODULE unset for native Wayland text input.
+    // XMODIFIERS "@im=fcitx"
+    // GTK_IM_MODULE "fcitx"
+    // QT_IM_MODULE "fcitx"
+    // QT_IM_MODULES "wayland;fcitx"
+    // GLFW_IM_MODULE "fcitx"
+
+    // GTK and Qt: prefer Wayland with an X11 fallback.
+    // GDK_BACKEND "wayland,x11,*"
+    // QT_QPA_PLATFORM "wayland;xcb"
+    // QT_WAYLAND_DISABLE_WINDOWDECORATION "1"
+
+    // Firefox: Wayland and X11 input options
+    // MOZ_ENABLE_WAYLAND "1"
+    // MOZ_USE_XINPUT2 "1"
+}
 
 // Add startup programs only after checking their names and arguments:
 // startup {
@@ -54,13 +77,34 @@ layout {
 
 overview {
     // zoom 0.7
-    // By default the selection uses the window's active focus-ring paint.
-    // selection { gradient from="#ff7043" to="#00bcd4" angle=90; }
+    // Omit selection to follow each window's active focus-ring paint.
+    // selection { gradient from="#8000ffce" to="#40ff00ce" angle=48; }
 }
 
 windows {
     prefer-no-csd
     open-floating auto
+
+    // Default paints. Uncomment to customize without changing which effects
+    // are enabled.
+    // rule {
+    //     border {
+    //         active-gradient from="#8000ffce" to="#40ff00ce" angle=48
+    //         inactive-color "#404040ac"
+    //     }
+    //     focus-ring {
+    //         active-gradient from="#8000ffce" to="#40ff00ce" angle=48
+    //         inactive-color "#404040ac"
+    //         urgent-color "#ff5c52"
+    //     }
+    //     shadow { color "#00000077"; }
+    // }
+
+    // Mod+H toggles this tag.
+    rule {
+        match tag="transparent"
+        opacity 0.12
+    }
 
     // Example: round and clip a selected application.
     // rule {
@@ -89,8 +133,42 @@ windows {
 }
 
 keybinds {
-    Super+T spawn "foot"
-    Super+Q close-window
-    Super+C center-column
+    // Keep the built-in navigation, close, overview and floating shortcuts.
+    // See doc/10_desktop.adoc for the full list. Mod is Super.
+    Mod+T spawn "foot"
+    Mod+N spawn "sh" "-c" "xdg-open \"$HOME\""
+    Mod+L spawn "loginctl" "lock-session"
     // Mod+Ctrl+M quit
+
+    // Windows and columns
+    Mod+F set-maximized toggle
+    Mod+Shift+F set-fullscreen toggle
+    Mod+C center-column
+    Mod+G set-column-display toggle
+    Mod+S set-column-width next
+    Mod+Shift+S set-window-height next
+    Mod+H tag toggle "transparent"
+
+    // Move columns, windows and workspaces
+    Mod+Shift+Left move-column left repeat=#true cooldown-ms=100
+    Mod+Shift+Right move-column right repeat=#true cooldown-ms=100
+    Mod+Ctrl+Left consume-or-expel left repeat=#true cooldown-ms=100
+    Mod+Ctrl+Right consume-or-expel right repeat=#true cooldown-ms=100
+    Mod+Shift+Up move-window-to-workspace up repeat=#true cooldown-ms=240
+    Mod+Shift+Down move-window-to-workspace down repeat=#true cooldown-ms=240
+    Mod+Ctrl+Up move-workspace up repeat=#true cooldown-ms=100
+    Mod+Ctrl+Down move-workspace down repeat=#true cooldown-ms=100
+
+    // Optional: cycle floating windows instead of toggling layers.
+    // Mod+Tab focus-floating next
+
+    // Volume and playback (WirePlumber and playerctl)
+    XF86AudioRaiseVolume spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "7%+"
+    XF86AudioLowerVolume spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "7%-"
+    XF86AudioMute spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"
+    XF86AudioMicMute spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"
+    XF86AudioPlay spawn "playerctl" "play-pause"
+    XF86AudioNext spawn "playerctl" "next"
+    XF86AudioPrev spawn "playerctl" "previous"
+    XF86AudioStop spawn "playerctl" "stop"
 }

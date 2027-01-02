@@ -38,7 +38,8 @@ Outputs refresh independently. See <<multiple-outputs,using several outputs>>
 for navigation and window placement.
 
 Use `Ctrl+Alt+F1` through `Ctrl+Alt+F12` to switch VTs. To end the session,
-run `nagi msg quit` or press `Ctrl+Alt+Backspace` on a direct VT.
+run `nagi msg quit` or bind `quit` in your configuration. There is no
+built-in shortcut to exit the session.
 Closing the client does not end the session.
 
 [[desktop-login]]
@@ -146,7 +147,7 @@ display. Panels reserve space only on their own output.
 
 [cols="2,3",options="header"]
 |===
-|Default shortcut |Action
+|Suggested shortcut |Action
 |Super+Alt+Page Up / Down |`focus-output previous` / `next`
 |Super+Alt+Shift+Page Up / Down |`move-window-to-output previous` / `next`
 |Super+Alt+Ctrl+Page Up / Down |`move-column-to-output previous` / `next`
@@ -195,35 +196,11 @@ report `applied: false`.
 |Binding |Action |Effect
 |Super+Left / Right |`focus-column left`, `focus-column right` |Restore the adjacent column's selection.
 |Super+Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
-|Super+wheel up / down |`focus-column left`, `focus-column right` |Select the adjacent column.
-|Super+Ctrl+wheel up / down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
 |Alt+Tab |`focus-window down --wrap` |Select the next row, wrapping to the top.
-|Super+U |`focus-window urgent` |Focus the window that has waited longest for attention.
 |Super+Q |`close-window` |Request close.
-|Super+Shift+Left / Right |`move-column left`, `move-column right` |Move the entire column.
-|Super+Shift+Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the window and follow it.
-|Super+Ctrl+Up / Down |`move-workspace up`, `move-workspace down` |Swap the active workspace with an occupied neighbor. Empty workspaces cannot be reordered.
-|Super+Ctrl+Left / Right |`consume-or-expel left`, `consume-or-expel right` |Join or split a column.
-|Super+S / Super+Shift+S |`set-column-width next`, `set-window-height next` |Cycle width or height presets.
-|Super+G |`set-column-display toggle` |Switch between stacked and tabbed rows.
-|Super+H |`tag toggle transparent` |Toggle the 12% opacity rule.
-|Super+[ / Super+] |`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column at the bottom, or split the selected row into its own column on that side.
-|Super+R / Super+Shift+R |`set-column-width next`, `set-column-width previous` |Cycle through the configured column widths.
-|Super+Ctrl+Shift+R |`set-window-height next` |Cycle height presets. Use `previous` to reverse.
-|Super+Ctrl+R |`set-window-height reset` |Return the selected row to automatic sizing.
-|Super+F |`set-column-full-width toggle` |Toggle full width, retaining the previous width.
-|Super+Shift+F |`set-fullscreen toggle` |Toggle fullscreen for the focused window.
-|Super+M |`set-maximized toggle` |Toggle maximization up to the usable edges.
 |Super+V |`set-overview toggle` |Open or close the <<overview,overview>>.
 |Super+Space |`set-floating toggle` |Detach the selected window or return it to a new column.
 |Super+Tab |`focus-layer toggle` |Switch between tiled and floating windows.
-|Super+C |`center-column` |Center the current column without resizing it.
-|Super+Page Up / Down |`focus-workspace up`, `focus-workspace down` |Switch workspaces.
-|Super+Shift+Page Up / Down |`move-window-to-workspace up`, `move-window-to-workspace down` |Move the focused window and follow it.
-|Super+Ctrl+Page Up / Down |`move-column-to-workspace up`, `move-column-to-workspace down` |Move the whole column and follow it.
-|Super+Ctrl+F |`expand-column` |Fill space left by fully visible columns. With forced centering or no visible neighbors, use full width.
-|Super+Minus / Equal |`set-column-width SIZE` |Decrease or increase by ten percentage points.
-|Super+Shift+Minus / Equal |`set-window-height SIZE` |Adjust the selected row by ten percentage points.
 |===
 
 === Mouse movement and resizing
@@ -260,7 +237,7 @@ window, not from an unbounded hardware mouse stream.
 An application can also request keyboard shortcuts while it has keyboard
 focus. For example, Super+V then goes to the application rather than opening
 the overview. Pointer shortcuts are separate. In a direct session the VT
-switch and exit combinations under <<direct-session>> remain available.
+switch shortcuts under <<direct-session>> remain available.
 
 Press *Super+Escape* to release both the pointer and keyboard shortcuts.
 This combination is reserved only during capture. Requests from that focus
@@ -306,8 +283,8 @@ By default, dialogs with a mapped parent float on the parent's workspace,
 and fixed-height windows also open floating. See
 link:12_configuration.adoc#window-opening[opening rules] for overrides.
 Floating windows stay above the scrolling strip. Click to raise one, or use
-`focus-floating next`. With a floating window selected, Super+Shift+Left or
-Right moves it by 48 logical pixels. The width and height controls resize it relative
+`focus-floating next`. With a floating window selected, `move-column left` or
+`move-column right` moves it by 48 logical pixels. The width and height controls resize it relative
 to the usable area. Move it between workspaces as a window, not as a column.
 
 For floating, fullscreen, maximization and full column width, use `on` or
@@ -333,7 +310,15 @@ link:12_configuration.adoc#_keyboard_shortcuts[`keybinds`].
 |`focus-floating next` |Focus the floating layer or cycle through its windows.
 |`move-window up`, `move-window down` |Swap the selected row with its neighbor, or move a floating window vertically by up to 48 logical pixels.
 |`set-column-display normal`, `set-column-display tabbed` |Show rows together or give the selected row the column's full height.
-|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window. Only `tag toggle transparent` has a default shortcut.
+|`tag add NAME`, `tag remove NAME`, `tag toggle NAME` |Change a label on the selected window.
+|`move-column left`, `move-column right` |Move the entire column.
+|`consume-or-expel left`, `consume-or-expel right` |Join the adjacent column or split the selected row into its own column.
+|`move-workspace up`, `move-workspace down` |Swap the active workspace with an occupied neighbor.
+|`set-column-width SIZE`, `set-window-height SIZE` |Use a size, a signed change or a preset (`next` or `previous`). Use `reset` for automatic row height.
+|`set-column-full-width toggle` |Toggle full width, retaining the previous width.
+|`expand-column` |Fill space left by fully visible columns.
+|`center-column` |Center the current column without resizing it.
+|`set-maximized toggle`, `set-fullscreen toggle` |Toggle maximization or fullscreen for the selected window.
 |`tag clear` |Remove all its labels.
 |`focus-window previous` |Switch back and forth between the two most recently focused windows, even across workspaces and outputs.
 |`focus-workspace INDEX` |Jump to a workspace and restore its selection and view.
@@ -370,7 +355,7 @@ Use `nagi msg query workspaces` for the current numbers and
 one. Selecting the current workspace does nothing.
 
 To open a new empty workspace, select the number immediately after the last
-occupied workspace or press Super+Page Down from the last occupied workspace.
+occupied workspace or press Super+Down from the last occupied workspace.
 nagi does not fill gaps. Leaving an empty workspace removes it.
 
 By default, index 1 is always empty. On an
@@ -497,7 +482,7 @@ queries report the `from` color; `border_color` describes the inactive border.
 A background window can request attention via `xdg-activation-v1`. For example,
 with `bell.urgent=yes` in foot, a terminal bell sets `urgent` in the window
 query and event stream without changing workspaces or interrupting typing.
-The flag clears on keyboard focus or unmap. Press Super+U to visit pending
+The flag clears on keyboard focus or unmap. Use `focus-window urgent` to visit pending
 windows in order of their first request, including those on other workspaces.
 Repeated requests from the same window keep its place in the queue.
 

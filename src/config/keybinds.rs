@@ -196,15 +196,17 @@ mod tests {
 
     #[test]
     fn quit_binding_runs_once_per_press() {
-        let keys = Config::parse("keybinds { Super+x quit; }".into())
+        let keys = Config::parse("keybinds { Ctrl+Alt+BackSpace quit; }".into())
             .unwrap()
-            .keybinds;
+            .keybinds
+            .with_defaults();
         let mods = ModifiersState {
-            logo: true,
+            ctrl: true,
+            alt: true,
             ..Default::default()
         };
         assert_eq!(
-            keys.lookup(&mods, KEY_x),
+            keys.lookup(&mods, KEY_BackSpace),
             Some(Some(&Binding::once(Operation::Quit)))
         );
     }

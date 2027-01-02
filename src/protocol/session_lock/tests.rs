@@ -397,8 +397,8 @@ fn locking_during_dispatch_does_not_release_a_consumed_shortcut_to_the_editor() 
     app.bind::<wl_seat::WlSeat>()
         .get_keyboard(&app.queue.handle(), ());
     app.editor(&mut server);
-    // Super+U is consumed by the compositor; only Super reached the editor.
-    for code in [125u32, 22] {
+    // Super+Left is consumed by the compositor; only Super reached the editor.
+    for code in [125u32, 105] {
         server.nagi.process_keyboard_event(
             Keycode::from(code + 8),
             KeyState::Pressed,
@@ -415,7 +415,7 @@ fn locking_during_dispatch_does_not_release_a_consumed_shortcut_to_the_editor() 
         server.nagi.restore_keyboard_root(serial);
     }
     app.sync(&mut server);
-    assert!(!app.events.keys.contains(&22));
+    assert!(!app.events.keys.contains(&105));
     let keyboard = server.nagi.seat.get_keyboard().unwrap();
     assert!(keyboard.current_focus().is_none());
     assert!(keyboard.pressed_keys().is_empty());

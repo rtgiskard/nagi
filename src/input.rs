@@ -857,11 +857,7 @@ impl Nagi {
             };
             let raw = sym.raw();
             if direct && mods.ctrl && mods.alt && reserved_key(raw) {
-                if raw == keysyms::KEY_BackSpace {
-                    state.request_exit();
-                } else {
-                    state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
-                }
+                state.switch_vt((raw - keysyms::KEY_F1 + 1) as i32);
                 state.consumed_keys.push(code);
                 return FilterResult::Intercept(None);
             }
@@ -997,10 +993,7 @@ pub(crate) fn axis_frame<I: InputBackend>(
 }
 
 fn reserved_key(raw: u32) -> bool {
-    matches!(
-        raw,
-        keysyms::KEY_BackSpace | keysyms::KEY_F1..=keysyms::KEY_F12
-    )
+    matches!(raw, keysyms::KEY_F1..=keysyms::KEY_F12)
 }
 
 #[cfg(test)]
@@ -1032,12 +1025,12 @@ mod tests {
     }
 
     #[test]
-    fn direct_session_only_reserves_vts_and_exit_with_ctrl_alt() {
+    fn direct_session_only_reserves_vts_with_ctrl_alt() {
         use smithay::input::keyboard::keysyms::*;
-        for key in [KEY_F1, KEY_F12, KEY_BackSpace] {
+        for key in [KEY_F1, KEY_F12] {
             assert!(super::reserved_key(key));
         }
-        for key in [KEY_Return, KEY_F13, KEY_t] {
+        for key in [KEY_BackSpace, KEY_Return, KEY_F13, KEY_t] {
             assert!(!super::reserved_key(key));
         }
     }

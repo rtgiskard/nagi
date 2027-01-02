@@ -199,7 +199,7 @@ impl Nagi {
             ime_keys: has_input_method.then(Default::default),
             environment: std::mem::take(&mut config.environment).into(),
             desktop_session: crate::session::DesktopSession::AdHoc,
-            keybinds: std::mem::take(&mut config.keybinds).with_navigation(),
+            keybinds: std::mem::take(&mut config.keybinds).with_defaults(),
             cursor_config: std::mem::take(&mut config.cursor),
         })
     }

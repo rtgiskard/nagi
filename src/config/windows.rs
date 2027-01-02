@@ -238,9 +238,6 @@ impl Windows {
     pub(crate) fn policy(&self, window: WindowMatch<'_>) -> WindowPolicy {
         let mut policy = WindowPolicy::default();
         policy.border.enabled = window.floating;
-        if window.tags.iter().any(Tag::is_transparent) {
-            policy.opacity = 0.12;
-        }
         for rule in &self.rules {
             if !rule.has_style || !rule.applies(&window) {
                 continue;
@@ -709,6 +706,19 @@ mod tests {
         .windows;
         assert!(windows.depends_on_title());
         assert!(windows.depends_on_app_id());
+    }
+
+    #[test]
+    fn tags_without_matching_rules_do_not_change_opacity() {
+        let windows = Config::parse(String::new()).unwrap().windows;
+        let tagged = WindowMatch {
+            tags: &["transparent".parse().unwrap()],
+            ..Default::default()
+        };
+        assert_eq!(
+            windows.policy(tagged).opacity,
+            windows.policy(WindowMatch::default()).opacity
+        );
     }
 
     #[test]

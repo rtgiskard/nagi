@@ -59,6 +59,7 @@ pub(crate) struct Binding {
     cooldown: Option<usize>,
 }
 
+#[cfg(test)]
 impl Binding {
     pub fn once(action: Operation) -> Self {
         Self {

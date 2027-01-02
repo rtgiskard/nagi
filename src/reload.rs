@@ -29,7 +29,7 @@ fn apply_config(state: &mut Nagi, mut config: config::Config) -> Result<()> {
         keyboard_handle.change_repeat_info(repeat_rate, repeat_delay);
     }
 
-    state.keybinds = std::mem::take(&mut config.keybinds).with_navigation();
+    state.keybinds = std::mem::take(&mut config.keybinds).with_defaults();
     state.cancel_key_repeat();
     state.environment = config.environment.into();
     if state.direct_session() {
