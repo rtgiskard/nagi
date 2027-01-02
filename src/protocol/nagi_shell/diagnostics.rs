@@ -6,21 +6,30 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, backend::ClientI
 
 pub(super) struct Measurement {
     owner: NagiDiagnosticsV1,
+    cookie: u32,
     timer: RegistrationToken,
+}
+
+impl Measurement {
+    fn stop(&self, state: &mut Nagi) {
+        state.events.remove(self.timer);
+        state.cancel_stats();
+    }
 }
 
 pub(super) fn cancel(state: &mut Nagi, resource: Option<&NagiDiagnosticsV1>) {
     let pending = &mut state.nagi_shell.measurement;
     if let Some(measurement) = pending.take_if(|m| Some(&m.owner) == resource) {
-        state.events.remove(measurement.timer);
-        state.cancel_stats();
+        measurement.stop(state);
     }
 }
 
 pub(super) fn cancel_pending(state: &mut Nagi) {
     if let Some(measurement) = state.nagi_shell.measurement.take() {
-        state.events.remove(measurement.timer);
-        state.cancel_stats();
+        measurement.stop(state);
+        measurement
+            .owner
+            .failed(measurement.cookie, Failure::Unavailable);
     }
 }
 
@@ -72,12 +81,13 @@ impl Dispatch<NagiDiagnosticsV1, ()> for Nagi {
                 }
                 let timer = state.schedule_stats(warmup, duration, move |state| {
                     let measurement = state.nagi_shell.measurement.take().unwrap();
-                    state.publish_stats(&measurement.owner, cookie);
+                    state.publish_stats(&measurement.owner, measurement.cookie);
                 });
                 match timer {
                     Ok(timer) => {
                         state.nagi_shell.measurement = Some(Measurement {
                             owner: resource.clone(),
+                            cookie,
                             timer,
                         });
                     }
