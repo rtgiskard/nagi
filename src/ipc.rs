@@ -18,7 +18,7 @@ use std::{
 
 const HELP: &str = "Usage: nagi msg action NAME [ARG] [ARG] [OPTIONS]
        nagi msg query windows|workspaces|focused-window|drm|outputs [--json]
-       nagi msg event-stream [--json]
+       nagi msg event-stream [focused-window|workspaces] [--json]
        nagi msg stats [--warmup TIME] [--duration TIME] [--json]
        nagi msg reload [--json]
        nagi msg quit [--json]
@@ -82,6 +82,8 @@ fn json_only(args: impl Iterator<Item = std::ffi::OsString>) -> Result<bool> {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DesktopQuery {
     Stream,
+    StreamWorkspaces,
+    StreamFocusedWindow,
     Windows,
     Workspaces,
     FocusedWindow,
@@ -185,8 +187,20 @@ pub(crate) fn client(mut args: env::ArgsOs) -> Result<()> {
             print_control(action, json_out)
         }
         Some("event-stream") => {
-            json_out = json_only(args)?;
-            inspect::run(DesktopQuery::Stream, json_out)
+            let mut stream = DesktopQuery::Stream;
+            for arg in args {
+                match arg.to_str() {
+                    Some("--json") if !json_out => json_out = true,
+                    Some("focused-window") if stream == DesktopQuery::Stream => {
+                        stream = DesktopQuery::StreamFocusedWindow;
+                    }
+                    Some("workspaces") if stream == DesktopQuery::Stream => {
+                        stream = DesktopQuery::StreamWorkspaces;
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            inspect::run(stream, json_out)
         }
         Some("query") => {
             let name = args

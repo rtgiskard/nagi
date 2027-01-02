@@ -3,11 +3,16 @@
 :toclevels: 2
 
 nagi implements `nagi-shell-v1` for desktop shell clients and `nagi msg` in
-both nested and direct sessions. Use the
+both nested and direct sessions. The integration path for desktop control and
+state is the Wayland IPC connection selected by `WAYLAND_SOCKET` or
+`WAYLAND_DISPLAY`; `nagi msg` is a short-lived Wayland client, not a second
+Unix socket, daemon or server-side command parser. Use the
 link:../protocol/nagi-shell-v1.xml[protocol XML] as the wire reference for
 requests, events, argument types and flags. nagi generates its client and
 server bindings from this file at build time. External clients should generate
-bindings from the same XML revision with `wayland-scanner`.
+bindings from the same XML revision with `wayland-scanner`; they should use the
+protocol directly rather than parse `nagi msg` output. JSON and human-readable
+text are CLI-side presentation formats, never wire formats.
 
 == Connecting and choosing an interface
 
@@ -223,10 +228,13 @@ server-side CLI parser is involved.
 
 * `query windows`, `query workspaces` and `query focused-window` request an
   inspection and print the requested part of the completed snapshot.
-* `event-stream` subscribes to inspection changes and requests a desktop
-  snapshot on each notification, including the first. The CLI skips
+* `event-stream` without a scope subscribes to inspection changes and requests
+  a desktop snapshot on each notification, including the first. The CLI skips
   consecutive identical snapshots. Each link:10_desktop.adoc#event-stream[output record]
   replaces the previous snapshot; it is not a delta or a replay of actions.
+  `event-stream focused-window` and `event-stream workspaces` request the
+  corresponding existing inspection scopes and emit the same projection as
+  their one-shot query, without unrelated rows.
 * Every `action` sends one typed control request and waits for its matching
   result. For example, `focus-window ID` sends the decimal ID directly in
   `activate_toplevel`; `close-window ID` uses `close_toplevel` and

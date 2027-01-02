@@ -405,9 +405,13 @@ Client size limits can override the requested dimensions.
 == Inspecting the desktop
 
 Run `nagi msg` as the session user, normally from a terminal inside nagi.
-`WAYLAND_DISPLAY` selects the display by absolute path or by name relative to
-`XDG_RUNTIME_DIR`. If `WAYLAND_SOCKET` is set, its inherited file descriptor
-takes precedence and `WAYLAND_DISPLAY` is not required.
+`nagi msg` is a reference client for the same Wayland IPC used by panels and
+other shell integrations; it does not expose a separate IPC socket. For a
+persistent integration, bind `nagi_shell_v1` on the selected Wayland display
+and use its typed child interfaces directly. `WAYLAND_DISPLAY` selects the
+display by absolute path or by name relative to `XDG_RUNTIME_DIR`. If
+`WAYLAND_SOCKET` is set, its inherited file descriptor takes precedence and
+`WAYLAND_DISPLAY` is not required.
 
 [source,sh]
 ----
@@ -521,6 +525,14 @@ intermediate positions and sizes are sampled on redraw. Ending the drag
 publishes any remaining change without waiting for another frame. Changes
 can be combined; do not count lines to infer individual actions. Omit
 `--json` for human-readable output.
+
+Use `nagi msg event-stream focused-window --json` when only keyboard focus is
+needed, or `nagi msg event-stream workspaces --json` when workspace selection
+is enough. These scoped streams use the corresponding inspection scope and
+have the same JSON shape as `query focused-window` or `query workspaces`; they
+avoid transferring unrelated window or workspace rows. All streams still emit
+complete snapshots for their selected scope, skip consecutive identical
+snapshots and preserve the same subscription limits.
 
 Each inspection is bounded to at most 4096 workspace and toplevel rows.
 The stream uses an inspection subscription. Desktop and inspection

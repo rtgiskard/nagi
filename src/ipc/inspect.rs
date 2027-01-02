@@ -7,57 +7,97 @@ use crate::{
         nagi_toplevel_v1::State,
     },
 };
-use serde_json::{Value, json};
-use std::{io::Write, mem};
+use serde::Serialize;
+use std::io::Write;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
 pub(super) fn run(query: DesktopQuery, json_out: bool) -> Result<()> {
     let (mut client, mut queue) = Client::connect(Capability::Inspection, Catalog::new(query))?;
-    if query == DesktopQuery::Stream {
+    if query.is_stream() {
         // Inspection notifications are independent of snapshot completion. The
         // first notification is bounded by subscribe_inspection's wait; later
         // notifications coalesce while a snapshot is being assembled.
         client.subscribe_inspection(&mut queue)?;
     }
-    let mut previous = None;
+    let mut previous: Option<Snapshot> = None;
+    let mut json_buffer = Vec::new();
     loop {
-        if query == DesktopQuery::Stream {
+        if query.is_stream() {
             client.next_batch(&mut queue)?;
         }
-        let value = snapshot(&mut client, &mut queue)?;
-        if query != DesktopQuery::Stream {
+        let model = snapshot(&mut client, &mut queue)?;
+        if !query.is_stream() {
+            let value = serde_json::to_value(model)?;
             return super::print_response(&value, json_out);
         }
-        if previous.as_ref() == Some(&value) {
+        let old = previous.take();
+        if old.as_ref() == Some(&model) {
+            previous = old;
+            model.recycle(&mut client.data);
             continue;
         }
         if !super::output(|out| {
             if json_out {
-                serde_json::to_writer(&mut *out, &value)?;
+                json_buffer.clear();
+                serde_json::to_writer(&mut json_buffer, &model)?;
+                out.write_all(&json_buffer)?;
             } else {
+                let value = serde_json::to_value(&model)?;
                 crate::cli::print_human(out, &value)?;
             }
             writeln!(out)
         })? {
             return Ok(());
         }
-        previous = Some(value);
+        if let Some(old) = old {
+            old.recycle(&mut client.data);
+        }
+        previous = Some(model);
     }
 }
 
 fn snapshot(
     client: &mut Client<Catalog>,
     queue: &mut EventQueue<Client<Catalog>>,
-) -> Result<Value> {
+) -> Result<Snapshot> {
+    client.data.reset();
     let query = client.data.query;
-    let scope = match query {
-        DesktopQuery::Stream | DesktopQuery::Windows => InspectionScope::Desktop,
-        DesktopQuery::Workspaces => InspectionScope::Workspaces,
-        DesktopQuery::FocusedWindow => InspectionScope::FocusedWindow,
-    };
+    let scope = query.scope();
     client.shell().inspect(scope, &queue.handle(), ());
     client.wait(queue, |client| client.data.done)?;
-    Ok(mem::replace(&mut client.data, Catalog::new(query)).into_value())
+    Ok(client.data.finish())
+}
+
+impl DesktopQuery {
+    fn is_stream(self) -> bool {
+        matches!(
+            self,
+            Self::Stream | Self::StreamWorkspaces | Self::StreamFocusedWindow
+        )
+    }
+
+    fn scope(self) -> InspectionScope {
+        match self {
+            Self::Stream | Self::Windows => InspectionScope::Desktop,
+            Self::StreamWorkspaces | Self::Workspaces => InspectionScope::Workspaces,
+            Self::StreamFocusedWindow | Self::FocusedWindow => InspectionScope::FocusedWindow,
+        }
+    }
+
+    fn includes_windows(self) -> bool {
+        matches!(self, Self::Stream | Self::Windows)
+    }
+
+    fn includes_workspaces(self) -> bool {
+        matches!(
+            self,
+            Self::Stream | Self::StreamWorkspaces | Self::Workspaces
+        )
+    }
+
+    fn is_focused_window(self) -> bool {
+        matches!(self, Self::StreamFocusedWindow | Self::FocusedWindow)
+    }
 }
 
 impl Dispatch<NagiInspectV1, ()> for Client<Catalog> {
@@ -78,7 +118,83 @@ impl Dispatch<NagiInspectV1, ()> for Client<Catalog> {
     }
 }
 
-struct Workspace {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_output: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primary_output: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows: Option<Vec<WindowSnapshot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focused_window: Option<Option<WindowSnapshot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces: Option<Vec<WorkspaceSnapshot>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct WindowSnapshot {
+    id: u64,
+    output: Option<String>,
+    workspace: u32,
+    workspace_id: u64,
+    size: [i32; 2],
+    focused: bool,
+    floating: bool,
+    fullscreen: bool,
+    maximized: bool,
+    urgent: bool,
+    tags: Vec<String>,
+    app_id: Option<String>,
+    title: Option<String>,
+    column: Option<u32>,
+    row: Option<u32>,
+    column_display: Option<&'static str>,
+    target: Option<[f64; 4]>,
+    opacity: Option<f64>,
+    clip_to_geometry: Option<bool>,
+    corner_radius: Option<f64>,
+    border: Option<bool>,
+    border_width: Option<f64>,
+    border_color: Option<[f64; 4]>,
+    focus_ring: Option<bool>,
+    focus_ring_width: Option<f64>,
+    focus_ring_active_color: Option<[f64; 4]>,
+    focus_ring_inactive_color: Option<[f64; 4]>,
+    focus_ring_urgent_color: Option<[f64; 4]>,
+    shadow: Option<bool>,
+    shadow_softness: Option<f64>,
+    shadow_spread: Option<f64>,
+    shadow_color: Option<[f64; 4]>,
+    shadow_offset: Option<[f64; 2]>,
+}
+
+impl Snapshot {
+    fn recycle(self, catalog: &mut Catalog) {
+        if let Some(windows) = self.windows
+            && catalog.windows.capacity() < windows.capacity()
+        {
+            catalog.windows = windows;
+        }
+        if let Some(workspaces) = self.workspaces
+            && catalog.workspaces.capacity() < workspaces.capacity()
+        {
+            catalog.workspaces = workspaces;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct WorkspaceSnapshot {
+    active: bool,
+    index: u32,
+    id: u64,
+    selected_window_id: Option<u64>,
+    window_count: u32,
+    output: Option<String>,
+}
+
+struct PendingWorkspace {
     id: u64,
     index: u32,
     active: bool,
@@ -90,9 +206,9 @@ struct Catalog {
     query: DesktopQuery,
     active_output: Option<String>,
     primary_output: Option<String>,
-    workspace: Option<Workspace>,
-    windows: Vec<Value>,
-    workspaces: Vec<Value>,
+    workspace: Option<PendingWorkspace>,
+    windows: Vec<WindowSnapshot>,
+    workspaces: Vec<WorkspaceSnapshot>,
     done: bool,
 }
 
@@ -107,6 +223,15 @@ impl Catalog {
             workspaces: Vec::new(),
             done: false,
         }
+    }
+
+    fn reset(&mut self) {
+        self.active_output = None;
+        self.primary_output = None;
+        self.workspace = None;
+        self.windows.clear();
+        self.workspaces.clear();
+        self.done = false;
     }
 
     fn event(&mut self, event: Event) -> Result<(), &'static str> {
@@ -127,7 +252,7 @@ impl Catalog {
                 if self.workspace.is_some() {
                     return Err("workspace missing selection");
                 }
-                self.workspace = Some(Workspace {
+                self.workspace = Some(PendingWorkspace {
                     id: identifier.parse().map_err(|_| "invalid workspace ID")?,
                     index,
                     active: active != 0,
@@ -147,30 +272,50 @@ impl Catalog {
                     .ok_or("toplevel outside workspace")?;
                 let flags = State::from_bits_retain(flags.into());
                 let focused = flags.contains(State::Focused);
-                workspace.include_window = match self.query {
-                    DesktopQuery::Workspaces => false,
-                    DesktopQuery::FocusedWindow => focused,
-                    _ => true,
+                workspace.include_window = if self.query.is_focused_window() {
+                    focused
+                } else {
+                    self.query.includes_windows()
                 };
                 if workspace.include_window {
                     let id = identifier
                         .parse::<u64>()
                         .map_err(|_| "invalid toplevel ID")?;
-                    // wayland-client has decoded fixed arguments to f64 already.
-                    // Only committed visual sizes are integer catalog fields.
-                    self.windows.push(json!({
-                        "id": id,
-                        "output": workspace.output,
-                        "workspace": workspace.index,
-                        "workspace_id": workspace.id,
-                        "size": [width as i32, height as i32],
-                        "focused": focused,
-                        "floating": flags.contains(State::Floating),
-                        "fullscreen": flags.contains(State::Fullscreen),
-                        "maximized": flags.contains(State::Maximized),
-                        "urgent": flags.contains(State::Urgent),
-                        "tags": [],
-                    }));
+                    self.windows.push(WindowSnapshot {
+                        id,
+                        output: workspace.output.clone(),
+                        workspace: workspace.index,
+                        workspace_id: workspace.id,
+                        size: [width as i32, height as i32],
+                        focused,
+                        floating: flags.contains(State::Floating),
+                        fullscreen: flags.contains(State::Fullscreen),
+                        maximized: flags.contains(State::Maximized),
+                        urgent: flags.contains(State::Urgent),
+                        tags: Vec::new(),
+                        app_id: None,
+                        title: None,
+                        column: None,
+                        row: None,
+                        column_display: None,
+                        target: None,
+                        opacity: None,
+                        clip_to_geometry: None,
+                        corner_radius: None,
+                        border: None,
+                        border_width: None,
+                        border_color: None,
+                        focus_ring: None,
+                        focus_ring_width: None,
+                        focus_ring_active_color: None,
+                        focus_ring_inactive_color: None,
+                        focus_ring_urgent_color: None,
+                        shadow: None,
+                        shadow_softness: None,
+                        shadow_spread: None,
+                        shadow_color: None,
+                        shadow_offset: None,
+                    });
                 }
             }
             Event::Selection {
@@ -178,20 +323,19 @@ impl Catalog {
                 window_count,
             } => {
                 let workspace = self.workspace.take().ok_or("selection outside workspace")?;
-                if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Workspaces) {
+                if self.query.includes_workspaces() {
                     let selected = selected_window_id
                         .map(|id| id.parse::<u64>())
                         .transpose()
                         .map_err(|_| "invalid selected window ID")?;
-                    let mut item = json!({
-                        "active": workspace.active,
-                        "index": workspace.index,
-                        "id": workspace.id,
-                        "selected_window_id": selected,
-                        "window_count": window_count,
+                    self.workspaces.push(WorkspaceSnapshot {
+                        active: workspace.active,
+                        index: workspace.index,
+                        id: workspace.id,
+                        selected_window_id: selected,
+                        window_count,
+                        output: workspace.output,
                     });
-                    item["output"] = workspace.output.into();
-                    self.workspaces.push(item);
                 }
             }
             Event::Done { .. } => {
@@ -212,70 +356,74 @@ impl Catalog {
         Ok(())
     }
 
-    fn into_value(mut self) -> Value {
-        let mut result = json!({});
-        if self.query != DesktopQuery::FocusedWindow {
-            result["active_output"] = self.active_output.into();
-            result["primary_output"] = self.primary_output.into();
+    fn finish(&mut self) -> Snapshot {
+        let collected_windows = std::mem::take(&mut self.windows);
+        let workspaces = std::mem::take(&mut self.workspaces);
+        let (windows, focused_window) = if self.query.is_focused_window() {
+            (None, Some(collected_windows.into_iter().next()))
+        } else {
+            (
+                self.query.includes_windows().then_some(collected_windows),
+                None,
+            )
+        };
+        Snapshot {
+            active_output: (!self.query.is_focused_window()).then_some(self.active_output.clone()),
+            primary_output: (!self.query.is_focused_window())
+                .then_some(self.primary_output.clone()),
+            windows,
+            focused_window,
+            workspaces: self.query.includes_workspaces().then_some(workspaces),
         }
-        if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Windows) {
-            result["windows"] = Value::Array(self.windows);
-        } else if self.query == DesktopQuery::FocusedWindow {
-            result["focused_window"] = self.windows.pop().unwrap_or(Value::Null);
-        }
-        if matches!(self.query, DesktopQuery::Stream | DesktopQuery::Workspaces) {
-            result["workspaces"] = Value::Array(self.workspaces);
-        }
-        result
     }
 }
 
-fn window_property(window: &mut Value, event: Event) -> Result<(), &'static str> {
+fn window_property(window: &mut WindowSnapshot, event: Event) -> Result<(), &'static str> {
     match event {
-        Event::AppId { app_id } => window["app_id"] = app_id.into(),
-        Event::Title { title } => window["title"] = title.into(),
+        Event::AppId { app_id } => window.app_id = app_id,
+        Event::Title { title } => window.title = title,
         Event::Tile {
             column,
             row,
             display,
         } => {
-            window["column"] = column.into();
-            window["row"] = row.into();
-            window["column_display"] = match display {
-                WEnum::Value(ColumnDisplay::Normal) => "normal".into(),
-                WEnum::Value(ColumnDisplay::Tabbed) => "tabbed".into(),
+            window.column = Some(column);
+            window.row = Some(row);
+            window.column_display = Some(match display {
+                WEnum::Value(ColumnDisplay::Normal) => "normal",
+                WEnum::Value(ColumnDisplay::Tabbed) => "tabbed",
                 _ => return Err("unknown column display"),
-            };
+            });
         }
         Event::NoTile => {
-            window["column"] = Value::Null;
-            window["row"] = Value::Null;
-            window["column_display"] = Value::Null;
+            window.column = None;
+            window.row = None;
+            window.column_display = None;
         }
         Event::Target {
             x,
             y,
             width,
             height,
-        } => window["target"] = json!([x, y, width, height]),
-        Event::NoTarget => window["target"] = Value::Null,
-        Event::Tag { name } => window["tags"].as_array_mut().unwrap().push(name.into()),
+        } => window.target = Some([x, y, width, height]),
+        Event::NoTarget => window.target = None,
+        Event::Tag { name } => window.tags.push(name),
         Event::Appearance {
             opacity,
             clip_to_geometry,
             corner_radius,
         } => {
-            window["opacity"] = opacity.into();
-            window["clip_to_geometry"] = (clip_to_geometry != 0).into();
-            window["corner_radius"] = corner_radius.into();
+            window.opacity = Some(opacity);
+            window.clip_to_geometry = Some(clip_to_geometry != 0);
+            window.corner_radius = Some(corner_radius);
         }
         Event::Border { enabled, width } => {
-            window["border"] = (enabled != 0).into();
-            window["border_width"] = width.into();
+            window.border = Some(enabled != 0);
+            window.border_width = Some(width);
         }
         Event::FocusRing { enabled, width } => {
-            window["focus_ring"] = (enabled != 0).into();
-            window["focus_ring_width"] = width.into();
+            window.focus_ring = Some(enabled != 0);
+            window.focus_ring_width = Some(width);
         }
         Event::Shadow {
             enabled,
@@ -284,10 +432,10 @@ fn window_property(window: &mut Value, event: Event) -> Result<(), &'static str>
             offset_x,
             offset_y,
         } => {
-            window["shadow"] = (enabled != 0).into();
-            window["shadow_softness"] = softness.into();
-            window["shadow_spread"] = spread.into();
-            window["shadow_offset"] = json!([offset_x, offset_y]);
+            window.shadow = Some(enabled != 0);
+            window.shadow_softness = Some(softness);
+            window.shadow_spread = Some(spread);
+            window.shadow_offset = Some([offset_x, offset_y]);
         }
         Event::Color {
             role,
@@ -296,15 +444,21 @@ fn window_property(window: &mut Value, event: Event) -> Result<(), &'static str>
             blue,
             alpha,
         } => {
-            let key = match role {
-                WEnum::Value(ColorRole::Border) => "border_color",
-                WEnum::Value(ColorRole::FocusRingActive) => "focus_ring_active_color",
-                WEnum::Value(ColorRole::FocusRingInactive) => "focus_ring_inactive_color",
-                WEnum::Value(ColorRole::FocusRingUrgent) => "focus_ring_urgent_color",
-                WEnum::Value(ColorRole::Shadow) => "shadow_color",
-                _ => return Ok(()),
-            };
-            window[key] = json!([red, green, blue, alpha]);
+            let color = [red, green, blue, alpha];
+            match role {
+                WEnum::Value(ColorRole::Border) => window.border_color = Some(color),
+                WEnum::Value(ColorRole::FocusRingActive) => {
+                    window.focus_ring_active_color = Some(color)
+                }
+                WEnum::Value(ColorRole::FocusRingInactive) => {
+                    window.focus_ring_inactive_color = Some(color)
+                }
+                WEnum::Value(ColorRole::FocusRingUrgent) => {
+                    window.focus_ring_urgent_color = Some(color)
+                }
+                WEnum::Value(ColorRole::Shadow) => window.shadow_color = Some(color),
+                _ => {}
+            }
         }
         _ => {}
     }
@@ -314,6 +468,7 @@ fn window_property(window: &mut Value, event: Event) -> Result<(), &'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     fn workspace(index: u32, output: Option<&str>) -> Event {
         Event::Workspace {
@@ -433,7 +588,8 @@ mod tests {
             .unwrap();
             client.subscribe_inspection(&mut queue).unwrap();
             client.next_batch(&mut queue).unwrap();
-            let first = super::snapshot(&mut client, &mut queue).unwrap();
+            let first =
+                serde_json::to_value(super::snapshot(&mut client, &mut queue).unwrap()).unwrap();
             assert_eq!(first["active_output"], "nested");
             let workspaces = first["workspaces"].as_array().unwrap();
             assert_eq!(
@@ -452,7 +608,8 @@ mod tests {
             let control = client.shell().control(&queue.handle(), ());
             control.activate_workspace(1, id);
             client.next_batch(&mut queue).unwrap();
-            let next = super::snapshot(&mut client, &mut queue).unwrap();
+            let next =
+                serde_json::to_value(super::snapshot(&mut client, &mut queue).unwrap()).unwrap();
             assert_eq!(next["active_output"], "other");
             assert_eq!(next["primary_output"], "nested");
             assert_eq!(next["windows"], json!([]));
@@ -492,7 +649,7 @@ mod tests {
         window(&mut catalog, 7, State::Fullscreen);
         catalog.event(selection(Some(7), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
-        catalog.into_value()
+        serde_json::to_value(catalog.finish()).unwrap()
     }
 
     #[test]
@@ -556,13 +713,28 @@ mod tests {
     }
 
     #[test]
+    fn scoped_streams_match_their_one_shot_projection() {
+        assert_eq!(
+            snapshot(DesktopQuery::StreamFocusedWindow),
+            snapshot(DesktopQuery::FocusedWindow)
+        );
+        assert_eq!(
+            snapshot(DesktopQuery::StreamWorkspaces),
+            snapshot(DesktopQuery::Workspaces)
+        );
+    }
+
+    #[test]
     fn selection_does_not_imply_focus() {
         let mut catalog = Catalog::new(DesktopQuery::FocusedWindow);
         catalog.event(workspace(2, None)).unwrap();
         window(&mut catalog, 42, State::Floating);
         catalog.event(selection(Some(42), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
-        assert_eq!(catalog.into_value(), json!({"focused_window":null}));
+        assert_eq!(
+            serde_json::to_value(catalog.finish()).unwrap(),
+            json!({"focused_window":null})
+        );
     }
 
     #[test]
@@ -578,7 +750,7 @@ mod tests {
         window(&mut catalog, 7, State::Focused);
         catalog.event(selection(Some(7), 1)).unwrap();
         catalog.event(Event::Done { serial: 1 }).unwrap();
-        let value = catalog.into_value();
+        let value = serde_json::to_value(catalog.finish()).unwrap();
         assert_eq!(value.get("active_output"), Some(&Value::Null));
         assert_eq!(value.get("primary_output"), Some(&Value::Null));
         assert_eq!(value["windows"][0].get("output"), Some(&Value::Null));
