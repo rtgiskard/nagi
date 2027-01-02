@@ -422,8 +422,11 @@ nagi msg query focused-window --json
 
 Desktop queries and event streams cover all outputs. Window and workspace
 records include `output`, the connector name or `null` while detached.
-Workspace indices are local to that output. Actions without an explicit
-target use the active output. Only direct sessions expose
+Workspace indices are local to that output. A workspace's `active` flag means it
+is displayed on its own output. The `windows` and `workspaces` queries and the
+event stream also report `active_output` (the default target for actions) and
+`primary_output` at the top level. These can differ even when no window has
+keyboard focus. Both are `null` while detached. Only direct sessions expose
 link:28_development.adoc#drm-diagnostics[output queries and DRM statistics].
 All commands use the same link:92_nagi_wayland_protocol.adoc[Wayland protocol].
 Use `nagi msg --help` for syntax and add `--json` for machine-readable output.
@@ -436,13 +439,29 @@ not an `action` subcommand.
 Workspace records expose a stable numeric `id`. Each window carries that
 identifier as `workspace_id` alongside the mutable `workspace` index.
 
+Use session IDs from the latest query or event stream to target a specific
+object without first changing the selection. For example, with workspace ID
+17 and window ID 42:
+
+[source,sh]
+----
+nagi msg action focus-workspace id:17 --json
+nagi msg action close-window 42 --json
+----
+
+These forms are for the CLI, not persistent key bindings. `id:17` follows the
+workspace across reordering and output changes; a bare `17` is an index on
+the active output. An explicit close requests that the application close
+that window without first focusing it. Missing targets return `not_found`
+when policy allows the request. Do not reuse IDs across sessions.
+
 === Focus and selection
 
 `focused_window` is `null` on an empty workspace or while the overview or a
 layer surface holds keyboard focus. Each workspace still reports its own
 `selected_window_id`: selection is the compositor's remembered target for
 navigation and actions, while focus is the surface currently receiving
-keyboard input. `close-window` targets the selection, not necessarily the keyboard focus.
+keyboard input. Without an ID, `close-window` targets the selection.
 Only the active workspace, occupied workspaces and the optional leading empty
 workspace are listed.
 
@@ -498,8 +517,8 @@ the current session, not workspace positions or application names.
 Run `nagi msg event-stream --json` to follow the desktop. The first line is
 the snapshot requested after the initial inspection notification. The output is a full
 snapshot on every line, never a delta or action replay. Each subsequent line
-replaces it with the current
-`windows` and `workspaces` together. The CLI skips snapshots identical to the
+replaces it with the current windows, workspaces and output context. The CLI
+skips snapshots identical to the
 previous one. During an interactive move or resize,
 intermediate positions and sizes are sampled on redraw. Ending the drag
 publishes any remaining change without waiting for another frame. Changes

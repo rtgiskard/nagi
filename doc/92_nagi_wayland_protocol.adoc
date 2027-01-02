@@ -22,7 +22,9 @@ of 16 slots. `subscribe_desktop` starts the full desktop snapshot and its own
 client may retry after a slot is released. Other extensions do not require a
 subscription.
 Build both endpoints from the same XML: unreleased revisions of version 2
-may have incompatible request layouts.
+may have incompatible request layouts. After release, preserve opcodes,
+argument layouts and enum values. Append new messages at a higher interface
+version and mark them with `since`.
 
 [cols="2,2,4",options="header"]
 |===
@@ -44,7 +46,8 @@ replacement.
 
 A desktop subscription covers all outputs. `output(identifier, active, primary)`
 announces or updates a connector, `output_removed` retires it and `output_focus`
-identifies the active output or null. Apply these changes at the same `done`
+identifies the active output or null, independently of keyboard focus.
+Apply these changes at the same `done`
 as workspace and window updates.
 
 A workspace's `output` event names its connector or carries null while detached.
@@ -151,6 +154,10 @@ an action on timeout: it may already have taken effect.
 * `move_selection` moves a window vertically or a column horizontally.
   `set_column_display`, `set_mode`, `resize` and `tag` change the selection
   without requiring a window ID.
+* `activate_workspace` takes a workspace ID, not an index. It follows the
+  workspace to its current output and returns `not_found` if it is no longer
+  in the catalog. Use a positive decimal identifier without a sign or leading
+  zeros for both workspace and window requests.
 * `move_workspace` reorders the current workspace. `workspace_relative` targets
   `up` or `down`; `workspace_index` targets a one-based position on the active output. Choose `focus` to switch,
   or `window` or `column` to move the selection there.
@@ -168,15 +175,22 @@ an action on timeout: it may already have taken effect.
 
 == Detailed snapshots
 
-An `inspect(scope, new_id)` request creates a one-shot `nagi_inspect_v1` object.
-`scope` is the root enum `Desktop`, `Workspaces` or `FocusedWindow`. `Desktop`
-returns the complete snapshot; `Workspaces` returns workspace and selection
-records without window details; `FocusedWindow` returns only the focused window
-and its containing workspace, including the actual window count (or no group
-when there is no focused window). Each `workspace(identifier, index, output,
-active)` starts a group of windows in layout order. Its connector name or null applies to every window in the group.
-`selection` ends the group with the window count and selected window ID or null.
-The selection can name a window omitted by the requested scope.
+The wire request `inspect(new_id, scope)` creates a one-shot `nagi_inspect_v1`.
+Bindings that return the new object take only the scope as a protocol argument.
+
+* `desktop` returns the complete snapshot.
+* `workspaces` returns workspace and selection records without window details.
+* `focused_window` returns only the keyboard focus and its containing workspace,
+  or no group if no window holds focus.
+
+For `desktop` and `workspaces`, `output_context(active_output, primary_output)`
+precedes the first group. Both names are null while detached. Each
+`workspace(identifier, index, output, active)` starts a group of windows in
+layout order. Its connector name or null applies to every window in the group.
+Each output has its own active workspace, even when the seat is on another output.
+`selection` ends the group with the total window count and selected window ID
+or null. The selection can name a window omitted by the requested scope.
+
 No live proxy is needed to interpret a row. The snapshot adds tile and target
 geometry, column display
 mode, ordered tags and effective appearance to the core desktop facts.
@@ -194,8 +208,9 @@ this root, not shell batches; serials start at one and skip zero. Inspection
 watch sends one initial `inspection_changed()` and later notifications for
 invalidations, independently of `done`; the initial notification has no root
 `done`. Coalesce notifications until the next `inspect` request of any scope;
-that request acknowledges the prior notification. If the
-requested projection exceeds 4096 workspace and toplevel rows combined, `failed`
+that request acknowledges the prior notification but refreshes only its own
+scope. Invalidate other cached projections locally. If the requested projection
+exceeds 4096 workspace and toplevel rows combined, `failed`
 invalidates all rows received so far. Destroy the inspection after either
 outcome; request another for a fresh view.
 
@@ -214,8 +229,9 @@ server-side CLI parser is involved.
   replaces the previous snapshot; it is not a delta or a replay of actions.
 * Every `action` sends one typed control request and waits for its matching
   result. For example, `focus-window ID` sends the decimal ID directly in
-  `activate_toplevel`; the CLI does not look up a proxy or wait for a focus
-  event. Only the `applied` status produces `applied: true`. `spawn` and
+  `activate_toplevel`; `close-window ID` uses `close_toplevel` and
+  `focus-workspace id:ID` uses `activate_workspace`. The CLI does not look up
+  a proxy or wait for a focus event. Only the `applied` status produces `applied: true`. `spawn` and
   `unbind` are local binding operations, not IPC actions.
 * `query outputs`, `query drm` and `stats` use
   link:28_development.adoc#drm-diagnostics[direct-session diagnostics]. Match
@@ -237,7 +253,7 @@ the `desktop` capability and initial `done`. `subscribe_desktop` and
 the root emits nonfatal `subscription_failed()` and no `done`, so the client
 may retry. A root without a subscription can still use its advertised
 extensions and one-shot inspection requests. Root errors are
-`unsupported_version`, `subscription_limit` (root limit), `invalid_scope`,
+`unsupported_version`, `subscription_limit` (root or retired object limit), `invalid_scope`,
 `duplicate_extension`, `unsupported_extension` and
 `inactive_subscription`; subscription exhaustion is an event, not an action
 result.

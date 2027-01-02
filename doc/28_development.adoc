@@ -149,7 +149,10 @@ nagi msg stats --warmup 1s --duration 5s
 
 Use `--json` with any request. `outputs` lists all outputs currently published
 on the DRM card, including secondary displays. It can be empty and does not
-list unused connectors. `drm` reports the GPU and, when available, the primary
+list unused connectors. The list is ordered by logical x, then y, then
+connector name. The `transform` string uses the same spelling as the
+link:12_configuration.adoc[output configuration], for example `90` or
+`flipped-90`. `drm` reports the GPU and, when available, the primary
 output and its scanout state. It distinguishes the requested cursor and VRR
 settings, the queued planes and the last completed flip. A null value means
 unavailable. The swapchain format describes composition, not a client's direct
