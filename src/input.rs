@@ -91,6 +91,7 @@ pub struct PointerState {
     overview: overview::Controls,
     hit: Option<Hit>,
     host_position: Option<Point<f64, Logical>>,
+    pointer_initialized: bool,
     refresh: Refresh,
     absolute_dirty: bool,
     buttons: Vec<HeldButton>,
@@ -101,6 +102,20 @@ pub struct PointerState {
 }
 
 impl PointerState {
+    pub(crate) fn initialize_at_center(
+        &mut self,
+        pointer: &PointerHandle<Nagi>,
+        size: Size<i32, Physical>,
+        scale: f64,
+    ) {
+        if self.pointer_initialized {
+            return;
+        }
+        let center = size.to_f64().to_logical(scale).to_point().downscale(2.);
+        pointer.set_location(center);
+        self.pointer_initialized = true;
+    }
+
     fn take_button(&mut self, code: u32) -> Option<HeldButton> {
         let index = self.buttons.iter().position(|b| b.code == code)?;
         Some(self.buttons.swap_remove(index))

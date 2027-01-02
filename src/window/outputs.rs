@@ -62,6 +62,10 @@ impl Nagi {
         self.resize_output(&id);
         if active {
             self.refresh_keyboard_root(SERIAL_COUNTER.next_serial());
+            let pointer = self.seat.get_pointer().expect("pointer device");
+            let size = self.scene.physical_size().expect("active output");
+            self.pointer_state
+                .initialize_at_center(&pointer, size, self.scene.scale());
             self.invalidate_pointer();
         }
         self.desktop_changed();
