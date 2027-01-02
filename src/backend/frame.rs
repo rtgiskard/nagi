@@ -25,6 +25,7 @@ impl Nagi {
 pub(super) struct WinitFrame {
     damage: OutputDamageTracker,
     elements: Vec<crate::render::FrameElement>,
+    blur_scratch: Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
     invalidated: bool,
 }
 
@@ -34,6 +35,7 @@ impl WinitFrame {
             damage: OutputDamageTracker::from_output(output),
             invalidated: true,
             elements: Vec::new(),
+            blur_scratch: Vec::new(),
         }
     }
 
@@ -106,7 +108,11 @@ impl WinitFrame {
                 metrics.record_render(started, prepared, Instant::now(), self.elements.len());
             }
             if let Ok(frame) = &mut result {
-                crate::render::finish_elements(&mut self.elements, &mut frame.states);
+                crate::render::finish_elements(
+                    &mut self.elements,
+                    &mut frame.states,
+                    &mut self.blur_scratch,
+                );
             } else {
                 self.elements.clear();
             }
@@ -147,6 +153,7 @@ mod tests {
             damage: OutputDamageTracker::new((800, 600), 1.0, Transform::Normal),
             invalidated: false,
             elements: Vec::new(),
+            blur_scratch: Vec::new(),
         };
         frame.invalidate();
         frame.invalidate();

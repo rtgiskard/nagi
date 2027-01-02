@@ -854,7 +854,7 @@ impl OutputSlot {
             scanout.compositor.reset_buffers();
             scanout.retire_blank = true;
         }
-        render::finish_elements(&mut self.elements, &mut states);
+        render::finish_elements(&mut self.elements, &mut states, &mut self.blur_scratch);
 
         // Consume one-shot feedback only for the final plane configuration.
         let image = if !active || defer {

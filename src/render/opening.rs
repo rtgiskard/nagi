@@ -12,7 +12,7 @@ use smithay::{
         gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
         utils::{CommitCounter, OpaqueRegions},
     },
-    utils::{Buffer, Physical, Point, Rectangle, Scale, Transform, user_data::UserDataMap},
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 
 use super::FrameElement;
@@ -29,6 +29,7 @@ struct Target {
     id: Id,
     context: ContextId<GlesTexture>,
     texture: GlesTexture,
+    area: Area,
     scale: f64,
     tracker: OutputDamageTracker,
     commit: CommitCounter,
@@ -85,6 +86,7 @@ fn unchanged(
 
 pub(crate) struct OpeningElement {
     target: Rc<Target>,
+    src: Source,
     dst: Area,
     alpha: f32,
 }
@@ -109,8 +111,8 @@ impl OpeningBuffer {
         progress: f32,
     ) -> crate::Result<Option<OpeningElement>> {
         let factor = 0.5 + f64::from(progress) * 0.5;
-        // Bound allocations even for distant subsurfaces. Only texels in the
-        // inverse-transformed viewport can contribute to the output.
+        // Bound the storage to the largest inverse-transformed viewport; distant
+        // subsurfaces outside the opening animation never enter the target.
         let visible = scaled(item.viewport, item.bounds, factor.recip());
         let Some(area) = window
             .iter()
@@ -119,10 +121,27 @@ impl OpeningBuffer {
         else {
             return Ok(None);
         };
-        let target = self.render(renderer, window, area, item.scale)?;
+        // Allocate for the largest opening viewport once. The animation then
+        // changes only the sampled source rectangle and destination geometry.
+        let storage = scaled(item.viewport, item.bounds, 2.);
+        let storage = window
+            .iter()
+            .filter_map(|e| e.geometry(item.scale.into()).intersection(storage))
+            .reduce(|a, b| a.merge(b))
+            .unwrap_or(area);
+        let target = self.render(renderer, window, storage, item.scale)?;
         self.0.set(Some(target.clone()));
+        let source_offset: Point<f64, Buffer> = (
+            f64::from(area.loc.x - storage.loc.x),
+            f64::from(area.loc.y - storage.loc.y),
+        )
+            .into();
+        let source_size: Size<f64, Buffer> =
+            (f64::from(area.size.w), f64::from(area.size.h)).into();
+        let source = Source::new(source_offset, source_size);
         Ok(Some(OpeningElement {
             target,
+            src: source,
             dst: scaled(area, item.bounds, factor),
             alpha: progress,
         }))
@@ -142,10 +161,9 @@ impl OpeningBuffer {
         });
         // Take the old target out until the update succeeds. A frame still
         // holding it can share the snapshot, but never see it overwritten.
-        let cached = self
-            .0
-            .take()
-            .filter(|t| t.context == context && t.scale == scale && t.texture.size() == size);
+        let cached = self.0.take().filter(|t| {
+            t.context == context && t.scale == scale && t.area == area && t.texture.size() == size
+        });
         let mut target = match cached {
             Some(t) if unchanged(&t.inputs, local.clone(), scale.into()) => return Ok(t),
             Some(t) if Rc::strong_count(&t) == 1 => t,
@@ -153,6 +171,7 @@ impl OpeningBuffer {
                 id: Id::new(),
                 context,
                 texture: renderer.create_buffer(Fourcc::Abgr8888, size)?,
+                area,
                 scale,
                 tracker: OutputDamageTracker::new(area.size, scale, Transform::Normal),
                 commit: CommitCounter::default(),
@@ -206,7 +225,7 @@ impl Element for OpeningElement {
     }
 
     fn src(&self) -> Source {
-        Source::from_size(self.target.texture.size().to_f64())
+        self.src
     }
 
     fn alpha(&self) -> f32 {

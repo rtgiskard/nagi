@@ -96,8 +96,12 @@ render_elements! {
     Default=PhysicalCursorElement,
 }
 
-pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut RenderElementStates) {
-    blur::mark_sampled(elements, states);
+pub(crate) fn finish_elements(
+    elements: &mut Vec<FrameElement>,
+    states: &mut RenderElementStates,
+    blur_scratch: &mut Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
+) {
+    blur::mark_sampled(elements, states, blur_scratch);
     finish_windows(elements, states);
     elements.clear();
 }

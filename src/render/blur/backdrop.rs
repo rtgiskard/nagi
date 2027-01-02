@@ -127,8 +127,8 @@ impl Backdrop {
         elements: &[impl Element],
         index: usize,
         states: &mut RenderElementStates,
-        mut visible: Vec<Area>,
-    ) -> Vec<Area> {
+        visible: &mut Vec<Area>,
+    ) {
         let scale = blur.scale.into();
         let opaque = |element: &_| {
             let origin = Element::geometry(element, scale).loc;
@@ -138,14 +138,16 @@ impl Backdrop {
         };
         visible.clear();
         visible.extend_from_slice(blur.mask.rects());
-        visible =
-            Area::subtract_rects_many_in_place(visible, elements[..index].iter().flat_map(opaque));
+        *visible = Area::subtract_rects_many_in_place(
+            std::mem::take(visible),
+            elements[..index].iter().flat_map(opaque),
+        );
         // A thin surface can round away entirely in the half-size pass.
         // Project after subtracting foreground coverage at display resolution.
         let size = blur.bounds.size;
         let canvas = Area::from_size(((size.w + 1) / 2, (size.h + 1) / 2).into());
         let project = projection(blur.bounds, canvas);
-        for rect in &mut visible {
+        for rect in visible.iter_mut() {
             *rect = project(
                 super::footprint(*rect, blur.scale)
                     .intersection(blur.bounds)
@@ -180,9 +182,11 @@ impl Backdrop {
                     },
                 );
             }
-            visible = Area::subtract_rects_many_in_place(visible, opaque(surface).map(&project));
+            *visible = Area::subtract_rects_many_in_place(
+                std::mem::take(visible),
+                opaque(surface).map(&project),
+            );
         }
-        visible
     }
 
     pub(super) fn for_capture(&self, bounds: Area) -> Option<Self> {
@@ -346,7 +350,8 @@ mod tests {
                 s.element_was_presented(elements[i].id().clone())
             };
             assert!(!presented(&states, 3));
-            background.mark_sampled(&blur, &elements, 1, &mut states, Vec::new());
+            let mut visible = Vec::new();
+            background.mark_sampled(&blur, &elements, 1, &mut states, &mut visible);
             assert_eq!(presented(&states, 3), sampled);
             assert!(!presented(&states, 2));
             assert!(!presented(&states, 4));

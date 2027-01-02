@@ -148,6 +148,7 @@ struct OutputSlot<M = Monitor> {
     scanout: Option<Scanout>,
     recovery: Recovery,
     elements: Vec<crate::render::FrameElement>,
+    blur_scratch: Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
     stats: Option<Box<stats::Stats>>,
 }
 
@@ -185,6 +186,9 @@ pub struct Direct {
     active: Option<Active>,
     stats_pending: bool,
     card: Card,
+    // Reuse frame bookkeeping storage instead of allocating once per draw.
+    drawn_frames: Vec<(OutputId, Output, Instant, crate::backend::FrameOutcome)>,
+    powered_down_outputs: Vec<Output>,
 }
 
 impl Drop for Direct {
@@ -256,6 +260,8 @@ pub(super) fn init(
         active: None,
         stats_pending: false,
         card,
+        drawn_frames: Vec::new(),
+        powered_down_outputs: Vec::new(),
     })));
     initialize_direct(state)
 }
@@ -941,6 +947,7 @@ impl Nagi {
                         scanout: Some(scanout),
                         recovery: Recovery::default(),
                         elements: Vec::new(),
+                        blur_scratch: Vec::new(),
                         stats: None,
                     };
                     (slot, true)
@@ -1072,8 +1079,10 @@ impl Nagi {
                     .current_location(),
             ),
         };
-        let mut drawn = Vec::new();
-        let mut powered_down = Vec::new();
+        let mut drawn = std::mem::take(&mut direct.drawn_frames);
+        let mut powered_down = std::mem::take(&mut direct.powered_down_outputs);
+        drawn.clear();
+        powered_down.clear();
         let mut failed_slot = None;
         for (id, slot) in &mut active.slots {
             if failed || (slot.recovery.recovering && active.retry.is_some()) {
@@ -1137,14 +1146,27 @@ impl Nagi {
         if lock_active && !powered_down.is_empty() {
             self.refresh_session_lock();
         }
-        for output in powered_down {
+        for output in powered_down.drain(..) {
             self.cancel_output_frame_timer(&output);
             self.screencopy.cancel_output(&output);
             self.capture.cancel_output(&output);
         }
-        for (id, output, started, frame) in drawn {
-            self.finish_tick(&output, started, frame)
-                .map_err(|error| (id.clone(), error))?;
+        let mut finish_error = None;
+        for (id, output, started, frame) in drawn.drain(..) {
+            if let Err(error) = self.finish_tick(&output, started, frame) {
+                finish_error = Some((id.clone(), error));
+                break;
+            }
+        }
+        if finish_error.is_some() {
+            drawn.clear();
+        }
+        if let Some(Backend::Drm(direct)) = &mut self.backend {
+            direct.drawn_frames = drawn;
+            direct.powered_down_outputs = powered_down;
+        }
+        if let Some(error) = finish_error {
+            return Err(error);
         }
         if let Some(failed) = failed_slot {
             return Err(failed);

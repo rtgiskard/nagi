@@ -220,8 +220,11 @@ impl<'a> Layers<'a> {
 
 // The tracker sees the padded capture rectangle, not the visible pixels of
 // the filter. Only the latter can make a hidden wallpaper a frame consumer.
-pub(super) fn mark_sampled(elements: &[FrameElement], states: &mut RenderElementStates) {
-    let mut visible = Vec::new();
+pub(super) fn mark_sampled(
+    elements: &[FrameElement],
+    states: &mut RenderElementStates,
+    visible: &mut Vec<Area>,
+) {
     for (index, element) in elements.iter().enumerate() {
         let (FrameElement::Blur(blur) | FrameElement::Private(PrivateElement::Blur(blur))) =
             element
@@ -234,7 +237,7 @@ pub(super) fn mark_sampled(elements: &[FrameElement], states: &mut RenderElement
                 .get(&blur.id)
                 .is_some_and(|s| s.visible_area > 0)
         {
-            visible = background.mark_sampled(blur, elements, index, states, visible);
+            background.mark_sampled(blur, elements, index, states, visible);
         }
     }
 }
