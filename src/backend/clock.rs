@@ -21,12 +21,26 @@ pub(crate) struct FrameClock {
 }
 
 impl FrameClock {
+    // Keep timer lateness from shifting the callback cadence after every grant.
+    fn next_callback_deadline(&self, now: Instant, period: Duration) -> Instant {
+        let Some(due) = self.next_callback else {
+            return now + period;
+        };
+        if due > now {
+            return due;
+        }
+        // After a missed cycle or idle, don't follow a late grant with
+        // another callback almost immediately just to recover the old phase.
+        if now.duration_since(due) >= period {
+            return now + period;
+        }
+        due + period
+    }
+
     fn wait_for_callback(&mut self, now: Instant, period: Duration) {
-        self.callback_due.get_or_insert_with(|| {
-            self.next_callback
-                .filter(|due| *due > now)
-                .unwrap_or_else(|| now + period)
-        });
+        if self.callback_due.is_none() {
+            self.callback_due = Some(self.next_callback_deadline(now, period));
+        }
     }
 
     fn finish_callbacks(&mut self, frame: FrameOutcome, now: Instant, period: Duration) -> bool {
@@ -62,7 +76,7 @@ impl FrameClock {
 
     fn grant(&mut self, now: Instant, period: Duration) {
         self.callback_due = None;
-        self.next_callback = Some(now + period);
+        self.next_callback = Some(self.next_callback_deadline(now, period));
     }
 
     fn schedule(
@@ -265,6 +279,68 @@ mod tests {
         assert_eq!(clock.deadline(), Some(submitted + period));
         assert!(clock.finish_callbacks(frame(true), submitted + period, period));
         assert_eq!(clock.deadline(), None);
+    }
+
+    #[test]
+    fn late_grants_keep_the_original_refresh_phase() {
+        let now = Instant::now();
+        let period = Duration::from_millis(10);
+        let frame = |submitted| FrameOutcome {
+            submitted,
+            callbacks_pending: true,
+        };
+        let mut clock = FrameClock::default();
+        assert!(clock.finish_callbacks(frame(true), now, period));
+
+        let late = now + period + Duration::from_millis(2);
+        assert!(clock.finish_callbacks(frame(true), late, period));
+        assert!(!clock.finish_callbacks(frame(true), late, period));
+        assert_eq!(clock.deadline(), Some(now + period * 2));
+    }
+
+    #[test]
+    fn high_refresh_timers_absorb_dispatch_latency_without_catch_up_grants() {
+        for hz in [144, 240] {
+            let start = Instant::now();
+            let period = Duration::from_secs_f64(1. / f64::from(hz));
+            let mut clock = FrameClock::default();
+            let late = Duration::from_micros(250);
+            clock.grant(start, period);
+            for tick in 1..=hz {
+                clock.wait_for_callback(start + period * (tick - 1) + late, period);
+                let due = start + period * tick;
+                assert_eq!(clock.deadline(), Some(due));
+                clock.grant(due + late, period);
+            }
+            let stalled = start + period * (hz + 4) - late;
+            clock.grant(stalled, period);
+            assert!(!clock.finish_callbacks(
+                FrameOutcome {
+                    submitted: true,
+                    callbacks_pending: true,
+                },
+                stalled,
+                period
+            ));
+            assert_eq!(clock.deadline(), Some(stalled + period));
+        }
+    }
+
+    #[test]
+    fn a_restarted_clock_starts_a_fresh_callback_phase() {
+        let now = Instant::now();
+        let period = Duration::from_millis(10);
+        let frame = || FrameOutcome {
+            submitted: true,
+            callbacks_pending: true,
+        };
+        let mut clock = FrameClock::default();
+        assert!(clock.finish_callbacks(frame(), now, period));
+
+        let restarted = now + Duration::from_secs(1);
+        clock = FrameClock::default();
+        assert!(clock.finish_callbacks(frame(), restarted, period));
+        assert_eq!(clock.next_callback, Some(restarted + period));
     }
 
     #[test]
