@@ -1,7 +1,7 @@
 // Copy to ~/.config/nagi/config.kdl. Uncomment machine-specific settings after
 // checking installed programs, keymaps and connectors with nagi msg query outputs.
 session {
-    // Variables inherited by input-method, spawn, --command and keybinds.
+    // Variables inherited by spawn, --command and keybinds.
     environment {
         // LANG "zh_CN.UTF-8"
         // LC_MESSAGES "zh_CN.UTF-8"
@@ -14,8 +14,8 @@ session {
     // auto | on | off
     xwayland auto
 
-    // One supervised input method.
-    // input-method "fcitx5" "-D"
+    // Use the session manager to start one trusted input method per seat
+    // on nagi's Wayland display (for example, Fcitx 5).
 
     // Repeated session-start programs.
     // spawn "swaybg" "-c" "#243446"

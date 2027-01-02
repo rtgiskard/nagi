@@ -70,11 +70,15 @@ background blur and output power management are not provided by this interface.
 [[input-method-boundary]]
 === Input method boundary
 
-Text input, composition, keyboard grabs and input-method popups stay on the
-standard Wayland protocols. A shell component that edits text uses text-input-v3;
-only the link:12_configuration.adoc#_input_method[configured input method] can
-bind the input-method and virtual-keyboard interfaces. The desktop stream does
-not expose preedit or surrounding text.
+A shell component that edits text uses `text-input-v3` to communicate with
+an link:12_configuration.adoc#input-method[external input method] through
+nagi. The desktop stream does not expose preedit or surrounding text.
+
+nagi suspends text input when the session locks, the user switches away
+from the virtual terminal or a nested session loses host focus. Suspension
+is independent of keyboard focus. On the next `text-input-v3` `enter`,
+the client must send `enable`, restore the current editor state and `commit`
+before composition can resume, even if the same surface retains keyboard focus.
 
 == Maintaining the desktop model
 

@@ -71,7 +71,7 @@ device properties and output rules. Existing windows keep the opening window
 policy they were created with. If the compiled keymap is unchanged, reloading
 preserves the active keyboard layout and locked modifiers such as Caps Lock.
 Session startup is intentionally one-shot:
-`session.spawn` programs, the input method, `--command`, Xwayland selection and
+`session.spawn` programs, `--command` and Xwayland selection and
 server-side decoration globals are not restarted or replaced by reload.
 
 Explicit libinput properties are reapplied to connected devices. Removing a
@@ -91,15 +91,14 @@ session {
         QT_IM_MODULES "wayland;fcitx"
     }
     xwayland auto
-    // input-method "fcitx5" "-D"
     spawn "swaybg" "-c" "#243446"
     spawn "foot" "--title" "Notes"
 }
 ----
 
 Each variable takes one literal string, without shell expansion. It overrides
-an inherited value for startup programs, the input method, `--command` and
-shortcut launches, not for nagi itself or benchmarks. Do not set `DISPLAY`,
+an inherited value for startup programs, `--command` and shortcut launches,
+not for nagi itself or benchmarks. Do not set `DISPLAY`,
 `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `XDG_RUNTIME_DIR`, `XDG_ACTIVATION_TOKEN`,
 `DESKTOP_STARTUP_ID`, `XCURSOR_SIZE` or `XCURSOR_THEME`
 here. Use the `desktop.cursor` block for cursor settings.
@@ -109,67 +108,32 @@ link:10_desktop.adoc#desktop-login[desktop login] also sets
 `XDG_SESSION_DESKTOP=nagi` and `XDG_SESSION_TYPE=wayland`.
 Custom variables are not imported into the session bus.
 
-nagi starts the input method first, then each `spawn` in file order, then
-`--command` if supplied. Each `spawn` runs once, even if repeated. The Wayland
-socket is ready, but nagi does not wait for one application to become ready
-before starting the next. A failed `spawn` is reported without
-skipping later entries. If nagi cannot launch `--command`, startup fails.
+nagi starts each `spawn` in file order, then `--command` if supplied. Each
+`spawn` runs once, even if repeated. The Wayland socket is ready, but nagi does
+not wait for one application to become ready before starting the next. A failed
+`spawn` is reported without skipping later entries. If nagi cannot launch
+`--command`, startup fails.
 Benchmarks do not run startup commands.
 
 As with shortcut commands, arguments are literal, without shell expansion.
-Use foreground programs. On session exit, including `SIGTERM` or `SIGINT`,
-nagi sends `SIGTERM` to the input method, startup programs and `--command`.
+Use foreground programs. On session exit, including `SIGTERM` or `SIGINT`, nagi sends `SIGTERM` to
+startup programs and `--command`.
 They share one second to exit before nagi kills any that remain. This applies
 only to the direct children, not to programs launched by shortcuts.
 
+[[input-method]]
 === Input method
 
-For native Wayland text input, configure one trusted foreground input method
-in `session`. With Fcitx 5 and a Chinese engine installed, uncomment the
-`input-method` line above.
+For native Wayland text input, use your session manager to start an external
+input method such as Fcitx 5 on nagi's Wayland display. The session manager
+is responsible for restarting it. Applications use `text-input-v3`; the input
+method uses `input-method-v2` and can show multiple candidate surfaces.
 
-Only the private Wayland connection created for this process can bind the
-input method and virtual keyboard interfaces. nagi revokes it when the process
-exits. An independently launched instance cannot take over.
-
-After a launch failure, crash or nonzero exit, nagi retries after one, two
-and four seconds. Each attempt gets a new connection but keeps the command
-and `environment` from session startup, even after a reload. Running for 30
-seconds resets the retry limit. A successful exit or logout stops supervision.
-
-Do not run a second Fcitx instance on the same session bus. Select a Chinese engine in
-Fcitx and use its trigger key (normally Ctrl+Space) in a `text-input-v3`
-client such as foot. Omit `input-method` to run without an input method.
-
-The trusted input method can also send independent virtual keys to the
-current focus. When returning unhandled keys, preserve the original key
-code, press or release state and millisecond timestamp. nagi uses this
-combination to reject late presses after a focus change or suspension,
-tracking up to 64 unmatched events per keyboard grab. When an unclaimed
-press expires, its matching release expires with it. A matching release
-can still end a press inherited by the new focus. The virtual keyboard
-protocol carries no focus serial. A reply with a new timestamp or one no
-longer tracked cannot reliably be distinguished from new input.
-
-A `wl_keyboard` bound while an editor already has focus receives that
-editor's held keys and modifier mask. Changing focus instead transfers the
-keys still held for the next editor. For example, while the input method
-is processing a physical key release, the current editor may still see the
-key as down, but the next editor does not inherit it unless another source
-holds it. Ending or replacing the grab discards presses that never reached
-an editor. Virtual presses sent without keyboard focus are not carried into
-the next editor.
-
-Text edits belong to one activation of the editor. Moving the caret can
-advance the protocol serial without cancelling an edit. Switching editors
-or enabling text input again starts a new activation and discards unfinished
-edits. While the session is locked, the desktop input method cannot receive
-surrounding text from the locker or submit edits to it.
-
-With an input method configured, leaving the active VT or unfocusing the
-nested compositor closes grabbed menus and ends the current editing
-session. Returning restores keyboard focus; the editor must enable text
-input again. An unfinished composition is not carried across the interruption.
+Only give trusted clients access to the display. Any client in the same
+Wayland session can claim a vacant input-method slot and receive surrounding
+text supplied by applications. Each seat accepts one input method at a time;
+additional instances receive `unavailable`. Only the client holding the seat's
+input-method keyboard grab can send events through `virtual-keyboard-v1`.
 
 [[xwayland]]
 === X11 compatibility
@@ -332,8 +296,8 @@ pointer shapes and uses its default arrow for custom cursor surfaces.
 `desktop.cursor.size` sets the nominal size in logical pixels (1–255, default 24).
 Direct sessions scale each shape and hotspot together, limiting the raster to
 512 pixels per side. Client cursor surfaces keep their own artwork and hotspot.
-nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`,
-the input method and programs launched at startup or by shortcuts.
+nagi passes `XCURSOR_SIZE` and, if configured, `XCURSOR_THEME` to `--command`
+and programs launched at startup or by shortcuts.
 
 `desktop.cursor.theme` selects a theme by name or absolute directory. nagi looks in
 `XCURSOR_PATH` or the XDG icon directories and `~/.icons`, following
@@ -700,7 +664,7 @@ is exhausted. The following options modify an active blur:
 `block-out-from "capture"` replaces each matching surface, subsurface and
 popup with an opaque black rectangle at its stacking position in both WLR
 screencopy and EXT image-copy captures. Its shadows and effects are omitted.
-The input method's candidate window is masked while editing a protected
+All input-method candidate surfaces are masked while editing a protected
 layer. Switching to another application does not reveal old candidates.
 Candidate buffers attached or committed while editing a protected layer
 stay private across focus changes, even if the input method assigns the

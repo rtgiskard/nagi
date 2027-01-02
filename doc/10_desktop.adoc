@@ -140,8 +140,8 @@ Move the pointer across a shared edge to activate the neighboring display.
 The pointer stays on the current display during a grab or while browsing the
 overview. To reach a display separated by a gap, use `focus-output`.
 Keyboard and IPC output changes put the pointer at the destination's center.
-Switching outputs closes the overview. The input-method candidate popup
-follows the focused editor, including when you move it to a differently
+Switching outputs closes the overview. Input-method candidate popups
+follow the focused editor, including when you move it to a differently
 scaled display. Changing outputs does not cancel fullscreen on the other
 display. Panels reserve space only on their own output.
 
