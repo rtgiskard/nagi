@@ -98,7 +98,7 @@ render_elements! {
 
 pub(crate) fn finish_elements(elements: &mut Vec<FrameElement>, states: &mut RenderElementStates) {
     blur::mark_sampled(elements, states);
-    WindowRenderPass::finish(elements, states);
+    finish_windows(elements, states);
     elements.clear();
 }
 
@@ -301,42 +301,24 @@ pub(crate) fn append_scene(
     for panel in scene.panels_for(output, true) {
         append_panel(panel, &mut layers, renderer, elements, scale);
     }
-    if overview
-        && let Some(drag) = scene.overview.drag
-        && let Some(drop) = scene.overview_drop(drag.point)
-        && let Some(marker) = drop.marker
-    {
+    let hint = if overview {
+        scene.overview.drag.and_then(|drag| {
+            let drop = scene.overview_drop(drag.point)?;
+            Some((drop.marker?, drop.viewport))
+        })
+    } else if active {
+        scene
+            .interactive_drop
+            .and_then(|marker| Some((marker, scene.bounds()?.to_f64())))
+    } else {
+        None
+    };
+    if let Some((marker, viewport)) = hint {
         static MARKER: LazyLock<Id> = LazyLock::new(Id::new);
-        let rect = marker.to_physical_precise_round(scale);
-        let viewport = drop.viewport.to_physical_precise_round(scale);
         let marker = round::Border::new(
             &MARKER,
-            rect,
-            viewport,
-            None,
-            4. * scale as f32,
-            Stroke {
-                width: 0.,
-                paint: scene.layout.options.insert_hint,
-            },
-            1.,
-        );
-        elements.extend(marker.map(FrameElement::Border));
-    }
-    if active
-        && !overview
-        && let Some(marker) = scene.interactive_drop
-    {
-        static INTERACTIVE_MARKER: LazyLock<Id> = LazyLock::new(Id::new);
-        let rect = marker.to_physical_precise_round(scale);
-        let viewport = scene
-            .bounds()
-            .map(|bounds| bounds.to_physical_precise_round(scale))
-            .unwrap_or_default();
-        let marker = round::Border::new(
-            &INTERACTIVE_MARKER,
-            rect,
-            viewport,
+            marker.to_physical_precise_round(scale),
+            viewport.to_physical_precise_round(scale),
             None,
             4. * scale as f32,
             Stroke {
@@ -348,9 +330,8 @@ pub(crate) fn append_scene(
         elements.extend(marker.map(FrameElement::Border));
     }
     let selection = scene.overview.options.selection;
-    let mut pass = WindowRenderPass::default();
     for item in scene.render_candidates_for(output) {
-        pass.render(renderer, &item, overview, selection, elements);
+        append_window(renderer, &item, overview, selection, elements);
     }
     let mut background_start = None;
     scene.lower_panels(output, |panel| {
@@ -363,134 +344,122 @@ pub(crate) fn append_scene(
     layers.finish(elements, start, background(scene, output));
 }
 
-// Reuse the group's storage between windows, never their client buffers.
-#[derive(Default)]
-struct WindowRenderPass {
-    elements: Vec<FrameElement>,
-}
-
-impl WindowRenderPass {
-    fn render(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        item: &crate::scene::Placement<'_>,
-        overview: bool,
-        selection: Option<Paint>,
-        frame: &mut Vec<FrameElement>,
-    ) {
-        let elements = &mut self.elements;
-        let scale = item.scale;
-        let opacity = item.policy.opacity * if item.dragging { 0.76 } else { 1. };
-        let radius = item.policy.corner_radius * scale as f32;
-        let clip = item.bounds;
-        let selected =
-            (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
-        let decoration =
-            |focused| stroke(item.policy, focused, item.urgent, selected, scale as f32);
-        let emphasis = item.emphasis.filter(|_| !overview && !item.urgent);
-        let strokes = emphasis.map_or([(decoration(item.focused), opacity), (None, 0.)], |t| {
-            let (active, inactive) = (decoration(true), decoration(false));
-            if active == inactive {
-                [(active, opacity), (None, 0.)]
-            } else {
-                [(active, opacity * t), (inactive, opacity * (1. - t))]
-            }
-        });
-        crate::scene::trees(item.window, item.origin, scale, |root, origin| {
-            if root != item.window.toplevel()?.wl_surface() {
-                if !overview {
-                    append_tree(renderer, elements, root, origin, scale, opacity);
-                }
-                return None::<()>;
-            }
-            let blended = emphasis.and_then(|t| {
-                let active = decoration(true)?;
-                let inactive = decoration(false)?;
-                (active.width == inactive.width).then(|| {
-                    round::Border::interpolated(
-                        &Id::from(root),
-                        clip,
-                        item.viewport,
-                        item.clip,
-                        radius,
-                        inactive,
-                        active,
-                        t,
-                        opacity,
-                    )
-                })?
-            });
-            if let Some(border) = blended {
-                elements.push(FrameElement::Border(border));
-            } else {
-                for (stroke, opacity) in strokes {
-                    let Some(stroke) = stroke else { continue };
-                    let border = round::Border::new(
-                        &Id::from(root),
-                        clip,
-                        item.viewport,
-                        item.clip,
-                        radius,
-                        stroke,
-                        opacity,
-                    );
-                    elements.extend(border.map(FrameElement::Border));
-                }
-            }
-            if overview || radius > 0. || item.policy.clip_to_geometry {
-                import_tree(
-                    renderer,
-                    root,
-                    origin,
-                    scale,
-                    opacity,
-                    |surface, _, area| {
-                        elements.push(FrameElement::Rounded(round::RoundedSurface::new(
-                            surface, area, clip, radius, scale, item.clip,
-                        )));
-                    },
-                );
-            } else {
+fn append_window(
+    renderer: &mut GlesRenderer,
+    item: &crate::scene::Placement<'_>,
+    overview: bool,
+    selection: Option<Paint>,
+    elements: &mut Vec<FrameElement>,
+) {
+    let start = elements.len();
+    let scale = item.scale;
+    let opacity = item.policy.opacity * if item.dragging { 0.76 } else { 1. };
+    let radius = item.policy.corner_radius * scale as f32;
+    let clip = item.bounds;
+    let selected =
+        (overview && item.focused).then(|| selection.unwrap_or(item.policy.focus_ring.active));
+    let decoration = |focused| stroke(item.policy, focused, item.urgent, selected, scale as f32);
+    let emphasis = item.emphasis.filter(|_| !overview && !item.urgent);
+    let strokes = emphasis.map_or([(decoration(item.focused), opacity), (None, 0.)], |t| {
+        let (active, inactive) = (decoration(true), decoration(false));
+        if active == inactive {
+            [(active, opacity), (None, 0.)]
+        } else {
+            [(active, opacity * t), (inactive, opacity * (1. - t))]
+        }
+    });
+    crate::scene::trees(item.window, item.origin, scale, |root, origin| {
+        if root != item.window.toplevel()?.wl_surface() {
+            if !overview {
                 append_tree(renderer, elements, root, origin, scale, opacity);
             }
-            let shadow = make_shadow(
-                root,
-                clip,
-                radius,
-                &item.policy.shadow,
-                opacity,
-                scale,
-                item.clip,
-            );
-            elements.extend(shadow.map(FrameElement::Shadow));
-            None
+            return None::<()>;
+        }
+        let blended = emphasis.and_then(|t| {
+            let active = decoration(true)?;
+            let inactive = decoration(false)?;
+            (active.width == inactive.width).then(|| {
+                round::Border::interpolated(
+                    &Id::from(root),
+                    clip,
+                    item.viewport,
+                    item.clip,
+                    radius,
+                    inactive,
+                    active,
+                    t,
+                    opacity,
+                )
+            })?
         });
-        if let Some((buffer, progress)) = item.opening {
-            match buffer.compose(renderer, elements, item, progress) {
-                Ok(opening) => {
-                    frame.extend(opening.map(FrameElement::Opening));
-                    elements.clear();
-                    return;
-                }
-                Err(error) => eprintln!("nagi: failed to composite opening window: {error}"),
+        if let Some(border) = blended {
+            elements.push(FrameElement::Border(border));
+        } else {
+            for (stroke, opacity) in strokes {
+                let Some(stroke) = stroke else { continue };
+                let border = round::Border::new(
+                    &Id::from(root),
+                    clip,
+                    item.viewport,
+                    item.clip,
+                    radius,
+                    stroke,
+                    opacity,
+                );
+                elements.extend(border.map(FrameElement::Border));
             }
         }
-        frame.append(elements);
-    }
-
-    // Resolve mask IDs against the pass that drew them. Only an aggregate
-    // visible in its parent pass can promote the resulting surface states.
-    fn finish(elements: &[FrameElement], states: &mut RenderElementStates) {
-        for element in elements {
-            match element {
-                FrameElement::Rounded(masked) => {
-                    if let Some(state) = states.states.remove(masked.id()) {
-                        states.states.insert(masked.id().unnamespaced(), state);
-                    }
-                }
-                FrameElement::Opening(opening) => opening.finish(states),
-                _ => {}
+        if overview || radius > 0. || item.policy.clip_to_geometry {
+            import_tree(
+                renderer,
+                root,
+                origin,
+                scale,
+                opacity,
+                |surface, _, area| {
+                    elements.push(FrameElement::Rounded(round::RoundedSurface::new(
+                        surface, area, clip, radius, scale, item.clip,
+                    )));
+                },
+            );
+        } else {
+            append_tree(renderer, elements, root, origin, scale, opacity);
+        }
+        let shadow = make_shadow(
+            root,
+            clip,
+            radius,
+            &item.policy.shadow,
+            opacity,
+            scale,
+            item.clip,
+        );
+        elements.extend(shadow.map(FrameElement::Shadow));
+        None
+    });
+    if let Some((buffer, progress)) = item.opening {
+        match buffer.compose(renderer, &elements[start..], item, progress) {
+            Ok(opening) => {
+                elements.truncate(start);
+                elements.extend(opening.map(FrameElement::Opening));
             }
+            Err(error) => eprintln!("nagi: failed to composite opening window: {error}"),
+        }
+    }
+}
+
+// Resolve mask IDs against the pass that drew them. Only an aggregate
+// visible in its parent pass can promote the resulting surface states.
+fn finish_windows(elements: &[FrameElement], states: &mut RenderElementStates) {
+    for element in elements {
+        match element {
+            FrameElement::Rounded(masked) => {
+                if let Some(state) = states.states.remove(masked.id()) {
+                    states.states.insert(masked.id().unnamespaced(), state);
+                }
+            }
+            FrameElement::Opening(opening) => opening.finish(states),
+            _ => {}
         }
     }
 }
