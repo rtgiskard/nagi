@@ -69,8 +69,11 @@ Use a fresh graphical login: activation variables are shared by services on
 that bus and do not reconfigure an already running portal.
 
 With a systemd user manager, `nagi --session` requests `nagi-session.target`
-after a successful environment import. This pulls in `graphical-session-pre.target`
-and `graphical-session.target`. Startup programs do not wait for individual
+after a successful environment import. This pulls in `graphical-session-pre.target`,
+`graphical-session.target` and `xdg-desktop-autostart.target`. Avoid listing
+applications already launched by XDG Autostart in `startup`.
+
+Startup programs do not wait for individual
 services to become ready. If the import or target request fails, nagi still
 runs the configured programs. Plain `nagi` does not manage systemd targets.
 
