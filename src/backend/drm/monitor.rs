@@ -101,7 +101,7 @@ pub(super) struct Link {
 }
 
 impl Link {
-    // The connector has been detached by reset_state. Clear BAD before
+    // The connector has been detached. Clear BAD before
     // Smithay tests the new mode; its request only sets the connector's CRTC_ID.
     pub fn repair(self, device: &DrmDevice, connector: connector::Handle) -> io::Result<()> {
         if self.bad
@@ -258,18 +258,18 @@ fn pick_mode(
 // Keep the active route first within a connector, without promoting it
 // above a higher priority output rule. Encoders can share the same CRTC.
 fn add_route<T: Copy + Eq>(routes: &mut Vec<T>, route: T, current: Option<T>) {
-    if !routes.contains(&route) {
-        if Some(route) == current {
-            routes.insert(0, route);
-        } else {
-            routes.push(route);
-        }
+    let index = routes.iter().position(|&r| r == route).unwrap_or_else(|| {
+        routes.push(route);
+        routes.len() - 1
+    });
+    if Some(route) == current {
+        routes[..=index].rotate_right(1);
     }
 }
 
 // Prefer free CRTCs, then reroute earlier connectors along an augmenting
 // path. A lower-priority output can never evict a higher-priority one.
-fn match_routes<R: Copy + Eq>(routes: &[Vec<R>]) -> Vec<Option<R>> {
+pub(super) fn match_routes<R: Copy + Eq>(routes: &[Vec<R>]) -> Vec<Option<R>> {
     fn assign<R: Copy + Eq>(
         index: usize,
         routes: &[Vec<R>],
@@ -453,10 +453,14 @@ pub(super) fn candidates(
             .values()
             .find(|s| s.monitor.target.connector == handle);
         let mut routes = Vec::new();
-        for &encoder in info.encoders() {
-            let mask = device.get_encoder(encoder)?.possible_crtcs();
-            for crtc in resources.filter_crtcs(mask) {
-                add_route(&mut routes, crtc, existing.map(|s| s.monitor.target.crtc));
+        let mut preferred = existing.map(|s| s.monitor.target.crtc);
+        for &handle in info.encoders() {
+            let encoder = device.get_encoder(handle)?;
+            if current.is_empty() && info.current_encoder() == Some(handle) {
+                preferred = encoder.crtc();
+            }
+            for crtc in resources.filter_crtcs(encoder.possible_crtcs()) {
+                add_route(&mut routes, crtc, preferred);
             }
         }
         // Probe all routes before disabling the current scanout. Plane
@@ -761,6 +765,18 @@ mod tests {
             add_route(&mut routes, route, Some(2));
         }
         assert_eq!(routes, [2, 3, 1]);
+    }
+
+    #[test]
+    fn active_encoder_can_follow_an_idle_encoder_with_the_same_routes() {
+        let mut routes = Vec::new();
+        for current in [None, Some(3)] {
+            for route in [1, 2, 3] {
+                add_route(&mut routes, route, current);
+            }
+        }
+        assert_eq!(routes, [3, 1, 2]);
+        assert_eq!(match_routes(&[routes, vec![1, 3]]), [Some(3), Some(1)]);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use smithay::{
     input::pointer::CursorImageStatus,
     output::{Mode, Output},
     reexports::{
-        drm::control::{Device, crtc},
+        drm::control::{Device, crtc, plane},
         rustix::io::Errno,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
@@ -113,7 +113,7 @@ fn configuration_rejected(error: &DrmError) -> bool {
     matches!(error, DrmError::Access(error) if configuration_errno(&error.source))
 }
 
-fn configuration_errno(error: &std::io::Error) -> bool {
+pub(super) fn configuration_errno(error: &std::io::Error) -> bool {
     matches!(
         Errno::from_io_error(error),
         Some(Errno::INVAL | Errno::RANGE | Errno::NOSPC | Errno::NOTSUP)
@@ -319,8 +319,8 @@ impl Scanout {
                 (cursor_mode != CursorMode::Software).then(|| gbm.clone()),
             )
         })?;
-        // Direct::reset disables the CRTC. Stage VRR in the initial modeset
-        // so even connectors requiring a modeset need no separate update.
+        // Stage VRR before the first submission. Smithay tests whether the
+        // change needs a modeset even when the CRTC is already active.
         let support = compositor.vrr_supported(target.connector);
         let vrr_support = support.as_ref().ok().copied();
         let mut vrr_failure = None;
@@ -373,6 +373,10 @@ impl Scanout {
             cursor_failure: (cursor_mode != requested_cursor).then_some("no usable cursor plane"),
             dirty: true,
         })
+    }
+
+    pub(super) fn primary_plane(&self) -> plane::Handle {
+        self.compositor.surface().plane()
     }
 
     pub(super) fn vrr_failed(&self) -> bool {

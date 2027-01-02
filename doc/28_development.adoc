@@ -84,6 +84,13 @@ the drop target under the pointer or finger. Use a direct session for touch.
 
 === VT switching and hotplug
 
+On initial takeover with atomic KMS, check that an already active display
+with a matching route and mode stays enabled until the first nagi frame
+replaces the old primary plane. Old cursor and overlay planes must disappear.
+Check actual CRTC disable/enable events, not just whether a commit permits a
+modeset. Incompatible configurations can require a full reset. VT resume
+still resets the card and drains old flip events before reusing a CRTC.
+
 In a link:10_desktop.adoc#direct-session[direct session], switch to another
 VT with a client open. On return, check input and redraw with the same client.
 Disconnecting the last usable output

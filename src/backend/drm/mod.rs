@@ -1,6 +1,7 @@
 mod cursor;
 mod devices;
 mod diagnostics;
+mod handover;
 mod input;
 mod monitor;
 mod output;
@@ -16,7 +17,7 @@ use std::{
 use smithay::wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd};
 use smithay::{
     backend::{
-        allocator::gbm::GbmDevice,
+        allocator::{format::FormatSet, gbm::GbmDevice},
         drm::{DrmDevice, DrmDeviceFd, DrmError, DrmEvent},
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -31,7 +32,7 @@ use smithay::{
             EventLoop, LoopHandle, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::Device,
+        drm::control::{Device, crtc},
         input::Libinput,
         rustix::{
             fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -149,6 +150,8 @@ struct OutputSlot<M = Monitor> {
     elements: Vec<crate::render::FrameElement>,
     stats: Option<Box<stats::Stats>>,
 }
+
+type StagedScanout = (OutputId, Output, Scanout);
 
 struct StagedOutput {
     id: OutputId,
@@ -501,6 +504,33 @@ impl Direct {
         self.cursor_dirty |= changed && self.devices.tablets.pen().is_none();
     }
 
+    fn setup_scanout(
+        &mut self,
+        candidate: &mut monitor::Candidate,
+        crtc: crtc::Handle,
+        formats: &FormatSet,
+    ) -> Result<StagedScanout> {
+        let active = self.active.as_mut().expect("active DRM session");
+        candidate.target.crtc = crtc;
+        let target = &candidate.target;
+        let id = OutputId(target.name.as_str().into());
+        let previous = active
+            .slots
+            .get(&id)
+            .filter(|slot| slot.monitor.target.same_monitor(target));
+        let output = previous.map_or_else(|| target.output(), |slot| slot.monitor.output.clone());
+        candidate.link.repair(&active.device, target.connector)?;
+        let scanout = Scanout::new(
+            target,
+            &output,
+            &mut active.device,
+            active.gbm.clone(),
+            formats,
+            self.config.drm.cursor,
+        )?;
+        Ok((id, output, scanout))
+    }
+
     fn reset(&mut self) -> Result<()> {
         let active = self
             .active
@@ -647,6 +677,7 @@ impl Nagi {
             _ => None,
         };
         let strict = requested.is_some() || matches!(probe, Probe::Reload { .. });
+        let startup = probe == Probe::Startup && !self.session_lock_active();
         let Some(Backend::Drm(direct)) = &mut self.backend else {
             return Err("no direct session".into());
         };
@@ -743,37 +774,29 @@ impl Nagi {
             return Ok(());
         }
         let mut incomplete = None;
+        let handover = startup && active.device.is_atomic();
         let mut last_rejection = None;
-        let staged = direct.reset().and_then(|()| {
-            let active = direct.active.as_mut().expect("active DRM session");
+        let staged = (|| {
+            // Only a fresh DRM file has no nagi flips to retire. A rejected
+            // handover drops all staged claims before the normal reset/rematch.
+            if handover {
+                match direct.handover(&mut candidates, &routes, &formats) {
+                    Ok(Some(staged)) => return Ok(staged),
+                    Ok(None) => (),
+                    Err(error) if handover::can_reset(error.as_ref()) => {
+                        eprintln!("nagi: DRM handover failed, resetting: {error}");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            direct.reset()?;
             monitor::stage_routes(routes, strict, |index, crtc| {
                 let candidate = &mut candidates[index];
-                candidate.target.crtc = crtc;
-                let target = &candidate.target;
-                let id = OutputId(target.name.as_str().into());
-                let output = active
-                    .slots
-                    .get(&id)
-                    .filter(|slot| slot.monitor.target.same_monitor(target))
-                    .map_or_else(|| target.output(), |slot| slot.monitor.output.clone());
-                let setup = candidate
-                    .link
-                    .repair(&active.device, target.connector)
-                    .map_err(Into::into)
-                    .and_then(|()| {
-                        Scanout::new(
-                            target,
-                            &output,
-                            &mut active.device,
-                            active.gbm.clone(),
-                            &formats,
-                            direct.config.drm.cursor,
-                        )
-                    });
-                match setup {
-                    Ok(mut scanout) => {
-                        // Smithay tests legacy buffers with a real modeset, even on
-                        // resume or when rebuilding an unrelated output's route.
+                match direct.setup_scanout(candidate, crtc, &formats) {
+                    Ok((id, output, mut scanout)) => {
+                        // Legacy buffer tests perform a real modeset, even for
+                        // a sleeping output. Failure to turn it off is fatal.
+                        let active = direct.active.as_ref().expect("active DRM session");
                         if !active.device.is_atomic()
                             && active.slots.get(&id).is_some_and(|slot| {
                                 slot.monitor.output == output && slot.power.off()
@@ -784,11 +807,13 @@ impl Nagi {
                         Ok(Some((id, output, scanout)))
                     }
                     Err(error) if route_error(error.as_ref()) => {
+                        let target = &candidate.target;
                         eprintln!("nagi: skipping {} on {crtc:?}: {error}", target.name);
                         last_rejection = Some(error);
                         Ok(None)
                     }
                     Err(error) if topology_error(error.as_ref()) => {
+                        let target = &candidate.target;
                         eprintln!("nagi: lost {} during setup: {error}", target.name);
                         incomplete = Some(error);
                         Ok(None)
@@ -796,7 +821,7 @@ impl Nagi {
                     Err(error) => Err(error),
                 }
             })
-        });
+        })();
         let mut staged = match staged {
             Ok(staged) => staged,
             Err(error) if strict => return Err(error),
@@ -1178,6 +1203,19 @@ mod tests {
         assert_eq!(retired["in_flight"], 0);
         assert_eq!(live["abandoned"], 0);
         assert_eq!(live["in_flight"], 1);
+    }
+
+    #[test]
+    fn handover_resets_for_conflicts_but_not_for_lost_access() {
+        let crtc = std::num::NonZeroU32::MIN.into();
+        assert!(handover::can_reset(&DrmError::TestFailed(crtc)));
+        for errno in [Errno::INVAL, Errno::NOSPC, Errno::BUSY] {
+            assert!(handover::can_reset(&io::Error::from(errno)));
+        }
+        for errno in [Errno::IO, Errno::ACCESS, Errno::PERM] {
+            assert!(!handover::can_reset(&io::Error::from(errno)));
+        }
+        assert!(!handover::can_reset(&DrmError::DrmMasterFailed));
     }
 
     #[test]
